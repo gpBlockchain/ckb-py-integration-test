@@ -247,25 +247,33 @@ class TestV209V210CurrentCompatible(CkbTest):
         for wave_idx, miners in enumerate(miner_rotations):
             # Spread each wave evenly across all 3 versions (6 txs per node),
             # rotating sender assignment between waves.
+            # Pre-build and sign sequentially because framework/helper/ckb_cli.py
+            # uses shared /tmp key files and ckb-cli state, then burst-submit
+            # all signed transactions concurrently via pure JSON-RPC.
             senders = [nodes[(i + wave_idx) % len(nodes)] for i in range(batch_size)]
-            submitted = []
+            prepared = [
+                (
+                    senders[i],
+                    self.Tx.build_send_transfer_self_tx_with_input(
+                        [utxos[i][0]],
+                        [utxos[i][1]],
+                        self.Config.ACCOUNT_PRIVATE_1,
+                        fee=5000,
+                        output_count=1,
+                        api_url=senders[i].rpcUrl,
+                    ),
+                )
+                for i in range(batch_size)
+            ]
 
             def submit_one(args):
-                sender_node, inp_hash, inp_idx = args
-                return self.Tx.send_transfer_self_tx_with_input(
-                    [inp_hash],
-                    [inp_idx],
-                    self.Config.ACCOUNT_PRIVATE_1,
-                    fee=5000,
-                    output_count=1,
-                    api_url=sender_node.rpcUrl,
+                sender_node, signed_tx = args
+                return RPCClient(sender_node.rpcUrl).send_transaction(
+                    signed_tx, "passthrough"
                 )
 
-            with ThreadPoolExecutor(max_workers=3) as executor:
-                work_items = [
-                    (senders[i], utxos[i][0], utxos[i][1]) for i in range(batch_size)
-                ]
-                submitted = list(executor.map(submit_one, work_items))
+            with ThreadPoolExecutor(max_workers=6) as executor:
+                submitted = list(executor.map(submit_one, prepared))
 
             assert len(submitted) == batch_size and len(set(submitted)) == batch_size
 
