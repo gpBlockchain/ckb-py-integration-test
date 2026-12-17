@@ -195,6 +195,7 @@ class TestVerifyQueueRegressions(CkbTest):
                 )
             self._wait_for_source_pending_transactions(tx_hashes, timeout=60)
             self._wait_for_queue_activity(queue_samples, timeout=30)
+            self._wait_for_receiver_pending_transactions(tx_hashes, timeout=60)
             self._wait_verify_queue_empty(timeout=60)
         finally:
             stop_sampling.set()
@@ -299,6 +300,20 @@ class TestVerifyQueueRegressions(CkbTest):
             time.sleep(0.1)
         missing = expected.difference(pool["pending"])
         raise AssertionError(f"source is missing {len(missing)} pending transactions")
+
+    def _wait_for_receiver_pending_transactions(self, tx_hashes, timeout):
+        expected = set(tx_hashes)
+        deadline = time.monotonic() + timeout
+        pool = {"pending": []}
+        while time.monotonic() < deadline:
+            pool = self.receiver.getClient().get_raw_tx_pool()
+            if expected.issubset(pool["pending"]):
+                return
+            time.sleep(0.1)
+        missing = expected.difference(pool["pending"])
+        raise AssertionError(
+            f"receiver is missing {len(missing)} pending transactions"
+        )
 
     @staticmethod
     def _wait_for_queue_activity(queue_samples, timeout):
