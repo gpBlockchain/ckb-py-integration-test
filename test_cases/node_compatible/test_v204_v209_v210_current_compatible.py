@@ -1,6 +1,7 @@
-"""Cross-version compatibility tests between CKB v0.209.0, v0.210.0, and current."""
+"""Cross-version compatibility tests across CKB v0.204.0, v0.209.0, v0.210.0, and current."""
 
 from concurrent.futures import ThreadPoolExecutor
+from itertools import combinations
 from pathlib import Path
 import shutil
 import time
@@ -18,15 +19,17 @@ RELAY_ID = 101
 ALERT_ID = 110
 WAIT_SECONDS = 30
 ACCOUNT_1_LOCK_ARGS = "0xc8328aabcd9b9e8e64fbc566c4385c3bdeb219d7"
+OLD_VERSIONS = ("0.204.0", "0.209.0", "0.210.0")
 VERSION_CONFIGS = {
+    "0.204.0": CkbNodeConfigPath.v204,
     "0.209.0": CkbNodeConfigPath.v209,
     "0.210.0": CkbNodeConfigPath.v210,
     "current": CkbNodeConfigPath.CURRENT_TEST,
 }
 
 
-class TestV209V210CurrentCompatible(CkbTest):
-    """Compatibility suite across CKB v0.209.0, v0.210.0, and current."""
+class TestV204V209V210CurrentCompatible(CkbTest):
+    """Compatibility suite across CKB v0.204.0, v0.209.0, v0.210.0, and current."""
 
     def setup_method(self, method):
         super().setup_method(method)
@@ -42,57 +45,59 @@ class TestV209V210CurrentCompatible(CkbTest):
             for node in reversed(self.nodes):
                 node.clean()
 
-    def test_default_config_three_version_mesh_sync_and_tx_relay(self):
+    def test_default_config_four_version_mesh_sync_and_tx_relay(self):
         """
-        1. Start v0.209.0, v0.210.0, and current nodes with default configs.
+        1. Start v0.204.0, v0.209.0, v0.210.0, and current nodes with default configs.
         2. Form a full mesh and verify Sync(100) and RelayV3(101) negotiation.
-        3. Verify bidirectional block sync across all three versions.
-        4. Relay and commit transactions across 0.209.0, 0.210.0, and current.
+        3. Verify bidirectional block sync across all four versions.
+        4. Relay and commit transactions across 0.204.0, 0.209.0, 0.210.0, and current.
         """
+        v204 = self._create_node("0.204.0")
         v209 = self._create_node("0.209.0")
         v210 = self._create_node("0.210.0")
         current = self._create_node("current")
-        nodes = [v209, v210, current]
+        nodes = [v204, v209, v210, current]
         self._prime_nodes(nodes)
 
-        self._connect_and_verify(v209, current)
-        self._connect_and_verify(v210, current)
-        self._connect_and_verify(v209, v210)
+        for peer_a, peer_b in combinations(nodes, 2):
+            self._connect_and_verify(peer_a, peer_b)
 
-        self._advance_and_sync(v209, [v210, current])
-        self._advance_and_sync(v210, [v209, current])
-        self._advance_and_sync(current, [v209, v210])
+        for miner in nodes:
+            others = [node for node in nodes if node is not miner]
+            self._advance_and_sync(miner, others)
 
-        outpoint = self._genesis_account1_outpoint(v209)
-        outpoint = self._relay_and_commit_tx(v209, current, [v210], outpoint)
-        outpoint = self._relay_and_commit_tx(v210, current, [v209], outpoint)
-        self._relay_and_commit_tx(current, v209, [v210], outpoint)
+        outpoint = self._genesis_account1_outpoint(v204)
+        outpoint = self._relay_and_commit_tx(v204, current, [v209, v210], outpoint)
+        outpoint = self._relay_and_commit_tx(v209, current, [v204, v210], outpoint)
+        outpoint = self._relay_and_commit_tx(v210, current, [v204, v209], outpoint)
+        self._relay_and_commit_tx(current, v204, [v209, v210], outpoint)
         self.did_pass = True
 
-    def test_current_outbound_to_v209_and_v210_protocols_and_sync(self):
+    def test_current_outbound_to_older_versions_protocols_and_sync(self):
         """
-        1. Start current, v0.209.0, and v0.210.0 nodes.
-        2. Dial v0.209.0 and v0.210.0 outbound from current.
+        1. Start current, v0.204.0, v0.209.0, and v0.210.0 nodes.
+        2. Dial v0.204.0, v0.209.0, and v0.210.0 outbound from current.
         3. Verify Sync/RelayV3 negotiation, block sync, and tx relay.
         """
+        v204 = self._create_node("0.204.0")
         v209 = self._create_node("0.209.0")
         v210 = self._create_node("0.210.0")
         current = self._create_node("current")
-        nodes = [current, v209, v210]
+        nodes = [current, v204, v209, v210]
         self._prime_nodes(nodes)
 
-        self._connect_and_verify(current, v209)
-        self._connect_and_verify(current, v210)
+        for old_node in (v204, v209, v210):
+            self._connect_and_verify(current, old_node)
 
-        self._advance_and_sync(current, [v209, v210])
-        self._advance_and_sync(v209, [current, v210])
-        self._advance_and_sync(v210, [current, v209])
+        for miner in nodes:
+            others = [node for node in nodes if node is not miner]
+            self._advance_and_sync(miner, others)
 
         outpoint = self._genesis_account1_outpoint(current)
-        self._relay_and_commit_tx(current, v210, [v209], outpoint)
+        self._relay_and_commit_tx(current, v204, [v209, v210], outpoint)
         self.did_pass = True
 
-    @parameterized.expand([("0.209.0",), ("0.210.0",)])
+    @parameterized.expand([(ver,) for ver in OLD_VERSIONS])
     def test_asymmetric_support_protocols_old_dial_current_keeps_sync_and_relay(
         self, old_version
     ):
@@ -116,7 +121,7 @@ class TestV209V210CurrentCompatible(CkbTest):
         self._relay_and_commit_tx(old, current, [], outpoint)
         self.did_pass = True
 
-    @parameterized.expand([("0.209.0",), ("0.210.0",)])
+    @parameterized.expand([(ver,) for ver in OLD_VERSIONS])
     def test_inplace_data_dir_upgrade_to_current(self, old_version):
         """
         1. Start an older node and peer, mine blocks, and commit a transaction.
@@ -159,24 +164,24 @@ class TestV209V210CurrentCompatible(CkbTest):
         self._advance_and_sync(peer, [node])
         self.did_pass = True
 
-    def test_three_version_light_stress_tx_relay_and_sync(self):
+    def test_four_version_light_stress_tx_relay_and_sync(self):
         """
-        1. Connect v0.209.0, v0.210.0, and current in a full mesh.
-        2. Split genesis UTXO into 18 independent outputs and commit the fan-out tx.
-        3. Submit 2 concurrent waves of 18 cross-version txs (36 total) via RPC.
+        1. Connect v0.204.0, v0.209.0, v0.210.0, and current in a full mesh.
+        2. Split genesis UTXO into 20 independent outputs and commit the fan-out tx.
+        3. Submit 2 concurrent waves of 20 cross-version txs (40 total) via RPC.
         4. Verify RelayV3 propagation, rotating-miner commits, and empty pools.
         """
+        v204 = self._create_node("0.204.0")
         v209 = self._create_node("0.209.0")
         v210 = self._create_node("0.210.0")
         current = self._create_node("current")
-        nodes = [v209, v210, current]
+        nodes = [v204, v209, v210, current]
         self._prime_nodes(nodes)
 
-        self._connect_and_verify(v209, current)
-        self._connect_and_verify(v210, current)
-        self._connect_and_verify(v209, v210)
+        for peer_a, peer_b in combinations(nodes, 2):
+            self._connect_and_verify(peer_a, peer_b)
 
-        batch_size = 18
+        batch_size = 20
         genesis_tx, genesis_idx = self._genesis_account1_outpoint(current)
         fanout_tx = self.Tx.send_transfer_self_tx_with_input(
             [genesis_tx],
@@ -187,13 +192,13 @@ class TestV209V210CurrentCompatible(CkbTest):
             api_url=current.rpcUrl,
         )
         self._wait_tx_in_pools(fanout_tx, nodes)
-        self._mine_until_committed([fanout_tx], [current, v209, v210], nodes)
+        self._mine_until_committed([fanout_tx], [current, v204, v209, v210], nodes)
 
         utxos = [(fanout_tx, hex(i)) for i in range(batch_size)]
         committed_all = []
         miner_rotations = [
-            [current, v209, v210],
-            [v209, v210, current],
+            [current, v204, v209, v210],
+            [v204, v209, v210, current],
         ]
 
         for wave_idx, miners in enumerate(miner_rotations):
@@ -221,7 +226,7 @@ class TestV209V210CurrentCompatible(CkbTest):
                     signed_tx, "passthrough"
                 )
 
-            with ThreadPoolExecutor(max_workers=6) as executor:
+            with ThreadPoolExecutor(max_workers=8) as executor:
                 submitted = list(executor.map(submit_one, prepared))
 
             assert len(submitted) == batch_size and len(set(submitted)) == batch_size
@@ -240,7 +245,7 @@ class TestV209V210CurrentCompatible(CkbTest):
             assert pool["pending"] == "0x0", (node.version_key, pool)
             assert pool["proposed"] == "0x0", (node.version_key, pool)
             assert pool["orphan"] == "0x0", (node.version_key, pool)
-        for peer_a, peer_b in ((v209, current), (v210, current), (v209, v210)):
+        for peer_a, peer_b in combinations(nodes, 2):
             assert {SYNC_ID, RELAY_ID}.issubset(self._peer_protocols(peer_a, peer_b))
             assert {SYNC_ID, RELAY_ID}.issubset(self._peer_protocols(peer_b, peer_a))
         assert len(committed_all) == batch_size * len(miner_rotations)
