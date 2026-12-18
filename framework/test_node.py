@@ -27,6 +27,7 @@ class CkbNodeConfigPath:
     PREVIEW_DUMMY = None
     CURRENT_MAIN = None
     v206 = None
+    v204 = None
     v202 = None
     v201 = None
     v200 = None
@@ -79,6 +80,13 @@ CkbNodeConfigPath.v202 = CkbNodeConfigPath(
     "source/template/ckb/v200/ckb-miner.toml.j2",
     "source/template/ckb/v200/specs/dev.toml",
     "download/0.202.0",
+)
+
+CkbNodeConfigPath.v204 = CkbNodeConfigPath(
+    "source/template/ckb/v200/ckb.toml.j2",
+    "source/template/ckb/v200/ckb-miner.toml.j2",
+    "source/template/ckb/v200/specs/dev.toml",
+    "download/0.204.0",
 )
 
 CkbNodeConfigPath.v206 = CkbNodeConfigPath(
