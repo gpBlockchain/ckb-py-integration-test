@@ -251,6 +251,166 @@ class TestV204V209V210CurrentCompatible(CkbTest):
         assert len(committed_all) == batch_size * len(miner_rotations)
         self.did_pass = True
 
+    def test_v204_ibd_batch_sync_bidirectional_with_current(self):
+        """
+        1. Mine 25 blocks (including a committed tx) on current, then connect a fresh
+           height-0 v0.204.0 node to verify IBD batch Sync (current -> v0.204.0).
+        2. Mine 25 blocks (including a committed tx) on v0.204.0, then connect a fresh
+           height-0 current node to verify IBD batch Sync and strict SendBlock
+           decoding (v0.204.0 -> current).
+        """
+        target_height = 25
+
+        # Direction 1: current -> fresh v0.204.0 IBD catch-up.
+        current_src = self._create_node("current")
+        v204_ibd = self._create_node("0.204.0")
+        assert current_src.getClient().get_block_hash(
+            "0x0"
+        ) == v204_ibd.getClient().get_block_hash("0x0")
+        self.Miner.make_tip_height_number(current_src, 1)
+        tx_from_current, _ = self._relay_and_commit_tx(
+            current_src,
+            current_src,
+            [],
+            self._genesis_account1_outpoint(current_src),
+        )
+        self.Miner.make_tip_height_number(current_src, target_height)
+        src_tip = current_src.getClient().get_tip_header()["hash"]
+
+        self._connect_and_verify(v204_ibd, current_src)
+        self._wait(
+            lambda: v204_ibd.getClient().get_tip_header()["hash"] == src_tip
+            and v204_ibd.getClient().get_blockchain_info()["is_initial_block_download"]
+            is False,
+            f"v0.204.0 IBD catch-up from current to height {target_height}",
+        )
+        assert (
+            v204_ibd.getClient().get_transaction(tx_from_current)["tx_status"]["status"]
+            == "committed"
+        )
+
+        # Direction 2: v0.204.0 -> fresh current IBD catch-up.
+        v204_src = self._create_node("0.204.0")
+        current_ibd = self._create_node("current")
+        assert v204_src.getClient().get_block_hash(
+            "0x0"
+        ) == current_ibd.getClient().get_block_hash("0x0")
+        self.Miner.make_tip_height_number(v204_src, 1)
+        tx_from_v204, _ = self._relay_and_commit_tx(
+            v204_src,
+            v204_src,
+            [],
+            self._genesis_account1_outpoint(v204_src),
+        )
+        self.Miner.make_tip_height_number(v204_src, target_height)
+        v204_tip = v204_src.getClient().get_tip_header()["hash"]
+
+        self._connect_and_verify(current_ibd, v204_src)
+        self._wait(
+            lambda: current_ibd.getClient().get_tip_header()["hash"] == v204_tip
+            and current_ibd.getClient().get_blockchain_info()[
+                "is_initial_block_download"
+            ]
+            is False,
+            f"current IBD catch-up from v0.204.0 to height {target_height}",
+        )
+        assert (
+            current_ibd.getClient().get_transaction(tx_from_v204)["tx_status"]["status"]
+            == "committed"
+        )
+        self.did_pass = True
+
+    def test_v204_tx_relay_compressed_and_chained_commit_on_current(self):
+        """
+        1. Connect v0.204.0 and current and verify Sync/RelayV3 negotiation.
+        2. Submit a 16 KiB compressible transaction on v0.204.0 (> 1024 B Snappy
+           threshold), verify RelayV3 delivery to current, commit on current, and
+           verify block sync back to v0.204.0.
+        3. Submit chained unconfirmed parent -> child transactions on v0.204.0,
+           verify both relay to current, commit on current, and sync to v0.204.0.
+        """
+        v204 = self._create_node("0.204.0")
+        current = self._create_node("current")
+        nodes = [v204, current]
+        self._prime_nodes(nodes)
+        self._connect_and_verify(current, v204)
+
+        large_data = "0x" + ("00" * 16384)
+        gen_tx, gen_idx = self._genesis_account1_outpoint(v204)
+        large_tx = self.Tx.send_transfer_self_tx_with_input(
+            [gen_tx],
+            [gen_idx],
+            self.Config.ACCOUNT_PRIVATE_1,
+            data=large_data,
+            fee=50000,
+            api_url=v204.rpcUrl,
+        )
+        self._wait_tx_in_pools(large_tx, nodes)
+        self._mine_until_committed([large_tx], [current], nodes, max_blocks=8)
+        assert (
+            current.getClient().get_transaction(large_tx)["transaction"][
+                "outputs_data"
+            ][0]
+            == large_data
+        )
+
+        parent_tx = self.Tx.send_transfer_self_tx_with_input(
+            [large_tx],
+            ["0x0"],
+            self.Config.ACCOUNT_PRIVATE_1,
+            fee=5000,
+            api_url=v204.rpcUrl,
+        )
+        child_tx = self.Tx.send_transfer_self_tx_with_input(
+            [parent_tx],
+            ["0x0"],
+            self.Config.ACCOUNT_PRIVATE_1,
+            fee=5000,
+            api_url=v204.rpcUrl,
+        )
+        self._wait_tx_in_pools(parent_tx, nodes)
+        self._wait_tx_in_pools(child_tx, nodes)
+        self._mine_until_committed(
+            [parent_tx, child_tx], [current], nodes, max_blocks=10
+        )
+
+        assert (
+            v204.getClient().get_tip_header()["hash"]
+            == current.getClient().get_tip_header()["hash"]
+        )
+        for node in nodes:
+            pool = node.getClient().tx_pool_info()
+            assert pool["pending"] == "0x0", (node.version_key, pool)
+            assert pool["proposed"] == "0x0", (node.version_key, pool)
+            assert pool["orphan"] == "0x0", (node.version_key, pool)
+        assert {SYNC_ID, RELAY_ID}.issubset(self._peer_protocols(v204, current))
+        assert {SYNC_ID, RELAY_ID}.issubset(self._peer_protocols(current, v204))
+        self.did_pass = True
+
+    def test_v204_real_default_12_protocols_dial_current_keeps_sync_and_relay(self):
+        """
+        1. Start default-config v0.204.0 (12 protocols incl. Alert + HolePunching)
+           and default-config current (11 protocols without Alert).
+        2. Repeat fresh v0.204.0 -> current inbound dials across 3 pairs to expose
+           default-config yamux max_stream_count protocol drops.
+        3. Verify Sync/RelayV3 negotiation, block sync, and v0.204.0 tx relay commit.
+        """
+        for round_idx in range(3):
+            v204 = self._create_node("0.204.0")
+            current = self._create_node("current")
+            v204_protos = v204.getClient().local_node_info()["protocols"]
+            assert (
+                len(v204_protos) == 12
+            ), f"Expected 12 v0.204.0 protocols: {v204_protos}"
+            self._prime_nodes([v204, current])
+            self._connect_and_verify(v204, current)
+            if round_idx == 2:
+                self._advance_and_sync(v204, [current])
+                self._advance_and_sync(current, [v204])
+                outpoint = self._genesis_account1_outpoint(v204)
+                self._relay_and_commit_tx(v204, current, [], outpoint)
+        self.did_pass = True
+
     def _create_node(self, version_key, drop_protocols=()):
         idx = len(self.nodes)
         rpc_port = 21114 + idx

@@ -74,7 +74,7 @@ discovery_local_address = {{ ckb_network_discovery_local_address | default("true
 bootnode_mode = {{ ckb_network_bootnode_mode | default("false") }}
 
 # Supported protocols list, only "Sync" and "Identify" are mandatory, others are optional
-support_protocols = ["Ping", "Discovery", "Identify", "Feeler", "DisconnectMessage", "Sync", "Relay", "Time", "Alert", "LightClient", "Filter"]
+support_protocols = ["Ping", "Discovery", "Identify", "Feeler", "DisconnectMessage", "Sync", "Relay", "Time", "Alert", "LightClient", "Filter", "HolePunching"]
 # reuse_tcp_with_ws = true
 reuse_tcp_with_ws = {{ ckb_network_reuse_tcp_with_ws | default("false") }}
 # [network.sync.header_map]
