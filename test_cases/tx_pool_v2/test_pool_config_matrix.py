@@ -73,7 +73,9 @@ _UTXO_CAPACITY = 2_000 * SHANNON_PER_CKB
 _SPLIT_FEE = 1_000_000
 _PADDED_TX_SIZE = 450
 _SMALL_POOL_LIMIT = 2_000
-_SHRINK_REJECT_COUNT = 36
+_SHRINK_COUNT_LIMIT = 12
+_SHRINK_INITIAL_PROBES = 12
+_SHRINK_REJECT_COUNT = 60
 _VERIFY_QUEUE_BURST = 16
 
 
@@ -486,7 +488,7 @@ def fixture_verify_cycles_env(
         request,
         "cfg_a2_verify_q",
         params,
-        utxo_count=24,
+        utxo_count=28,
         deploy_contracts=True,
     ) as session:
         yield session
@@ -740,17 +742,72 @@ class TestConfigGroupAVerifyCyclesAndQueue:
             ),
         )
 
+    @staticmethod
+    def _verify_clear_and_remove_verify_queue(
+        client: Any,
+        tx_in_pool_hash: str,
+        queued_hash: str,
+        tail_hash: str,
+    ) -> None:
+        """PATH-04/TPO-OUT-21 & TPO-OUT-18: clear keeps verify_queue; remove deletes 1."""
+        # PATH-04 / TPO-OUT-21: clear_tx_pool clears pool_map but keeps verify_queue intact
+        # (`tx-pool/src/process.rs:924-938` only clears `tx_pool`, not `self.verify_queue`).
+        assert assert_jsonrpc_result(client.call_full("clear_tx_pool", [])) is None
+        info_post_clear = assert_tx_pool_info_schema(client.tx_pool_info())
+        assert (
+            client.get_transaction(tx_in_pool_hash, "0x2", False)["tx_status"]["status"]
+            == "unknown"
+        )
+        assert tx_in_pool_hash not in client.get_raw_tx_pool(False)["pending"]
+        assert (
+            int(info_post_clear["verify_queue_size"], 16) >= 2
+        ), f"clear_tx_pool unexpectedly emptied verify_queue: {info_post_clear}"
+
+        # TPO-OUT-18: remove_transaction hits verify_queue first
+        # (`tx-pool/src/process.rs:446-451`) and removes a queued tx directly.
+        assert (
+            assert_pool_tx_detail_schema(client.get_pool_tx_detail_info(tail_hash))[
+                "entry_status"
+            ]
+            == "unknown"
+        )
+        vq_before_rem = int(client.tx_pool_info()["verify_queue_size"], 16)
+        assert vq_before_rem >= 2
+        assert (
+            assert_jsonrpc_result(client.call_full("remove_transaction", [queued_hash]))
+            is True
+        )
+        assert 1 <= int(client.tx_pool_info()["verify_queue_size"], 16) < vq_before_rem
+        assert (
+            assert_jsonrpc_result(client.call_full("remove_transaction", [queued_hash]))
+            is False
+        )
+        assert (
+            client.get_transaction(queued_hash, "0x2", False)["tx_status"]["status"]
+            == "unknown"
+        )
+
     @pytest.mark.l2_full
-    @pytest.mark.atomic_ids("TPQ-OUT-15", "TPQ-CFG-09")
+    @pytest.mark.atomic_ids("TPQ-OUT-15", "TPQ-CFG-09", "TPO-OUT-18", "TPO-OUT-21")
     def test_verify_queue_size_observation_and_clear(
         self, verify_cycles_env: ConfigNodeSession
     ) -> None:
-        """TPQ-OUT-15 & TPQ-CFG-09: observe non-zero `verify_queue_size` and clear."""
+        """TPQ-OUT-15/CFG-09 & TPO-OUT-18/21: non-empty verify_queue clear & remove."""
         client = verify_cycles_env.client
         client.clear_tx_pool()
         client.clear_tx_verify_queue()
         assert verify_cycles_env.contracts is not None
         contracts = verify_cycles_env.contracts
+
+        # Stage 1 regular pending tx in pool_map to contrast against verify_queue.
+        tx_in_pool = _make_tx(
+            verify_cycles_env.dev_ctx, verify_cycles_env.next_utxo(), fee=5_000
+        )
+        assert (
+            client.send_transaction(tx_in_pool.tx_dict, "passthrough")
+            == tx_in_pool.tx_hash
+        )
+        assert int(client.tx_pool_info()["pending"], 16) == 1
 
         burst_txs = [
             _make_contract_tx(
@@ -778,24 +835,21 @@ class TestConfigGroupAVerifyCyclesAndQueue:
 
         info_mid = assert_tx_pool_info_schema(client.tx_pool_info())
         assert (
-            int(info_mid["verify_queue_size"], 16) >= 1
-        ), f"Expected non-zero verify_queue_size, got {info_mid}"
-        assert int(info_mid["pending"], 16) + int(
-            info_mid["verify_queue_size"], 16
-        ) <= len(burst_txs)
-
-        # Queued tail tx is not counted in pending/detail while awaiting verification
-        tail_hash = burst_txs[-1].tx_hash
+            int(info_mid["verify_queue_size"], 16) >= 3
+        ), f"Expected verify_queue_size >= 3, got {info_mid}"
         assert (
-            assert_pool_tx_detail_schema(client.get_pool_tx_detail_info(tail_hash))[
-                "entry_status"
-            ]
-            == "unknown"
+            int(info_mid["pending"], 16) + int(info_mid["verify_queue_size"], 16)
+            <= len(burst_txs) + 1
         )
+
+        queued_hash, tail_hash = burst_txs[-2].tx_hash, burst_txs[-1].tx_hash
+        self._verify_clear_and_remove_verify_queue(
+            client, tx_in_pool.tx_hash, queued_hash, tail_hash
+        )
+
         assert (
             assert_jsonrpc_result(client.call_full("clear_tx_verify_queue", [])) is None
         )
-
         wait_until(
             lambda: int(client.tx_pool_info()["verify_queue_size"], 16) == 0,
             timeout=15.0,
@@ -822,6 +876,10 @@ class TestConfigGroupAVerifyCyclesAndQueue:
         assert int(snap.pool_info["pending"], 16) < len(burst_txs) + 1
         assert (
             client.get_transaction(tail_hash, "0x2", False)["tx_status"]["status"]
+            == "unknown"
+        )
+        assert (
+            client.get_transaction(queued_hash, "0x2", False)["tx_status"]["status"]
             == "unknown"
         )
 
@@ -1312,24 +1370,44 @@ class TestConfigGroupCFullPoolShrinkAndExpiry:
     def test_recent_reject_five_shard_shrink(
         self, full_pool_and_expiry_env: ConfigNodeSession
     ) -> None:
-        """GT-CFG-09: `keep_rejected_tx_hashes_count=5` triggers 5-shard random shrink."""
+        """GT-CFG-09: `keep_rejected_tx_hashes_count=12` triggers 5-shard random shrink."""
         env = full_pool_and_expiry_env
         env.restart_with(
             TxPoolTomlParams(
                 max_tx_pool_size=_SMALL_POOL_LIMIT,
                 min_fee_rate=1_000,
                 min_rbf_rate=1_500,
-                keep_rejected_tx_hashes_count=5,
+                keep_rejected_tx_hashes_count=_SHRINK_COUNT_LIMIT,
                 keep_rejected_tx_hashes_days=0,
-                recent_reject="custom_recent_reject",
+                recent_reject="shrink_recent_reject",
             )
         )
         client = env.client
         client.clear_tx_pool()
         utxo = env.next_utxo()
 
+        # Phase 1: submit 12 probes (<= count_limit) into a fresh DB to span shards and
+        # prove every initial rejection is genuinely recorded before shrink fires.
         rejected_hashes: List[str] = []
-        for idx in range(_SHRINK_REJECT_COUNT):
+        for idx in range(_SHRINK_INITIAL_PROBES):
+            tx_rej = _make_tx(env.dev_ctx, utxo, fee=100, data=f"0x{idx:04x}")
+            err_resp = client.call_full(
+                "send_transaction", [tx_rej.tx_dict, "passthrough"]
+            )
+            assert_jsonrpc_error(err_resp, -1104, "LowFeeRate")
+            rejected_hashes.append(tx_rej.tx_hash)
+
+        initial_statuses = [
+            client.get_transaction(tx_h, "0x2", False)["tx_status"]["status"]
+            for tx_h in rejected_hashes
+        ]
+        assert all(st == "rejected" for st in initial_statuses), (
+            f"recent_reject DB did not record initial rejections before shrink: "
+            f"{initial_statuses}"
+        )
+
+        # Phase 2: submit remaining rejections to trigger repeated 5-shard random shrink.
+        for idx in range(_SHRINK_INITIAL_PROBES, _SHRINK_REJECT_COUNT):
             tx_rej = _make_tx(env.dev_ctx, utxo, fee=100, data=f"0x{idx:04x}")
             err_resp = client.call_full(
                 "send_transaction", [tx_rej.tx_dict, "passthrough"]
@@ -1341,11 +1419,17 @@ class TestConfigGroupCFullPoolShrinkAndExpiry:
             client.get_transaction(tx_h, "0x2", False)["tx_status"]["status"]
             for tx_h in rejected_hashes
         ]
+        initial_evicted = statuses[:_SHRINK_INITIAL_PROBES].count("unknown")
         unknown_count = statuses.count("unknown")
         retained_count = statuses.count("rejected")
-        assert unknown_count >= 1, (
-            f"Expected at least one degraded 'unknown' entry after "
-            f"{_SHRINK_REJECT_COUNT} rejections with count_limit=5, got {statuses}"
+        assert initial_evicted >= 1, (
+            f"Expected at least one confirmed-rejected initial seed tx to degrade to "
+            f"'unknown' after 5-shard shrink, got initial={statuses[:_SHRINK_INITIAL_PROBES]}"
+        )
+        assert unknown_count >= 1
+        assert retained_count >= 1, (
+            f"Expected at least one retained 'rejected' entry after 5-shard shrink "
+            f"(must not be all 'unknown'), got {statuses}"
         )
         assert retained_count < _SHRINK_REJECT_COUNT
         assert unknown_count + retained_count == _SHRINK_REJECT_COUNT
