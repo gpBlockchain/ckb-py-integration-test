@@ -11,6 +11,7 @@ Note: Intentionally carries ZERO 300-point business atomic ID annotations
 (`CBH-*`/`CPD-*`/`CES-*`/`CMM-*`), which belong to `1.B.1`..`1.B.6`.
 """
 
+from contextlib import ExitStack
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -36,6 +37,7 @@ from framework.chain_asserter import (
     assert_epoch_view_schema,
     assert_header_view_schema,
     assert_live_cell_schema,
+    assert_transaction_deep_schema,
     assert_transaction_proof_schema,
     assert_tx_and_witness_proof_schema,
     assert_wire_bool,
@@ -121,6 +123,7 @@ from framework.util import get_project_root
 from test_cases.chain_v2.conftest import (  # pylint: disable=unused-import
     ChainGoldenState,
     CustomNodeSpec,
+    _resolve_chain_config_path,
     fixture_chain_asserter,
     fixture_chain_custom_node_factory,
     fixture_chain_dual_nodes,
@@ -371,11 +374,31 @@ def test_unit_dao_economic_median_difficulty_oracles():
     assert difficulty_to_compact(0x100) == 0x20010000
 
 
+def _sample_cellbase_tx() -> Dict[str, Any]:
+    lock = make_secp_lock(private_key_to_lock_arg(ACCOUNT_PRIVATE_1))
+    return {
+        "version": "0x0",
+        "cell_deps": [],
+        "header_deps": [],
+        "inputs": [
+            {
+                "previous_output": {"tx_hash": ZERO_H256, "index": "0xffffffff"},
+                "since": "0x2",
+            }
+        ],
+        "outputs": [],
+        "outputs_data": [],
+        "witnesses": ["0x" + pack_cellbase_witness(lock, b"test").hex()],
+    }
+
+
 def test_unit_pure_template_builder_and_custom_spec(tmp_path: Path):
     tx_a = _sample_tx()
     tx_a_h = calc_tx_hash(tx_a)
+    cb_tx = _sample_cellbase_tx()
+    cb_hash = calc_tx_hash(cb_tx)
     uncle_hdr = _sample_header(nonce="0x5", number="0x1")
-    uncle_hdr["hash"] = calc_header_hash(uncle_hdr)
+    uncle_hash = calc_header_hash(uncle_hdr)
     template = {
         "version": "0x0",
         "compact_target": "0x20010000",
@@ -388,7 +411,7 @@ def test_unit_pure_template_builder_and_custom_spec(tmp_path: Path):
         "uncles_count_limit": "0x2",
         "uncles": [
             {
-                "hash": uncle_hdr["hash"],
+                "hash": uncle_hash,
                 "required": False,
                 "proposals": [_SAMPLE_PROP],
                 "header": uncle_hdr,
@@ -404,7 +427,7 @@ def test_unit_pure_template_builder_and_custom_spec(tmp_path: Path):
             }
         ],
         "proposals": [_SAMPLE_PROP],
-        "cellbase": {"hash": _SAMPLE_H256_B, "cycles": None, "data": tx_a},
+        "cellbase": {"hash": cb_hash, "cycles": None, "data": cb_tx},
         "work_id": "0x1",
         "dao": pack_dao_field(DaoFieldStats(10**18, DAO_AR_SCALE, 0, 10**17)),
         "extension": "0x" + "cd" * 32,
@@ -412,15 +435,18 @@ def test_unit_pure_template_builder_and_custom_spec(tmp_path: Path):
     assert_block_template_schema(template)
     snapshot_before = deepcopy(template)
 
+    # N1: extra_transactions must deduplicate BOTH tx_a AND template cellbase.data!
     blk = build_block_from_template_pure(
         template,
         PureBlockBuildOptions(
-            extra_transactions=[tx_a, tx_a],  # must deduplicate
+            extra_transactions=[cb_tx, tx_a, tx_a],
             extra_proposals=[_SAMPLE_PROP],
         ),
     )
     assert template == snapshot_before, "Input template must NEVER be mutated"
     assert len(blk["transactions"]) == 2
+    assert calc_tx_hash(blk["transactions"][0]) == cb_hash
+    assert calc_tx_hash(blk["transactions"][1]) == tx_a_h
     assert len(blk["uncles"]) == 1
     assert blk["header"]["transactions_root"] == calc_transactions_root(
         blk["transactions"]
@@ -588,13 +614,16 @@ def test_unit_asserter_catches_tampered_invariants():
     with pytest.raises(AssertionError):
         ChainAsserter(rpc).assert_inv_chain_01_05_headers_and_blocks(snap, [2])
 
-    # 2. INV-CHAIN-02: extra cycle entry caught
+    # 2. INV-CHAIN-02: extra cycle entry caught (including get_block_by_number v0)
     rpc2 = Mock()
     rpc2.get_block.side_effect = [
         {"block": blk, "cycles": ["0x10"]},
         {"block": blk_v0, "cycles": ["0x10"]},
     ]
-    rpc2.get_block_by_number.return_value = {"block": blk, "cycles": ["0x10"]}
+    rpc2.get_block_by_number.side_effect = [
+        {"block": blk, "cycles": ["0x10"]},
+        {"block": blk_v0, "cycles": ["0x10"]},
+    ]
     with pytest.raises(AssertionError, match="cycles length"):
         ChainAsserter(rpc2).assert_inv_chain_02_cycles_and_dao(blk_h)
 
@@ -636,6 +665,399 @@ def test_unit_asserter_catches_tampered_invariants():
         ChainAsserter(rpc13).assert_inv_chain_13_consensus_and_deployments(snap)
 
 
+def test_unit_regression_b1_b3_deep_validation_and_zero_div():
+    """Verify B1 (`INV-CHAIN-02` v0/DAO) & B3 (deep schema, no raw exceptions)."""
+    blk = _sample_block(with_extension=True)
+    blk_h = blk["header"]["hash"]
+    blk_v0 = "0x" + pack_block(blk).hex()
+
+    # B1: INV-CHAIN-02 catches get_block_by_number(v0, with_cycles=True) mismatch
+    rpc_b1 = Mock()
+    rpc_b1.get_block.side_effect = [
+        {"block": blk, "cycles": []},
+        {"block": blk_v0, "cycles": []},
+    ]
+    rpc_b1.get_block_by_number.side_effect = [
+        {"block": blk, "cycles": []},
+        {"block": blk_v0, "cycles": ["0x1"]},  # mismatched v0 by_number cycles!
+    ]
+    with pytest.raises(AssertionError, match="v0, with_cycles"):
+        ChainAsserter(rpc_b1).assert_inv_chain_02_cycles_and_dao(blk_h)
+
+    # B1: INV-CHAIN-02 catches expected_dao mismatch
+    rpc_dao = Mock()
+    rpc_dao.get_block.side_effect = [
+        {"block": blk, "cycles": []},
+        {"block": blk_v0, "cycles": []},
+    ]
+    rpc_dao.get_block_by_number.side_effect = [
+        {"block": blk, "cycles": []},
+        {"block": blk_v0, "cycles": []},
+    ]
+    with pytest.raises(AssertionError, match="header.dao mismatch"):
+        ChainAsserter(rpc_dao).assert_inv_chain_02_cycles_and_dao(
+            blk_h, expected_dao=_SAMPLE_H256
+        )
+
+    # B3: deep nested tx malformations raise AssertionError (not KeyError/TypeError)
+    bad_blk = deepcopy(blk)
+    bad_blk["transactions"][0]["inputs"][0]["previous_output"] = "not-a-dict"
+    with pytest.raises(AssertionError):
+        assert_block_view_schema(bad_blk)
+
+    bad_tx = deepcopy(blk["transactions"][0])
+    bad_tx["outputs"][0]["lock"]["hash_type"] = "bogus"
+    with pytest.raises(AssertionError):
+        assert_transaction_deep_schema(bad_tx)
+
+    bad_tx_nl = deepcopy(blk["transactions"][0])
+    bad_tx_nl["outputs_data"][0] = "0x00\n"
+    with pytest.raises(AssertionError):
+        assert_transaction_deep_schema(bad_tx_nl)
+
+    # B3: zero denominators raise AssertionError / ValueError (never ZeroDivisionError)
+    with pytest.raises(AssertionError, match="epoch_len"):
+        calc_epoch_block_primary_reward(1000, 10, (0, 0, 0))
+    with pytest.raises(AssertionError, match="epoch_len"):
+        calc_epoch_block_secondary_issuance(1000, 0, 0)
+    with pytest.raises(AssertionError, match="c_total"):
+        calc_economic_state_oracle(
+            EconomicOracleInputs(1, (), (), DaoFieldStats(0, 1, 0, 0), 100, 100)
+        )
+    with pytest.raises(ValueError, match="deposit_ar"):
+        calc_dao_maximum_withdraw_oracle(1000, 100, 0, 100)
+
+    # B3: out-of-range output index in INV-CHAIN-09 raises AssertionError (not IndexError)
+    rpc_dao9 = Mock()
+    rpc_dao9.calculate_dao_maximum_withdraw.return_value = "0x100"
+    rpc_dao9.get_transaction.return_value = {
+        "transaction": blk["transactions"][0],
+        "cycles": None,
+        "time_added_to_pool": None,
+        "fee": None,
+        "min_replace_fee": None,
+        "tx_status": {
+            "status": "committed",
+            "block_number": "0x2",
+            "block_hash": blk_h,
+            "tx_index": "0x0",
+            "reason": None,
+        },
+    }
+    rpc_dao9.get_header.return_value = blk["header"]
+    with pytest.raises(AssertionError, match="out of range"):
+        ChainAsserter(rpc_dao9).assert_inv_chain_09_dao_withdraw(
+            {"tx_hash": blk["transactions"][0]["hash"], "index": "0x9"}, blk_h
+        )
+
+
+def test_unit_regression_m1_m2_height_binding_raw_tip_and_filter_reconcile():
+    """Verify M1 (height binding & raw tip wire hex) & M2 (no silent filter skip)."""
+    blk = _sample_block(with_extension=True)
+    blk_h = blk["header"]["hash"]
+    hdr_v0 = "0x" + pack_header(blk["header"]).hex()
+    base_cons = {**_mock_consensus(), "genesis_hash": blk_h}
+
+    # M1: raw get_tip_block_number rejects trailing newline
+    rpc_raw = Mock()
+    rpc_raw.call_raw.return_value = Mock(json=lambda: {"result": "0x2\n"})
+    with pytest.raises(AssertionError, match="get_tip_block_number"):
+        ChainAsserter(rpc_raw).capture()
+
+    # M1: get_tip_header("0x0") returning None fails when check_molecule_v0=True
+    snap = ChainSnapshot(
+        tip_number=2,
+        tip_header=blk["header"],
+        tip_hash_by_num=blk_h,
+        current_epoch={
+            "number": "0x0",
+            "start_number": "0x0",
+            "length": "0x3e8",
+            "compact_target": "0x20010000",
+        },
+        blockchain_info={
+            "chain": "ckb_dev",
+            "median_time": "0x18e00000000",
+            "epoch": blk["header"]["epoch"],
+            "difficulty": "0x100",
+            "is_initial_block_download": False,
+            "alerts": [],
+        },
+        deployments_info={"hash": blk_h, "epoch": "0x0", "deployments": {}},
+        consensus=base_cons,
+        tip_median_time=0x18E00000000,
+        tip_filter=None,
+    )
+    rpc_none_v0 = Mock()
+    rpc_none_v0.get_block_hash.side_effect = lambda n: None if n == "0x3" else blk_h
+    rpc_none_v0.get_tip_header.return_value = None
+    with pytest.raises(AssertionError, match="must not be None"):
+        ChainAsserter(rpc_none_v0).assert_inv_chain_01_05_headers_and_blocks(snap, [2])
+
+    # M1: get_header_by_number returning block #2 when asked for height #1 is caught!
+    rpc_wrong_h = Mock()
+    rpc_wrong_h.get_block_hash.side_effect = lambda n: None if n == "0x3" else blk_h
+    rpc_wrong_h.get_tip_header.return_value = hdr_v0
+    rpc_wrong_h.get_header.return_value = blk["header"]
+    rpc_wrong_h.get_header_by_number.return_value = blk["header"]
+    rpc_wrong_h.get_block.return_value = blk
+    rpc_wrong_h.get_block_by_number.return_value = blk
+    with pytest.raises(AssertionError, match="requested height 1"):
+        ChainAsserter(rpc_wrong_h).assert_inv_chain_01_05_headers_and_blocks(
+            snap, [1], check_molecule_v0=False
+        )
+
+    # M2: assert_all with check_filter_chain=True fails when snap.tip_filter is None
+    with pytest.raises(AssertionError, match="snap.tip_filter is None"):
+        ChainAsserter(rpc_wrong_h).assert_all(
+            snap,
+            ChainReconcileOptions(
+                check_filter_chain=True, check_molecule_v0=False, sample_heights=(2,)
+            ),
+        )
+
+
+def test_unit_regression_m3_m4_m5_m6_n2_invariants():
+    """Verify M3 (proposal tamper), M4 (high epoch), M5 (IBD/dev), M6 (template), N2."""
+    blk = _sample_block(with_extension=True)
+    blk_h = blk["header"]["hash"]
+    blk_v0 = "0x" + pack_block(blk).hex()
+    base_cons = {**_mock_consensus(), "genesis_hash": blk_h}
+
+    # M4: high epoch (>20) broken adjacent continuity (24->25) is caught!
+    ep_map = {
+        "0x0": {
+            "number": "0x0",
+            "start_number": "0x0",
+            "length": "0x4",
+            "compact_target": "0x20010000",
+        },
+        "0x1": {
+            "number": "0x1",
+            "start_number": "0x4",
+            "length": "0x4",
+            "compact_target": "0x20010000",
+        },
+        "0x18": {
+            "number": "0x18",
+            "start_number": "0x60",
+            "length": "0x4",
+            "compact_target": "0x20010000",
+        },
+        "0x19": {
+            "number": "0x19",
+            "start_number": "0x65",
+            "length": "0x4",
+            "compact_target": "0x20010000",
+        },
+    }
+    rpc_ep = Mock()
+    rpc_ep.get_epoch_by_number.side_effect = ep_map.get
+    tip_ep25 = {
+        **blk["header"],
+        "number": "0x65",
+        "epoch": hex(pack_epoch_number_with_fraction(25, 0, 4)),
+    }
+    snap_ep25 = ChainSnapshot(
+        tip_number=0x65,
+        tip_header=tip_ep25,
+        tip_hash_by_num=blk_h,
+        current_epoch=ep_map["0x19"],
+        blockchain_info={
+            "chain": "ckb_dev",
+            "median_time": "0x18e00000000",
+            "epoch": tip_ep25["epoch"],
+            "difficulty": "0x100",
+            "is_initial_block_download": False,
+            "alerts": [],
+        },
+        deployments_info={"hash": blk_h, "epoch": "0x19", "deployments": {}},
+        consensus=base_cons,
+        tip_median_time=0x18E00000000,
+    )
+    with pytest.raises(AssertionError, match="Epoch 25 start_number"):
+        ChainAsserter(rpc_ep).assert_inv_chain_10_epochs(snap_ep25)
+
+    # M5: IBD one-way latch catches False -> True reversion; reset_ibd_latch allows it
+    ibd_asserter = ChainAsserter(Mock())
+    ibd_asserter.assert_inv_chain_11_blockchain_info(snap_ep25)
+    reverted_snap = ChainSnapshot(
+        **{
+            **snap_ep25.__dict__,
+            "blockchain_info": {
+                **snap_ep25.blockchain_info,
+                "is_initial_block_download": True,
+            },
+        }
+    )
+    with pytest.raises(AssertionError, match="reverted to True"):
+        ibd_asserter.assert_inv_chain_11_blockchain_info(reverted_snap)
+    ibd_asserter.reset_ibd_latch()
+    ibd_asserter.assert_inv_chain_11_blockchain_info(reverted_snap)
+
+    # M5: INV-CHAIN-13 dev chain requires light_client active & since=0x0
+    rpc_dev = Mock()
+    rpc_dev.get_block_hash.return_value = blk_h
+    with pytest.raises(
+        AssertionError, match="missing consensus.softforks.light_client"
+    ):
+        ChainAsserter(rpc_dev).assert_inv_chain_13_consensus_and_deployments(snap_ep25)
+
+    # N2: INV-CHAIN-03 rejects fork_only_tx not belonging to fork block
+    rpc_fork = Mock()
+    rpc_fork.get_fork_block.side_effect = [blk, blk_v0]
+    rpc_fork.get_block.return_value = None
+    rpc_fork.get_header.return_value = None
+    rpc_fork.get_block_filter.return_value = None
+    rpc_fork.get_block_median_time.return_value = None
+    with pytest.raises(AssertionError, match="does not belong to fork block"):
+        ChainAsserter(rpc_fork).assert_inv_chain_03_fork_isolation(
+            blk_h, fork_only_txs=[_SAMPLE_H256_B]
+        )
+
+
+def test_unit_regression_m3_proposal_tamper_and_m6_stale_template():
+    """Verify M3 (proposal+1 & cellbase+1 co-tamper) & M6 (stale template work_id)."""
+    cb_tx = _sample_cellbase_tx()
+    cb_tx["outputs"] = [
+        {
+            "capacity": hex(
+                200
+            ),  # prim=100, sec=100, comm=0, prop=0 -> tampered to 201!
+            "lock": make_secp_lock(private_key_to_lock_arg(ACCOUNT_PRIVATE_1)),
+            "type": None,
+        }
+    ]
+    cb_tx["outputs_data"] = ["0x"]
+    cb_view = {**cb_tx, "hash": calc_tx_hash(cb_tx)}
+    hdr = _sample_header(number="0x1")
+    hdr["epoch"] = hex(pack_epoch_number_with_fraction(0, 1, 10))
+    hdr["transactions_root"] = calc_transactions_root([cb_tx])
+    hdr["proposals_hash"] = ZERO_H256
+    hdr["extra_hash"] = ZERO_H256
+    hdr["hash"] = calc_header_hash(hdr)
+    empty_blk = {
+        "header": hdr,
+        "uncles": [],
+        "transactions": [cb_view],
+        "proposals": [],
+    }
+    fin_cb = deepcopy(cb_view)
+    fin_cb["outputs"][0]["capacity"] = hex(11 + 1 + 1)  # tampered +1 to match prop+1
+    fin_blk = {**empty_blk, "transactions": [fin_cb]}
+    cons = {
+        **_mock_consensus(),
+        "initial_primary_epoch_reward": hex(100),
+        "secondary_epoch_reward": hex(100),
+    }
+    rpc_e8 = Mock()
+    rpc_e8.get_consensus.return_value = cons
+    rpc_e8.get_tip_block_number.return_value = 20
+    rpc_e8.get_block.side_effect = [empty_blk, fin_blk]
+    rpc_e8.get_block_hash.return_value = hdr["hash"]
+    rpc_e8.get_epoch_by_number.return_value = {
+        "number": "0x0",
+        "start_number": "0x0",
+        "length": "0xa",
+        "compact_target": "0x20010000",
+    }
+    rpc_e8.get_header.return_value = hdr
+    # Tampered proposal=+1 AND cellbase=+1 simultaneously (block has no proposals -> exp=0)
+    rpc_e8.get_block_economic_state.return_value = {
+        "issuance": {"primary": "0xa", "secondary": "0xa"},
+        "miner_reward": {
+            "primary": "0xa",
+            "secondary": "0x1",
+            "committed": "0x0",
+            "proposal": "0x1",  # tampered!
+        },
+        "txs_fee": "0x0",
+        "finalized_at": hdr["hash"],
+    }
+    with pytest.raises(AssertionError, match="miner_reward.proposal mismatch"):
+        ChainAsserter(rpc_e8).assert_inv_chain_08_economic_state(hdr["hash"])
+
+    # M6: stale work_id (<= pre_template.work_id) fails INV-CHAIN-14
+    blk_v0 = "0x" + pack_block(empty_blk).hex()
+    tpl = {
+        "version": "0x0",
+        "compact_target": "0x20010000",
+        "current_time": "0x18e00000000",
+        "number": "0x2",
+        "epoch": "0xa0002000000",
+        "parent_hash": hdr["hash"],
+        "cycles_limit": "0x2540be400",
+        "bytes_limit": "0x91c08",
+        "uncles_count_limit": "0x2",
+        "uncles": [],
+        "transactions": [],
+        "proposals": [],
+        "cellbase": {"hash": cb_view["hash"], "cycles": None, "data": cb_tx},
+        "work_id": "0x5",
+        "dao": hdr["dao"],
+        "extension": None,
+    }
+    rpc_m6 = Mock()
+    rpc_m6.get_block.side_effect = [
+        {"block": empty_blk, "cycles": []},
+        {"block": blk_v0, "cycles": []},
+    ]
+    rpc_m6.get_block_by_number.side_effect = [
+        {"block": empty_blk, "cycles": []},
+        {"block": blk_v0, "cycles": []},
+    ]
+    rpc_m6.get_transaction.return_value = {
+        "transaction": cb_view,
+        "cycles": None,
+        "time_added_to_pool": None,
+        "fee": None,
+        "min_replace_fee": None,
+        "tx_status": {
+            "status": "committed",
+            "block_number": "0x1",
+            "block_hash": hdr["hash"],
+            "tx_index": "0x0",
+            "reason": None,
+        },
+    }
+    rpc_m6.get_tip_header.return_value = hdr
+    rpc_m6.get_block_template.return_value = tpl
+    with pytest.raises(AssertionError, match="work_id did not advance"):
+        ChainAsserter(rpc_m6).assert_inv_chain_14_template_and_post_commit(
+            hdr["hash"], pre_template=tpl
+        )
+
+
+def test_unit_regression_m7_spec_write_failure_leaves_zero_dirs(
+    tmp_path: Path, monkeypatch
+):
+    """Verify M7: write failure / interrupt cleans up newly created spec directories."""
+    base_spec = Path(get_project_root()) / "source/template/ckb/v210/specs/dev.toml"
+    nested_dir = tmp_path / "orphan_spec_dir"
+    dest_file = nested_dir / "dev.toml"
+
+    def _boom_write(_self, _text, encoding="utf-8"):
+        raise OSError("disk full simulated")
+
+    monkeypatch.setattr(Path, "write_text", _boom_write)
+    with pytest.raises(OSError, match="disk full"):
+        write_custom_chain_spec(
+            base_spec, {"params": {"genesis_epoch_length": 4}}, dest_file
+        )
+    assert not nested_dir.exists(), "write_custom_chain_spec leaked orphan directory!"
+
+    # Also verify conftest._resolve_chain_config_path cleans up via ExitStack on failure
+    specs_root = Path(get_project_root()) / "tmp" / "light_dev_specs"
+    before = set(specs_root.iterdir()) if specs_root.exists() else set()
+    with pytest.raises(OSError, match="disk full"):
+        with ExitStack() as stack:
+            _resolve_chain_config_path(
+                stack, "dev", {"params": {"genesis_epoch_length": 4}}
+            )
+    after = set(specs_root.iterdir()) if specs_root.exists() else set()
+    assert after == before, f"_resolve_chain_config_path leaked dirs: {after - before}"
+
+
 # ---------------------------------------------------------------------------
 # 2. Real CKB 0.210.0 Smoke Tests (exercising INV-CHAIN-01 .. INV-CHAIN-14)
 # ---------------------------------------------------------------------------
@@ -673,14 +1095,17 @@ def test_real_node_inv_chain_01_02_04_05_10_11_12_13_14(
         ),
     )
 
-    # INV-CHAIN-02 on genesis, transfer block, DAO deposit block
+    # INV-CHAIN-02 on genesis, transfer block; INV-CHAIN-14 w/ pre_template + expected_dao
     chain_asserter.assert_inv_chain_02_cycles_and_dao(snap.consensus["genesis_hash"])
     chain_asserter.assert_inv_chain_02_cycles_and_dao(
         chain_golden_state.transfer_block_hash
     )
+    pre_tpl = client.get_block_template()
+    mined_h = mine_block_pure(client)
     chain_asserter.assert_inv_chain_14_template_and_post_commit(
-        chain_golden_state.dao_deposit_block_hash,
-        committed_tx_hashes=[chain_golden_state.dao_deposit_tx_hash],
+        mined_h,
+        pre_template=pre_tpl,
+        expected_dao=pre_tpl["dao"],
     )
 
     # FIND-CH-16 real RPC checks
@@ -711,7 +1136,7 @@ def test_real_node_inv_chain_03_sidechain_and_uncle(
     fork_view = chain_asserter.assert_inv_chain_03_fork_isolation(fork_hash)
     assert fork_view["header"]["hash"] == fork_hash
 
-    # Wait for side-chain block to appear in template uncles, then mine it as an uncle
+    # Wait for side-chain block to appear in template uncles, validate deep schema & mine
     wait_until(
         lambda: any(
             u["hash"] == fork_hash for u in client.get_block_template()["uncles"]
@@ -719,6 +1144,7 @@ def test_real_node_inv_chain_03_sidechain_and_uncle(
         timeout=5.0,
         desc="candidate uncle appearance in template",
     )
+    assert_block_template_schema(client.get_block_template())
     new_blk_hash = mine_block_pure(client, PureBlockBuildOptions(include_uncles=True))
     new_blk = client.get_block(new_blk_hash, "0x2", False)
     assert any(u["header"]["hash"] == fork_hash for u in new_blk["uncles"])
@@ -834,7 +1260,7 @@ def test_real_node_inv_chain_08_economic_state_with_fees(
         is None
     )
 
-    # Block 1 (empty) & transfer block (with real tx fee!) must conserve to 1 Shannon
+    # Block 1 (empty), transfer block (committed fee), & proposal block (proposal reward!)
     econ1 = chain_asserter.assert_inv_chain_08_economic_state(
         client.get_block_hash("0x1")
     )
@@ -843,6 +1269,15 @@ def test_real_node_inv_chain_08_economic_state_with_fees(
         chain_golden_state.transfer_block_hash
     )
     assert econ_tx is not None and int(econ_tx["txs_fee"], 16) == 10_000
+    # Verify block that proposed transfer_tx has non-zero proposal reward == 4000 (M3)
+    prop_blk_hash = client.get_block_hash(
+        hex(chain_golden_state.transfer_block_number - 2)
+    )
+    econ_prop = chain_asserter.assert_inv_chain_08_economic_state(prop_blk_hash)
+    assert (
+        econ_prop is not None
+        and int(econ_prop["miner_reward"]["proposal"], 16) == 4_000
+    )
 
 
 def _prepare_dao_deposit_and_p1(
@@ -934,31 +1369,38 @@ def test_real_node_inv_chain_09_dao_full_cycle(chain_custom_node_factory):
 
     # Verify INV-CHAIN-09 via BOTH WithdrawingHeaderHash & WithdrawingOutPoint
     dep_op = {"tx_hash": dep_info["tx_hash"], "index": "0x0"}
-    p1_op = {"tx_hash": p1_info["tx_hash"], "index": "0x0"}
     max_w_by_hash = asserter.assert_inv_chain_09_dao_withdraw(
         dep_op, p1_info["block_hash"]
     )
-    max_w_by_op = asserter.assert_inv_chain_09_dao_withdraw(dep_op, p1_op)
+    max_w_by_op = asserter.assert_inv_chain_09_dao_withdraw(
+        dep_op, {"tx_hash": p1_info["tx_hash"], "index": "0x0"}
+    )
     assert max_w_by_hash == max_w_by_op > 500 * SHANNON_PER_CKB
 
     # Advance 181 epochs (epoch_duration_target=8 => 1 block per epoch)
     client.generate_epochs("0xb5")
 
     # Phase 2: M + 1 must be rejected (-1108 Overflow), M - fee must succeed & commit!
-    p2_over = build_dao_withdraw_p2_tx(
-        DaoWithdrawP2Params(
-            dao_ctx=dao_ctx,
-            phase1_cell=p1_info["cell"],
-            deposit_block_hash=dep_info["block_hash"],
-            withdraw_block_hash=p1_info["block_hash"],
-            deposit_epoch=dep_info["epoch"],
-            withdraw_epoch=p1_info["epoch"],
-            withdraw_capacity=max_w_by_op + 1,
-            private_key=ACCOUNT_PRIVATE_1,
-        )
-    )
     assert_jsonrpc_error(
-        client.call_full("send_transaction", [p2_over, "passthrough"]), -1108
+        client.call_full(
+            "send_transaction",
+            [
+                build_dao_withdraw_p2_tx(
+                    DaoWithdrawP2Params(
+                        dao_ctx=dao_ctx,
+                        phase1_cell=p1_info["cell"],
+                        deposit_block_hash=dep_info["block_hash"],
+                        withdraw_block_hash=p1_info["block_hash"],
+                        deposit_epoch=dep_info["epoch"],
+                        withdraw_epoch=p1_info["epoch"],
+                        withdraw_capacity=max_w_by_op + 1,
+                        private_key=ACCOUNT_PRIVATE_1,
+                    )
+                ),
+                "passthrough",
+            ],
+        ),
+        -1108,
     )
 
     p2_ok = build_dao_withdraw_p2_tx(
@@ -974,10 +1416,20 @@ def test_real_node_inv_chain_09_dao_full_cycle(chain_custom_node_factory):
         )
     )
     p2_hash = client.send_transaction(p2_ok, "passthrough")
-    mine_tx_to_state(client, p2_hash, "committed")
+    p2_resp = mine_tx_to_state(client, p2_hash, "committed")
     asserter.assert_inv_chain_06_live_cell(
         {"tx_hash": p2_hash, "index": "0x0"}, expect_live=True
     )
+
+    # B2 regression: finalize DAO Phase-2 block and verify INV-CHAIN-08 exact fee (5000)!
+    mine_empty_blocks(
+        client, int(client.get_consensus()["tx_proposal_window"]["farthest"], 16) + 1
+    )
+    econ_p2 = asserter.assert_inv_chain_08_economic_state(
+        p2_resp["tx_status"]["block_hash"]
+    )
+    assert econ_p2 is not None and int(econ_p2["txs_fee"], 16) == 5_000
+    assert int(econ_p2["miner_reward"]["committed"], 16) == 3_000
 
 
 def test_real_node_dual_nodes_fork_and_reorg(chain_dual_nodes):

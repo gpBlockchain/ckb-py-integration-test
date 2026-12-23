@@ -11,6 +11,8 @@ from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
+import re
+import shutil
 import struct
 import time
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
@@ -276,8 +278,12 @@ class DualNodeForkResult:
 # ---------------------------------------------------------------------------
 
 
+_STRICT_HEX_BYTES_RE = re.compile(r"\A0x(?:[0-9a-fA-F]{2})*\Z")
+_STRICT_HEX_UINT_RE = re.compile(r"\A0x[0-9a-fA-F]+\Z")
+
+
 def _hex_bytes(value: str, expected_len: Optional[int] = None) -> bytes:
-    if not isinstance(value, str) or not value.startswith("0x") or len(value) % 2 != 0:
+    if not isinstance(value, str) or not _STRICT_HEX_BYTES_RE.fullmatch(value):
         raise ValueError(f"Invalid 0x even-length hex string: {value!r}")
     raw = bytes.fromhex(value[2:])
     if expected_len is not None and len(raw) != expected_len:
@@ -290,7 +296,7 @@ def _parse_uint(value: Any, max_bits: int = 64) -> int:
         raise ValueError(f"Expected uint, got bool: {value!r}")
     if isinstance(value, int) and value >= 0:
         parsed = value
-    elif isinstance(value, str) and value.startswith("0x"):
+    elif isinstance(value, str) and _STRICT_HEX_UINT_RE.fullmatch(value):
         parsed = int(value, 16)
     else:
         raise ValueError(f"Invalid uint value: {value!r}")
@@ -773,6 +779,47 @@ def gcs_match_any(
     )
 
 
+def _add_output_script_hashes(out: Any, hashes: Set[str], label: str) -> None:
+    if not isinstance(out, dict) or not isinstance(out.get("lock"), dict):
+        raise ValueError(f"{label}: malformed output/lock: {out!r}")
+    hashes.add(calc_script_hash(out["lock"]))
+    out_type = out.get("type")
+    if out_type is not None:
+        if not isinstance(out_type, dict):
+            raise ValueError(f"{label}: malformed output.type: {out_type!r}")
+        hashes.add(calc_script_hash(out_type))
+
+
+def _resolve_input_prev_output(
+    client: Any,
+    tx_cache: Dict[str, Dict[str, Any]],
+    inp: Any,
+    label: str,
+) -> Dict[str, Any]:
+    if not isinstance(inp, dict) or not isinstance(inp.get("previous_output"), dict):
+        raise ValueError(f"{label}: malformed input: {inp!r}")
+    prev_op = inp["previous_output"]
+    prev_h = prev_op.get("tx_hash")
+    if not isinstance(prev_h, str) or len(_hex_bytes(prev_h, 32)) != 32:
+        raise ValueError(f"{label}: invalid previous_output.tx_hash: {prev_h!r}")
+    prev_idx = _parse_uint(prev_op.get("index"), 32)
+    if prev_h not in tx_cache:
+        tx_resp = client.get_transaction(prev_h, "0x2", False)
+        if not isinstance(tx_resp, dict) or not isinstance(
+            tx_resp.get("transaction"), dict
+        ):
+            raise ValueError(
+                f"{label}: missing parent transaction {prev_h}: {tx_resp!r}"
+            )
+        tx_cache[prev_h] = tx_resp["transaction"]
+    prev_outs = tx_cache[prev_h].get("outputs")
+    if not isinstance(prev_outs, list) or not 0 <= prev_idx < len(prev_outs):
+        raise ValueError(
+            f"{label}: previous_output index {prev_idx} out of range for {prev_h}"
+        )
+    return prev_outs[prev_idx]
+
+
 def collect_block_filter_script_hashes(client: Any, block: Dict[str, Any]) -> Set[str]:
     """Collect all script hashes guaranteed to be in `BlockFilter` (`INV-CHAIN-04`).
 
@@ -780,26 +827,28 @@ def collect_block_filter_script_hashes(client: Any, block: Dict[str, Any]) -> Se
     cellbase) and all consumed input cell lock/type script hashes of non-cellbase
     transactions (resolved via `get_transaction`).
     """
+    if not isinstance(block, dict) or not isinstance(block.get("transactions"), list):
+        raise ValueError(
+            f"Malformed block in collect_block_filter_script_hashes: {block!r}"
+        )
     hashes: Set[str] = set()
     tx_cache: Dict[str, Dict[str, Any]] = {}
     for tx_idx, tx_obj in enumerate(block["transactions"]):
-        for out in tx_obj["outputs"]:
-            hashes.add(calc_script_hash(out["lock"]))
-            if out.get("type") is not None:
-                hashes.add(calc_script_hash(out["type"]))
+        if not isinstance(tx_obj, dict) or not isinstance(tx_obj.get("outputs"), list):
+            raise ValueError(f"block.transactions[{tx_idx}] malformed: {tx_obj!r}")
+        for out_idx, out in enumerate(tx_obj["outputs"]):
+            _add_output_script_hashes(out, hashes, f"tx[{tx_idx}].outputs[{out_idx}]")
         if tx_idx == 0:
             continue
-        for inp in tx_obj["inputs"]:
-            prev_op = inp["previous_output"]
-            prev_h = prev_op["tx_hash"]
-            prev_idx = int(prev_op["index"], 16)
-            if prev_h not in tx_cache:
-                tx_resp = client.get_transaction(prev_h, "0x2", False)
-                tx_cache[prev_h] = tx_resp["transaction"]
-            prev_out = tx_cache[prev_h]["outputs"][prev_idx]
-            hashes.add(calc_script_hash(prev_out["lock"]))
-            if prev_out.get("type") is not None:
-                hashes.add(calc_script_hash(prev_out["type"]))
+        if not isinstance(tx_obj.get("inputs"), list):
+            raise ValueError(f"block.transactions[{tx_idx}].inputs must be list")
+        for inp_idx, inp in enumerate(tx_obj["inputs"]):
+            prev_out = _resolve_input_prev_output(
+                client, tx_cache, inp, f"tx[{tx_idx}].inputs[{inp_idx}]"
+            )
+            _add_output_script_hashes(
+                prev_out, hashes, f"tx[{tx_idx}].inputs[{inp_idx}].prev_out"
+            )
     return hashes
 
 
@@ -853,6 +902,12 @@ def calc_dao_maximum_withdraw_oracle(
     withdraw_ar: int,
 ) -> int:
     """Independent `INV-CHAIN-09` exact per-Shannon DAO withdraw formula."""
+    if deposit_ar <= 0:
+        raise ValueError(f"deposit_ar must be > 0, got {deposit_ar}")
+    if withdraw_ar < 0:
+        raise ValueError(f"withdraw_ar must be >= 0, got {withdraw_ar}")
+    if occupied < 0 or capacity < occupied:
+        raise ValueError(f"capacity ({capacity}) must be >= occupied ({occupied}) >= 0")
     counted = capacity - occupied
     return occupied + (counted * withdraw_ar) // deposit_ar
 
@@ -1018,10 +1073,14 @@ def build_uncle_from_block(block: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _dedupe_template_txs(
-    orig_txs: Sequence[Dict[str, Any]], opts: PureBlockBuildOptions
+    orig_txs: Sequence[Dict[str, Any]],
+    opts: PureBlockBuildOptions,
+    cellbase_tx: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], bool]:
     mod_txs: List[Dict[str, Any]] = []
     seen: Set[str] = set()
+    if cellbase_tx is not None:
+        seen.add(calc_tx_hash(_strip_tx_hash(cellbase_tx)).lower())
     if opts.include_transactions:
         for entry in orig_txs:
             tx_data = _strip_tx_hash(entry["data"])
@@ -1103,11 +1162,11 @@ def build_block_from_template_pure(
     default, preserves `uncles`, and deduplicates `extra_transactions`/`proposals`.
     """
     opts = options or PureBlockBuildOptions()
-    mod_txs, _ = _dedupe_template_txs(template.get("transactions", []), opts)
-    txs = [
-        _prepare_cellbase(template["cellbase"]["data"], opts),
-        *(entry["data"] for entry in mod_txs),
-    ]
+    cellbase = _prepare_cellbase(template["cellbase"]["data"], opts)
+    mod_txs, _ = _dedupe_template_txs(
+        template.get("transactions", []), opts, cellbase_tx=cellbase
+    )
+    txs = [cellbase, *(entry["data"] for entry in mod_txs)]
     proposals: List[str] = (
         list(template.get("proposals", [])) if opts.include_proposals else []
     )
@@ -1160,7 +1219,10 @@ def _recalc_dao_for_pure_opts(
 ) -> Dict[str, Any]:
     if opts.dao is not None:
         return template
-    mod_txs, changed = _dedupe_template_txs(template.get("transactions", []), opts)
+    cellbase = _prepare_cellbase(template["cellbase"]["data"], opts)
+    mod_txs, changed = _dedupe_template_txs(
+        template.get("transactions", []), opts, cellbase_tx=cellbase
+    )
     if not changed:
         return template
     mod_tpl = {**deepcopy(template), "transactions": mod_txs}
@@ -1543,6 +1605,17 @@ def write_custom_chain_spec(
     _flush_section(current_section)
     _append_remaining_sections(out_lines, pending)
     dest = Path(dest_path)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    created_parent = not dest.parent.exists()
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    except BaseException:
+        if dest.exists():
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+        if created_parent and dest.parent.exists():
+            shutil.rmtree(dest.parent, ignore_errors=True)
+        raise
     return dest

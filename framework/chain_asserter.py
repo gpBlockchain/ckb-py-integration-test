@@ -10,6 +10,7 @@ Adheres strictly to `.pylintrc` (`max-args=5`, `max-line-length=100`).
 
 from dataclasses import dataclass
 import re
+import struct
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from framework.helper.chain_builder import (
@@ -33,6 +34,7 @@ from framework.helper.chain_builder import (
     occupied_capacity,
     pack_block,
     pack_header,
+    proposal_short_id,
     reconstruct_cbmt_root,
     unpack_block,
     unpack_dao_field,
@@ -55,7 +57,7 @@ SHANNONS_PER_BYTE = SHANNON_PER_CKB
 
 _WIRE_PROPOSAL_SHORT_ID_RE = re.compile(r"\A0x[0-9a-f]{20}\Z")
 
-HEADER_VIEW_KEYS = frozenset(
+HEADER_RAW_KEYS = frozenset(
     (
         "version",
         "compact_target",
@@ -68,9 +70,28 @@ HEADER_VIEW_KEYS = frozenset(
         "extra_hash",
         "dao",
         "nonce",
-        "hash",
     )
 )
+HEADER_VIEW_KEYS = HEADER_RAW_KEYS | {"hash"}
+OUT_POINT_KEYS = frozenset(("tx_hash", "index"))
+CELL_DEP_KEYS = frozenset(("out_point", "dep_type"))
+VALID_DEP_TYPES = frozenset(("code", "dep_group"))
+CELL_INPUT_KEYS = frozenset(("previous_output", "since"))
+TX_RAW_KEYS = frozenset(
+    (
+        "version",
+        "cell_deps",
+        "header_deps",
+        "inputs",
+        "outputs",
+        "outputs_data",
+        "witnesses",
+    )
+)
+TX_VIEW_KEYS = TX_RAW_KEYS | {"hash"}
+CELLBASE_TEMPLATE_KEYS = frozenset(("hash", "cycles", "data"))
+TX_TEMPLATE_KEYS = frozenset(("hash", "required", "cycles", "depends", "data"))
+UNCLE_TEMPLATE_KEYS = frozenset(("hash", "required", "proposals", "header"))
 UNCLE_BLOCK_VIEW_KEYS = frozenset(("header", "proposals"))
 BLOCK_VIEW_BASE_KEYS = frozenset(("header", "uncles", "transactions", "proposals"))
 BLOCK_VIEW_V1_KEYS = BLOCK_VIEW_BASE_KEYS | {"extension"}
@@ -205,9 +226,11 @@ __all__ = [
     "assert_deployments_info_schema",
     "assert_economic_state_schema",
     "assert_epoch_view_schema",
+    "assert_header_schema",
     "assert_header_view_schema",
     "assert_live_cell_schema",
     "assert_merkle_proof_schema",
+    "assert_transaction_deep_schema",
     "assert_transaction_proof_schema",
     "assert_tx_and_witness_proof_schema",
     "assert_uncle_block_view_schema",
@@ -363,6 +386,8 @@ def calc_epoch_block_primary_reward(
 ) -> int:
     """Compute exact `epoch_ext.block_reward(N)` (`epoch_num, length, idx_in_epoch`)."""
     epoch_num, epoch_len, idx_in_epoch = epoch_info
+    assert epoch_len > 0, f"epoch_len must be > 0, got {epoch_len}"
+    assert idx_in_epoch >= 0, f"idx_in_epoch must be >= 0, got {idx_in_epoch}"
     halvings = epoch_num // halving_interval if halving_interval > 0 else 0
     epoch_reward = 0 if halvings >= 64 else (initial_primary_epoch_reward >> halvings)
     base, rem = divmod(epoch_reward, epoch_len)
@@ -373,6 +398,8 @@ def calc_epoch_block_secondary_issuance(
     secondary_epoch_reward: int, epoch_len: int, idx_in_epoch: int
 ) -> int:
     """Compute exact `epoch_ext.secondary_block_issuance(N, secondary_epoch_reward)`."""
+    assert epoch_len > 0, f"epoch_len must be > 0, got {epoch_len}"
+    assert idx_in_epoch >= 0, f"idx_in_epoch must be >= 0, got {idx_in_epoch}"
     base, rem = divmod(secondary_epoch_reward, epoch_len)
     return base + (1 if idx_in_epoch < rem else 0)
 
@@ -380,6 +407,10 @@ def calc_epoch_block_secondary_issuance(
 def calc_economic_state_oracle(inp: EconomicOracleInputs) -> Dict[str, int]:
     """Independent `INV-CHAIN-08` per-tx 40/60 rounding & secondary reward oracle."""
     numer, denom = inp.proposer_ratio
+    assert denom > 0, f"proposer_ratio.denom must be > 0, got {denom}"
+    assert (
+        inp.parent_dao.c_total > 0
+    ), f"parent_dao.c_total must be > 0, got {inp.parent_dao.c_total}"
     committed = sum(fee - (fee * numer) // denom for fee in inp.block_tx_fees)
     proposal = sum((fee * numer) // denom for fee in inp.earliest_proposed_tx_fees)
     secondary_miner = (
@@ -430,34 +461,129 @@ def _assert_rational_schema(obj: Any, label: str) -> Tuple[int, int]:
     return numer, denom
 
 
-def assert_header_view_schema(
-    header: Any, expected_hash: Optional[str] = None
-) -> Dict[str, Any]:
-    """Validate CKB `HeaderView` exact 12 keys and strict wire encodings."""
-    assert isinstance(header, dict), f"HeaderView must be dict: {header!r}"
+def _assert_out_point_schema(obj: Any, label: str) -> Tuple[str, int]:
+    assert isinstance(obj, dict), f"{label} must be dict: {obj!r}"
     assert (
-        set(header.keys()) == HEADER_VIEW_KEYS
+        set(obj.keys()) == OUT_POINT_KEYS
+    ), f"{label} keys mismatch: {sorted(obj.keys())}"
+    tx_h = assert_wire_h256(obj["tx_hash"], f"{label}.tx_hash")
+    idx = assert_wire_hex_uint(obj["index"], f"{label}.index", max_bits=32)
+    return tx_h, idx
+
+
+def _assert_cell_output_schema(output: Any, label: str) -> Dict[str, Any]:
+    assert isinstance(output, dict), f"{label} must be dict: {output!r}"
+    assert (
+        set(output.keys()) == CELL_OUTPUT_KEYS
+    ), f"{label} keys mismatch: {sorted(output.keys())}"
+    assert_wire_hex_uint(output["capacity"], f"{label}.capacity")
+    _assert_script_schema(output["lock"], f"{label}.lock")
+    if output["type"] is not None:
+        _assert_script_schema(output["type"], f"{label}.type")
+    return output
+
+
+def assert_transaction_deep_schema(
+    tx_obj: Any,
+    require_hash: bool = True,
+    label: str = "tx",
+) -> Dict[str, Any]:
+    """Recursively validate every nested field of CKB `Transaction`/`TransactionView`."""
+    assert isinstance(tx_obj, dict), f"{label} must be dict: {tx_obj!r}"
+    expected_keys = TX_VIEW_KEYS if require_hash else TX_RAW_KEYS
+    assert (
+        set(tx_obj.keys()) == expected_keys
+    ), f"{label} keys mismatch: {sorted(tx_obj.keys())}"
+    if require_hash:
+        assert_transaction_view_schema(tx_obj)
+    else:
+        assert_wire_hex_uint(tx_obj["version"], f"{label}.version", max_bits=32)
+        for list_key in (
+            "cell_deps",
+            "header_deps",
+            "inputs",
+            "outputs",
+            "outputs_data",
+            "witnesses",
+        ):
+            assert isinstance(
+                tx_obj[list_key], list
+            ), f"{label}.{list_key} must be list: {tx_obj[list_key]!r}"
+        assert len(tx_obj["outputs"]) == len(
+            tx_obj["outputs_data"]
+        ), f"{label}: outputs/outputs_data length mismatch"
+
+    for idx, dep in enumerate(tx_obj["cell_deps"]):
+        assert (
+            isinstance(dep, dict) and set(dep.keys()) == CELL_DEP_KEYS
+        ), f"{label}.cell_deps[{idx}] invalid: {dep!r}"
+        _assert_out_point_schema(
+            dep["out_point"], f"{label}.cell_deps[{idx}].out_point"
+        )
+        dep_type = dep["dep_type"]
+        assert (
+            isinstance(dep_type, str) and dep_type in VALID_DEP_TYPES
+        ), f"{label}.cell_deps[{idx}].dep_type invalid: {dep_type!r}"
+    for idx, hdr_dep in enumerate(tx_obj["header_deps"]):
+        assert_wire_h256(hdr_dep, f"{label}.header_deps[{idx}]")
+    for idx, inp in enumerate(tx_obj["inputs"]):
+        assert (
+            isinstance(inp, dict) and set(inp.keys()) == CELL_INPUT_KEYS
+        ), f"{label}.inputs[{idx}] invalid: {inp!r}"
+        _assert_out_point_schema(
+            inp["previous_output"], f"{label}.inputs[{idx}].previous_output"
+        )
+        assert_wire_hex_uint(inp["since"], f"{label}.inputs[{idx}].since")
+    for idx, out in enumerate(tx_obj["outputs"]):
+        _assert_cell_output_schema(out, f"{label}.outputs[{idx}]")
+    for idx, data_hex in enumerate(tx_obj["outputs_data"]):
+        assert_wire_hex_bytes(data_hex, f"{label}.outputs_data[{idx}]")
+    for idx, wit_hex in enumerate(tx_obj["witnesses"]):
+        assert_wire_hex_bytes(wit_hex, f"{label}.witnesses[{idx}]")
+    return tx_obj
+
+
+def assert_header_schema(
+    header: Any,
+    require_hash: bool = True,
+    expected_hash: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Validate CKB `Header` (11 keys) or `HeaderView` (12 keys) strictly."""
+    assert isinstance(header, dict), f"Header must be dict: {header!r}"
+    expected_keys = HEADER_VIEW_KEYS if require_hash else HEADER_RAW_KEYS
+    assert (
+        set(header.keys()) == expected_keys
     ), f"HeaderView keys mismatch: {sorted(header.keys())}"
     assert_wire_hex_uint(header["version"], "header.version", max_bits=32)
     assert_wire_hex_uint(header["compact_target"], "header.compact_target", max_bits=32)
     assert_wire_hex_uint(header["timestamp"], "header.timestamp")
     assert_wire_hex_uint(header["number"], "header.number")
     assert_wire_hex_uint(header["epoch"], "header.epoch")
-    for h_field in (
+    h_fields = (
         "parent_hash",
         "transactions_root",
         "proposals_hash",
         "extra_hash",
         "dao",
-        "hash",
-    ):
+    )
+    if require_hash:
+        h_fields = (*h_fields, "hash")
+    for h_field in h_fields:
         assert_wire_h256(header[h_field], f"header.{h_field}")
     assert_wire_uint128(header["nonce"], "header.nonce")
     if expected_hash is not None:
+        assert require_hash, "expected_hash requires require_hash=True"
         assert (
             header["hash"] == expected_hash.lower()
         ), f"HeaderView hash mismatch: {header['hash']} != {expected_hash.lower()}"
     return header
+
+
+def assert_header_view_schema(
+    header: Any, expected_hash: Optional[str] = None
+) -> Dict[str, Any]:
+    """Validate CKB `HeaderView` exact 12 keys and strict wire encodings."""
+    return assert_header_schema(header, require_hash=True, expected_hash=expected_hash)
 
 
 def assert_uncle_block_view_schema(uncle: Any) -> Dict[str, Any]:
@@ -490,8 +616,10 @@ def assert_block_view_schema(
         assert_uncle_block_view_schema(uncle)
     txs = block["transactions"]
     assert isinstance(txs, list) and txs, "block.transactions must be non-empty list"
-    for tx_obj in txs:
-        assert_transaction_view_schema(tx_obj)
+    for tx_idx, tx_obj in enumerate(txs):
+        assert_transaction_deep_schema(
+            tx_obj, require_hash=True, label=f"block.transactions[{tx_idx}]"
+        )
     props = block["proposals"]
     assert isinstance(props, list), "block.proposals must be list"
     for pid in props:
@@ -777,8 +905,50 @@ def assert_deployments_info_schema(resp: Any) -> Dict[str, Any]:
     return resp
 
 
+def _assert_template_entries_schema(resp: Dict[str, Any]) -> None:
+    cellbase = resp["cellbase"]
+    assert (
+        isinstance(cellbase, dict) and set(cellbase.keys()) == CELLBASE_TEMPLATE_KEYS
+    ), f"template.cellbase keys mismatch: {cellbase!r}"
+    assert_wire_h256(cellbase["hash"], "template.cellbase.hash")
+    if cellbase["cycles"] is not None:
+        assert_wire_hex_uint(cellbase["cycles"], "template.cellbase.cycles")
+    assert_transaction_deep_schema(
+        cellbase["data"], require_hash=False, label="template.cellbase.data"
+    )
+    for tx_idx, entry in enumerate(resp["transactions"]):
+        assert (
+            isinstance(entry, dict) and set(entry.keys()) == TX_TEMPLATE_KEYS
+        ), f"template.transactions[{tx_idx}] keys mismatch: {entry!r}"
+        assert_wire_h256(entry["hash"], f"template.transactions[{tx_idx}].hash")
+        assert_wire_bool(entry["required"], f"template.transactions[{tx_idx}].required")
+        assert_wire_hex_uint(entry["cycles"], f"template.transactions[{tx_idx}].cycles")
+        deps = entry["depends"]
+        if deps is not None:
+            assert isinstance(deps, list), f"template.tx[{tx_idx}].depends must be list"
+            for dep_i, dep_val in enumerate(deps):
+                assert_wire_hex_uint(dep_val, f"template.tx[{tx_idx}].depends[{dep_i}]")
+        assert_transaction_deep_schema(
+            entry["data"],
+            require_hash=False,
+            label=f"template.transactions[{tx_idx}].data",
+        )
+    for u_idx, uncle in enumerate(resp["uncles"]):
+        assert (
+            isinstance(uncle, dict) and set(uncle.keys()) == UNCLE_TEMPLATE_KEYS
+        ), f"template.uncles[{u_idx}] keys mismatch: {uncle!r}"
+        assert_wire_h256(uncle["hash"], f"template.uncles[{u_idx}].hash")
+        assert_wire_bool(uncle["required"], f"template.uncles[{u_idx}].required")
+        assert isinstance(
+            uncle["proposals"], list
+        ), "template.uncle.proposals must be list"
+        for pid in uncle["proposals"]:
+            assert_wire_proposal_short_id(pid, f"template.uncles[{u_idx}].proposals[]")
+        assert_header_schema(uncle["header"], require_hash=False)
+
+
 def assert_block_template_schema(resp: Any) -> Dict[str, Any]:
-    """Validate `BlockTemplate` exact 16 keys and core field wire encodings."""
+    """Validate `BlockTemplate` exact 16 keys and all nested entries."""
     assert isinstance(resp, dict), f"BlockTemplate must be dict: {resp!r}"
     assert (
         set(resp.keys()) == BLOCK_TEMPLATE_KEYS
@@ -803,8 +973,7 @@ def assert_block_template_schema(resp: Any) -> Dict[str, Any]:
         assert isinstance(resp[list_key], list), f"template.{list_key} must be list"
     for pid in resp["proposals"]:
         assert_wire_proposal_short_id(pid, "template.proposals[]")
-    assert isinstance(resp["cellbase"], dict), "template.cellbase must be dict"
-    assert_wire_h256(resp["cellbase"].get("hash"), "template.cellbase.hash")
+    _assert_template_entries_schema(resp)
     return resp
 
 
@@ -879,13 +1048,44 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
 
     def __init__(self, rpc_client: Any) -> None:
         self.rpc = rpc_client
+        self._observed_ibd_false = False
+
+    def reset_ibd_latch(self) -> None:
+        """Reset IBD one-way latch after an explicit CKB node process restart."""
+        self._observed_ibd_false = False
+
+    def _fetch_tip_block_number_strict(self) -> int:
+        payload = {
+            "id": 42,
+            "jsonrpc": "2.0",
+            "method": "get_tip_block_number",
+            "params": [],
+        }
+        try:
+            raw_resp = self.rpc.call_raw(payload)
+            body = raw_resp.json()
+        except Exception as exc:  # pylint: disable=broad-exception-caught
+            raise AssertionError(
+                f"Failed raw get_tip_block_number wire check: {exc}"
+            ) from exc
+        assert isinstance(
+            body, dict
+        ), f"get_tip_block_number body must be dict: {body!r}"
+        assert (
+            "error" not in body and "result" in body
+        ), f"get_tip_block_number raw error/missing result: {body!r}"
+        tip_num = assert_wire_hex_uint(body["result"], "get_tip_block_number")
+        wrapper_num = self.rpc.get_tip_block_number()
+        assert (
+            isinstance(wrapper_num, int)
+            and not isinstance(wrapper_num, bool)
+            and wrapper_num == tip_num
+        ), f"get_tip_block_number wrapper ({wrapper_num!r}) != raw ({tip_num})"
+        return tip_num
 
     def capture(self) -> ChainSnapshot:
         """Capture canonical chain snapshot across Chain & Stats RPCs."""
-        tip_num = self.rpc.get_tip_block_number()
-        assert (
-            isinstance(tip_num, int) and tip_num >= 0
-        ), f"Invalid get_tip_block_number: {tip_num!r}"
+        tip_num = self._fetch_tip_block_number_strict()
         tip_header = assert_header_view_schema(self.rpc.get_tip_header("0x1"))
         tip_hash_by_num = assert_wire_h256(
             self.rpc.get_block_hash(hex(tip_num)), "tip_hash_by_num"
@@ -932,12 +1132,31 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         self.assert_inv_chain_01_05_headers_and_blocks(
             snap, heights, check_molecule_v0=opts.check_molecule_v0
         )
-        if opts.check_filter_chain and snap.tip_filter is not None:
-            self.assert_inv_chain_04_filter_chain(heights)
+        if opts.check_filter_chain:
+            assert snap.tip_filter is not None, (
+                "check_filter_chain=True but snap.tip_filter is None "
+                "(set check_filter_chain=False if Filter protocol is disabled)"
+            )
+            filters = self.assert_inv_chain_04_filter_chain(heights)
+            live_tip_flt = (
+                filters[snap.tip_number]
+                if snap.tip_number in filters
+                else assert_block_filter_schema(
+                    self.rpc.get_block_filter(snap.tip_header["hash"])
+                )
+            )
+            assert live_tip_flt == snap.tip_filter, (
+                f"Snapshot tip_filter disagrees with live query: "
+                f"{snap.tip_filter!r} != {live_tip_flt!r}"
+            )
         self.assert_inv_chain_10_epochs(snap, linear_only=opts.check_epoch_linear)
         self.assert_inv_chain_11_blockchain_info(snap)
         if opts.check_median_window:
-            self.assert_inv_chain_12_median_time(snap.tip_header["hash"])
+            live_median = self.assert_inv_chain_12_median_time(snap.tip_header["hash"])
+            assert snap.tip_median_time == live_median, (
+                f"Snapshot tip_median_time ({snap.tip_median_time}) "
+                f"!= live median ({live_median})"
+            )
         self.assert_inv_chain_13_consensus_and_deployments(snap)
 
     def _assert_height_headers_and_blocks(
@@ -963,6 +1182,12 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         blk_by_num = assert_block_view_schema(
             self.rpc.get_block_by_number(h_hex, "0x2", False), blk_hash
         )
+        assert (
+            int(hdr_by_hash["number"], 16) == height
+        ), f"get_header({blk_hash}) number != requested height {height}"
+        assert (
+            int(hdr_by_num["number"], 16) == height
+        ), f"get_header_by_number({h_hex}) number != requested height {height}"
         assert hdr_by_hash == hdr_by_num == blk_by_hash["header"]
         assert blk_by_hash == blk_by_num
         if height == tip_num:
@@ -992,40 +1217,50 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         assert (
             self.rpc.get_block_hash(hex(snap.tip_number + 1)) is None
         ), "get_block_hash(tip + 1) must be None"
+        assert isinstance(snap.consensus, dict), "snap.consensus must be dict"
+        exp_genesis = assert_wire_h256(
+            snap.consensus.get("genesis_hash"), "consensus.genesis_hash"
+        )
         gen_hash = assert_wire_h256(self.rpc.get_block_hash("0x0"), "genesis_hash")
-        assert gen_hash == snap.consensus["genesis_hash"]
+        assert gen_hash == exp_genesis
 
-        tip_v0 = self.rpc.get_tip_header("0x0") if check_molecule_v0 else None
-        if tip_v0 is not None:
+        tip_v0: Optional[str] = None
+        if check_molecule_v0:
+            tip_v0 = self.rpc.get_tip_header("0x0")
+            assert tip_v0 is not None, "get_tip_header('0x0') must not be None"
             _assert_header_v0_matches_v1(tip_v0, tip_hdr, "tip_header")
         tip_info = (snap.tip_number, tip_hdr, tip_v0)
         for height in heights:
             self._assert_height_headers_and_blocks(height, tip_info, check_molecule_v0)
 
-    def assert_inv_chain_02_cycles_and_dao(
-        self, block_hash: str, expect_no_verify: bool = False
+    @staticmethod
+    def _assert_dao_field_sane(
+        dao_hex: str, expected_dao: Optional[str] = None
     ) -> None:
-        """Verify `INV-CHAIN-02`: `with_cycles=True` <-> `get_transaction.cycles`."""
-        bwc = assert_block_with_cycles_schema(
-            self.rpc.get_block(block_hash, "0x2", True)
-        )
-        block = assert_block_view_schema(bwc["block"], block_hash)
+        try:
+            dao_stats = unpack_dao_field(dao_hex)
+        except ValueError as exc:
+            raise AssertionError(f"Invalid header.dao: {exc}") from exc
+        assert (
+            dao_stats.c_total > 0 and dao_stats.ar_accumulated > 0
+        ), f"Invalid header.dao stats: {dao_stats}"
+        assert (
+            dao_stats.u_occupied <= dao_stats.c_total
+        ), f"header.dao u_occupied > c_total: {dao_stats}"
+        if expected_dao is not None:
+            norm_dao = assert_wire_h256(expected_dao, "expected_dao")
+            assert dao_hex == norm_dao, f"header.dao mismatch: {dao_hex} != {norm_dao}"
+
+    def _assert_block_tx_cycles(
+        self,
+        block: Dict[str, Any],
+        cycles: Optional[List[str]],
+        expect_no_verify: bool,
+    ) -> None:
+        block_hash = block["header"]["hash"]
         blk_num_hex = block["header"]["number"]
         blk_num = int(blk_num_hex, 16)
-        bwc_by_num = assert_block_with_cycles_schema(
-            self.rpc.get_block_by_number(blk_num_hex, "0x2", True)
-        )
-        assert (
-            bwc_by_num == bwc
-        ), "get_block vs get_block_by_number with_cycles mismatch"
-        bwc_v0 = assert_block_with_cycles_schema(
-            self.rpc.get_block(block_hash, "0x0", True)
-        )
-        assert bwc_v0["cycles"] == bwc["cycles"], "v=0 vs v=2 cycles mismatch"
-        _assert_block_v0_matches_v2(bwc_v0["block"], block, f"blk_cycles[{blk_num}]")
-
         txs = block["transactions"]
-        cycles = bwc["cycles"]
         if expect_no_verify:
             assert cycles is None, f"no-verify block must have cycles=None: {cycles!r}"
         elif blk_num == 0:
@@ -1035,8 +1270,9 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
                 isinstance(cycles, list) and len(cycles) == len(txs) - 1
             ), f"cycles length mismatch: {cycles!r} vs {len(txs) - 1}"
         for tx_idx, tx_obj in enumerate(txs):
-            tx_h = tx_obj["hash"]
-            resp = assert_tx_schema(self.rpc.get_transaction(tx_h, "0x2", False))
+            resp = assert_tx_schema(
+                self.rpc.get_transaction(tx_obj["hash"], "0x2", False)
+            )
             assert resp["tx_status"]["status"] == "committed"
             assert resp["tx_status"]["block_hash"] == block_hash
             assert resp["tx_status"]["block_number"] == blk_num_hex
@@ -1046,6 +1282,39 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
                 assert resp["cycles"] is None, f"tx[{tx_idx}] cycles must be None"
             else:
                 assert cycles is not None and resp["cycles"] == cycles[tx_idx - 1]
+
+    def assert_inv_chain_02_cycles_and_dao(
+        self,
+        block_hash: str,
+        expect_no_verify: bool = False,
+        expected_dao: Optional[str] = None,
+    ) -> None:
+        """Verify `INV-CHAIN-02`: `with_cycles=True` (v0/v2) & `header.dao`."""
+        bwc = assert_block_with_cycles_schema(
+            self.rpc.get_block(block_hash, "0x2", True)
+        )
+        block = assert_block_view_schema(bwc["block"], block_hash)
+        blk_num_hex = block["header"]["number"]
+        blk_num = int(blk_num_hex, 16)
+        assert (
+            assert_block_with_cycles_schema(
+                self.rpc.get_block_by_number(blk_num_hex, "0x2", True)
+            )
+            == bwc
+        ), "get_block vs get_block_by_number with_cycles mismatch"
+        bwc_v0 = assert_block_with_cycles_schema(
+            self.rpc.get_block(block_hash, "0x0", True)
+        )
+        assert (
+            assert_block_with_cycles_schema(
+                self.rpc.get_block_by_number(blk_num_hex, "0x0", True)
+            )
+            == bwc_v0
+        ), "get_block(v0, with_cycles) vs get_block_by_number(v0, with_cycles) mismatch"
+        assert bwc_v0["cycles"] == bwc["cycles"], "v=0 vs v=2 cycles mismatch"
+        _assert_block_v0_matches_v2(bwc_v0["block"], block, f"blk_cycles[{blk_num}]")
+        self._assert_dao_field_sane(block["header"]["dao"], expected_dao)
+        self._assert_block_tx_cycles(block, bwc["cycles"], expect_no_verify)
 
     def assert_inv_chain_03_fork_isolation(
         self, fork_hash: str, fork_only_txs: Sequence[str] = ()
@@ -1062,30 +1331,35 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         assert self.rpc.get_block_median_time(fork_hash) is None
 
         tx_by_hash = {tx["hash"]: tx for tx in fork_v2["transactions"]}
-        for tx_h in fork_only_txs:
+        for raw_tx_h in fork_only_txs:
+            tx_h = assert_wire_h256(raw_tx_h, "fork_only_txs[]")
+            assert (
+                tx_h in tx_by_hash
+            ), f"fork_only_tx {tx_h} does not belong to fork block {fork_hash}"
             resp = assert_tx_schema(self.rpc.get_transaction(tx_h, "0x2", False))
             assert (
                 resp["tx_status"]["status"] == "unknown"
             ), f"fork-only tx {tx_h} leaked into canonical/pool: {resp['tx_status']}"
-            if tx_h in tx_by_hash:
-                for out_idx in range(len(tx_by_hash[tx_h]["outputs"])):
-                    live = assert_live_cell_schema(
-                        self.rpc.get_live_cell_with_include_tx_pool(
-                            hex(out_idx), tx_h, True, True
-                        )
+            for out_idx in range(len(tx_by_hash[tx_h]["outputs"])):
+                live = assert_live_cell_schema(
+                    self.rpc.get_live_cell_with_include_tx_pool(
+                        hex(out_idx), tx_h, True, True
                     )
-                    assert live["status"] == "unknown"
+                )
+                assert live["status"] == "unknown"
         return fork_v2
 
     def assert_inv_chain_04_filter_chain(
         self, heights: Sequence[int], check_gcs_members: bool = True
-    ) -> None:
+    ) -> Dict[int, Dict[str, Any]]:
         """Verify `INV-CHAIN-04`: chained `filter_hash` & GCS zero false-negatives."""
+        filters_by_height: Dict[int, Dict[str, Any]] = {}
         for height in heights:
             blk_hash = assert_wire_h256(
                 self.rpc.get_block_hash(hex(height)), f"block_hash[{height}]"
             )
             flt = assert_block_filter_schema(self.rpc.get_block_filter(blk_hash))
+            filters_by_height[height] = flt
             if height == 0:
                 parent_flt_hash = ZERO_H256
             else:
@@ -1112,11 +1386,17 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
                 block = assert_block_view_schema(
                     self.rpc.get_block(blk_hash, "0x2", False), blk_hash
                 )
-                expected_items = collect_block_filter_script_hashes(self.rpc, block)
+                try:
+                    expected_items = collect_block_filter_script_hashes(self.rpc, block)
+                except (ValueError, KeyError, TypeError, IndexError) as exc:
+                    raise AssertionError(
+                        f"Failed collecting filter script hashes at height {height}: {exc}"
+                    ) from exc
                 for script_hash in expected_items:
                     assert gcs_contains(
                         flt["data"], script_hash
                     ), f"GCS false negative at height {height}: missing {script_hash}"
+        return filters_by_height
 
     def _assert_live_cell_matches_tx(
         self,
@@ -1127,14 +1407,20 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         with_data_resp, no_data_resp = cell_pair
         tx_h, idx = tx_ref
         tx_resp = assert_tx_schema(self.rpc.get_transaction(tx_h, "0x2", False))
-        tx_obj = assert_transaction_view_schema(tx_resp["transaction"], tx_h)
+        tx_obj = assert_transaction_deep_schema(
+            tx_resp["transaction"], require_hash=True, label=f"live_cell.tx[{tx_h}]"
+        )
+        assert tx_obj["hash"] == tx_h.lower()
+        assert 0 <= idx < len(tx_obj["outputs"]), (
+            f"out_point index {idx} out of range for tx {tx_h} "
+            f"(outputs={len(tx_obj['outputs'])})"
+        )
         exp_out = tx_obj["outputs"][idx]
         exp_content = tx_obj["outputs_data"][idx]
-        exp_data_hash = (
-            ZERO_H256
-            if exp_content == "0x"
-            else ckb_blake2b_hex(bytes.fromhex(exp_content[2:]))
+        exp_bytes = assert_wire_hex_bytes(
+            exp_content, f"tx[{tx_h}].outputs_data[{idx}]"
         )
+        exp_data_hash = ZERO_H256 if not exp_bytes else ckb_blake2b_hex(exp_bytes)
         assert with_data_resp["cell"]["output"] == exp_out
         assert no_data_resp["cell"]["output"] == exp_out
         assert with_data_resp["cell"]["data"] == {
@@ -1146,14 +1432,17 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
             assert no_data_resp["block_hash"] is None
             # FIND-CH-09: in-pool cell ignores with_data=false and returns full data
             assert no_data_resp["cell"]["data"] == with_data_resp["cell"]["data"]
-            without_pool = assert_live_cell_schema(
-                self.rpc.get_live_cell_with_include_tx_pool(hex(idx), tx_h, True, False)
+            assert (
+                assert_live_cell_schema(
+                    self.rpc.get_live_cell_with_include_tx_pool(
+                        hex(idx), tx_h, True, False
+                    )
+                )["status"]
+                == "unknown"
             )
-            assert without_pool["status"] == "unknown"
         else:
-            exp_blk = tx_resp["tx_status"]["block_hash"]
-            assert with_data_resp["block_hash"] == exp_blk
-            assert no_data_resp["block_hash"] == exp_blk
+            assert with_data_resp["block_hash"] == tx_resp["tx_status"]["block_hash"]
+            assert no_data_resp["block_hash"] == tx_resp["tx_status"]["block_hash"]
             assert no_data_resp["cell"]["data"] is None
 
     def assert_inv_chain_06_live_cell(
@@ -1164,11 +1453,7 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         expected_in_pool: bool = False,
     ) -> Dict[str, Any]:
         """Verify `INV-CHAIN-06`: LiveCell four-view & pool `with_data` boundary."""
-        assert isinstance(out_point, dict), f"out_point must be dict: {out_point!r}"
-        tx_h = assert_wire_h256(out_point.get("tx_hash"), "out_point.tx_hash")
-        idx = assert_wire_hex_uint(
-            out_point.get("index"), "out_point.index", max_bits=32
-        )
+        tx_h, idx = _assert_out_point_schema(out_point, "out_point")
         with_data_resp = assert_live_cell_schema(
             self.rpc.get_live_cell_with_include_tx_pool(
                 hex(idx), tx_h, True, include_tx_pool
@@ -1194,7 +1479,9 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         self, tx_obj: Dict[str, Any], committed: bool = True
     ) -> None:
         """Verify ALL inputs & outputs of `tx_obj` via `get_live_cell` (no truncation)."""
-        valid_tx = assert_transaction_view_schema(tx_obj)
+        valid_tx = assert_transaction_deep_schema(
+            tx_obj, require_hash=True, label="live_cells_full.tx"
+        )
         tx_h = valid_tx["hash"]
         for inp in valid_tx["inputs"]:
             prev = inp["previous_output"]
@@ -1224,24 +1511,28 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         tx_w_proof: Dict[str, Any],
     ) -> List[str]:
         txs = block["transactions"]
-        num_txs = len(txs)
         tx_pos = {tx["hash"]: i for i, tx in enumerate(txs)}
-        exp_wit_root = (
-            "0x"
-            + calc_cbmt_root(
-                [bytes.fromhex(calc_witness_hash(tx)[2:]) for tx in txs]
-            ).hex()
-        )
+        assert all(
+            h in tx_pos for h in norm_targets
+        ), f"Target tx not found in block {block['header']['hash']}: {norm_targets}"
+        try:
+            exp_wit_root = (
+                "0x"
+                + calc_cbmt_root(
+                    [bytes.fromhex(calc_witness_hash(tx)[2:]) for tx in txs]
+                ).hex()
+            )
+            sorted_txs = sorted(norm_targets)
+            got_tx_idx = [int(i, 16) for i in tx_proof["proof"]["indices"]]
+            wit_pairs = sorted(
+                (calc_witness_hash(txs[tx_pos[h]]), len(txs) - 1 + tx_pos[h])
+                for h in norm_targets
+            )
+        except (ValueError, KeyError, TypeError) as exc:
+            raise AssertionError(f"Malformed tx during CBMT check: {exc}") from exc
+
         assert tx_proof["witnesses_root"] == exp_wit_root
-
-        sorted_txs = sorted(norm_targets)
-        got_tx_idx = [int(i, 16) for i in tx_proof["proof"]["indices"]]
-        assert got_tx_idx == [num_txs - 1 + tx_pos[h] for h in sorted_txs]
-
-        wit_pairs = sorted(
-            (calc_witness_hash(txs[tx_pos[h]]), num_txs - 1 + tx_pos[h])
-            for h in norm_targets
-        )
+        assert got_tx_idx == [len(txs) - 1 + tx_pos[h] for h in sorted_txs]
         got_wit_idx = [int(i, 16) for i in tx_w_proof["witnesses_proof"]["indices"]]
         assert got_wit_idx == [pair[1] for pair in wit_pairs]
 
@@ -1295,23 +1586,152 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         assert self.rpc.verify_transaction_and_witness_proof(tx_w_proof) == sorted_txs
         return tx_proof, tx_w_proof
 
-    def _calc_tx_fee(self, tx_obj: Dict[str, Any]) -> int:
-        in_cap = 0
-        for inp in tx_obj["inputs"]:
-            prev = inp["previous_output"]
-            prev_resp = assert_tx_schema(
-                self.rpc.get_transaction(prev["tx_hash"], "0x2", False)
+    def _calc_dao_p2_input_capacity(
+        self,
+        prev_out: Dict[str, Any],
+        prev_data: str,
+        withdraw_blk_hash: Any,
+    ) -> int:
+        data_bytes = assert_wire_hex_bytes(prev_data, "dao_prev_data")
+        dep_blk_num = struct.unpack("<Q", data_bytes)[0]
+        dep_blk_h = assert_wire_h256(
+            self.rpc.get_block_hash(hex(dep_blk_num)), "dao_deposit_block_hash"
+        )
+        dep_hdr = assert_header_view_schema(
+            self.rpc.get_header(dep_blk_h, "0x1"), dep_blk_h
+        )
+        w_blk_h = assert_wire_h256(withdraw_blk_hash, "dao_withdraw_block_hash")
+        w_hdr = assert_header_view_schema(self.rpc.get_header(w_blk_h, "0x1"), w_blk_h)
+        try:
+            return calc_dao_maximum_withdraw_oracle(
+                assert_wire_hex_uint(prev_out["capacity"], "prev_output.capacity"),
+                occupied_capacity(prev_out, prev_data),
+                unpack_dao_field(dep_hdr["dao"]).ar_accumulated,
+                unpack_dao_field(w_hdr["dao"]).ar_accumulated,
             )
-            prev_tx = assert_transaction_view_schema(prev_resp["transaction"])
-            in_cap += assert_wire_hex_uint(
-                prev_tx["outputs"][int(prev["index"], 16)]["capacity"],
-                "prev_output.capacity",
-            )
+        except ValueError as exc:
+            raise AssertionError(
+                f"DAO Phase-2 input capacity calculation failed: {exc}"
+            ) from exc
+
+    def _resolve_input_effective_capacity(
+        self, inp: Dict[str, Any], dao_type_hash: str
+    ) -> int:
+        prev_h, prev_idx = _assert_out_point_schema(
+            inp.get("previous_output"), "input.previous_output"
+        )
+        prev_resp = assert_tx_schema(self.rpc.get_transaction(prev_h, "0x2", False))
+        prev_tx = assert_transaction_deep_schema(
+            prev_resp["transaction"], require_hash=True, label=f"prev_tx[{prev_h}]"
+        )
+        assert (
+            0 <= prev_idx < len(prev_tx["outputs"])
+        ), f"prev_output index {prev_idx} out of range for {prev_h}"
+        prev_out = prev_tx["outputs"][prev_idx]
+        prev_data = prev_tx["outputs_data"][prev_idx]
+        out_type = prev_out["type"]
+        if (
+            out_type is not None
+            and out_type["code_hash"] == dao_type_hash
+            and out_type["hash_type"] == "type"
+            and out_type["args"] == "0x"
+        ):
+            data_bytes = assert_wire_hex_bytes(prev_data, "dao_prev_data")
+            if len(data_bytes) == 8 and data_bytes != b"\x00" * 8:
+                return self._calc_dao_p2_input_capacity(
+                    prev_out, prev_data, prev_resp["tx_status"]["block_hash"]
+                )
+        return assert_wire_hex_uint(prev_out["capacity"], "prev_output.capacity")
+
+    def _calc_tx_fee(self, tx_obj: Dict[str, Any], dao_type_hash: str) -> int:
+        in_cap = sum(
+            self._resolve_input_effective_capacity(inp, dao_type_hash)
+            for inp in tx_obj["inputs"]
+        )
         out_cap = sum(
             assert_wire_hex_uint(out["capacity"], "output.capacity")
             for out in tx_obj["outputs"]
         )
+        assert (
+            in_cap >= out_cap
+        ), f"Negative tx fee computed ({in_cap} < {out_cap}) for {tx_obj.get('hash')}"
         return in_cap - out_cap
+
+    def _block_proposal_ids(self, block: Dict[str, Any]) -> Set[str]:
+        pids = set(block["proposals"])
+        for uncle in block["uncles"]:
+            pids.update(uncle["proposals"])
+        return pids
+
+    def _was_proposed_before(
+        self,
+        pid: str,
+        start_h: int,
+        end_h: int,
+        early_cache: Dict[int, Set[str]],
+    ) -> bool:
+        for prev_h in range(start_h, end_h):
+            if prev_h not in early_cache:
+                p_blk = assert_block_view_schema(
+                    self.rpc.get_block_by_number(hex(prev_h), "0x2", False)
+                )
+                early_cache[prev_h] = self._block_proposal_ids(p_blk)
+            if pid in early_cache[prev_h]:
+                return True
+        return False
+
+    def _calc_block_proposal_reward(
+        self, consensus: Dict[str, Any], block: Dict[str, Any]
+    ) -> int:
+        target_pids = self._block_proposal_ids(block)
+        if not target_pids:
+            return 0
+        blk_num = int(block["header"]["number"], 16)
+        farthest = int(consensus["tx_proposal_window"]["farthest"], 16)
+        r_num = int(consensus["proposer_reward_ratio"]["numer"], 16)
+        r_den = int(consensus["proposer_reward_ratio"]["denom"], 16)
+        early_cache: Dict[int, Set[str]] = {}
+        total_prop_reward = 0
+        for commit_h in range(
+            blk_num + int(consensus["tx_proposal_window"]["closest"], 16),
+            blk_num + farthest + 1,
+        ):
+            c_blk = assert_block_view_schema(
+                self.rpc.get_block_by_number(hex(commit_h), "0x2", False)
+            )
+            for tx_obj in c_blk["transactions"][1:]:
+                pid = proposal_short_id(tx_obj["hash"])
+                if pid not in target_pids:
+                    continue
+                if not self._was_proposed_before(
+                    pid, max(1, commit_h - farthest), blk_num, early_cache
+                ):
+                    total_prop_reward += (
+                        self._calc_tx_fee(tx_obj, consensus["dao_type_hash"]) * r_num
+                    ) // r_den
+        return total_prop_reward
+
+    def _assert_econ_default_fees(
+        self,
+        consensus: Dict[str, Any],
+        block: Dict[str, Any],
+        econ: Dict[str, Any],
+    ) -> None:
+        r_num = int(consensus["proposer_reward_ratio"]["numer"], 16)
+        r_den = int(consensus["proposer_reward_ratio"]["denom"], 16)
+        fees = [
+            self._calc_tx_fee(tx, consensus["dao_type_hash"])
+            for tx in block["transactions"][1:]
+        ]
+        assert int(econ["txs_fee"], 16) == sum(fees)
+        assert int(econ["miner_reward"]["committed"], 16) == sum(
+            fee - (fee * r_num) // r_den for fee in fees
+        )
+        exp_prop = self._calc_block_proposal_reward(consensus, block)
+        assert int(econ["miner_reward"]["proposal"], 16) == exp_prop, (
+            f"miner_reward.proposal mismatch: "
+            f"{int(econ['miner_reward']['proposal'], 16)} != {exp_prop}"
+        )
 
     def _assert_econ_issuance_and_fees(
         self,
@@ -1323,7 +1743,9 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         ep_num = unpack_epoch_number_with_fraction(int(block["header"]["epoch"], 16))[0]
         epoch = assert_epoch_view_schema(self.rpc.get_epoch_by_number(hex(ep_num)))
         ep_len = int(epoch["length"], 16)
+        assert ep_len > 0, f"epoch.length must be > 0, got {ep_len}"
         idx_in_ep = int(block["header"]["number"], 16) - int(epoch["start_number"], 16)
+        assert idx_in_ep >= 0, f"block number before epoch start: {idx_in_ep}"
         exp_prim = calc_epoch_block_primary_reward(
             int(consensus["initial_primary_epoch_reward"], 16),
             int(consensus["primary_epoch_reward_halving_interval"], 16),
@@ -1340,6 +1762,7 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
                 self.rpc.get_header(block["header"]["parent_hash"], "0x1")
             )["dao"]
         )
+        assert parent_dao.c_total > 0, f"parent_dao.c_total must be > 0: {parent_dao}"
         assert (
             int(econ["miner_reward"]["secondary"], 16)
             == (exp_sec * parent_dao.u_occupied) // parent_dao.c_total
@@ -1350,13 +1773,7 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
             assert int(econ["miner_reward"]["proposal"], 16) == oracle["proposal"]
             assert int(econ["txs_fee"], 16) == oracle["txs_fee"]
         else:
-            ratio = consensus["proposer_reward_ratio"]
-            fees = [self._calc_tx_fee(tx) for tx in block["transactions"][1:]]
-            assert int(econ["txs_fee"], 16) == sum(fees)
-            assert int(econ["miner_reward"]["committed"], 16) == sum(
-                fee - (fee * int(ratio["numer"], 16)) // int(ratio["denom"], 16)
-                for fee in fees
-            )
+            self._assert_econ_default_fees(consensus, block, econ)
 
     def assert_inv_chain_08_economic_state(
         self,
@@ -1366,6 +1783,7 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         """Verify `INV-CHAIN-08`: economic state & cellbase per-Shannon conservation."""
         consensus = assert_consensus_schema(self.rpc.get_consensus())
         tip_num = self.rpc.get_tip_block_number()
+        assert isinstance(tip_num, int) and not isinstance(tip_num, bool)
         block = assert_block_view_schema(
             self.rpc.get_block(block_hash, "0x2", False), block_hash
         )
@@ -1397,31 +1815,46 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
 
     def _resolve_dao_withdraw_target(
         self,
-        deposit_out_point: Dict[str, Any],
+        dep_idx: int,
         dep_tx_resp: Dict[str, Any],
         kind: Any,
     ) -> Tuple[Dict[str, Any], Dict[str, Any], str]:
         if isinstance(kind, str):
-            w_hdr = self.rpc.get_header(kind, "0x1")
+            kind_hash = assert_wire_h256(kind, "dao_kind.header_hash")
+            w_hdr = self.rpc.get_header(kind_hash, "0x1")
             if w_hdr is None:
                 w_hdr = assert_block_view_schema(
-                    self.rpc.get_fork_block(kind, "0x2"), kind
+                    self.rpc.get_fork_block(kind_hash, "0x2"), kind_hash
                 )["header"]
             else:
-                assert_header_view_schema(w_hdr, kind)
-            target_tx = assert_transaction_view_schema(dep_tx_resp["transaction"])
-            idx = int(deposit_out_point["index"], 16)
-            return w_hdr, target_tx["outputs"][idx], target_tx["outputs_data"][idx]
-        if isinstance(kind, dict):
-            w_tx_resp = assert_tx_schema(
-                self.rpc.get_transaction(kind["tx_hash"], "0x2", False)
+                assert_header_view_schema(w_hdr, kind_hash)
+            target_tx = assert_transaction_deep_schema(
+                dep_tx_resp["transaction"], require_hash=True, label="dao.deposit_tx"
             )
+            assert (
+                0 <= dep_idx < len(target_tx["outputs"])
+            ), f"deposit_out_point.index {dep_idx} out of range"
+            return (
+                w_hdr,
+                target_tx["outputs"][dep_idx],
+                target_tx["outputs_data"][dep_idx],
+            )
+        if isinstance(kind, dict):
+            w_tx_h, w_idx = _assert_out_point_schema(kind, "dao_kind.out_point")
+            w_tx_resp = assert_tx_schema(self.rpc.get_transaction(w_tx_h, "0x2", False))
+            assert (
+                w_tx_resp["tx_status"]["status"] == "committed"
+            ), f"DAO withdrawing tx {w_tx_h} is not committed: {w_tx_resp['tx_status']}"
             w_hdr = assert_header_view_schema(
                 self.rpc.get_header(w_tx_resp["tx_status"]["block_hash"], "0x1")
             )
-            target_tx = assert_transaction_view_schema(w_tx_resp["transaction"])
-            idx = int(kind["index"], 16)
-            return w_hdr, target_tx["outputs"][idx], target_tx["outputs_data"][idx]
+            target_tx = assert_transaction_deep_schema(
+                w_tx_resp["transaction"], require_hash=True, label="dao.withdraw_tx"
+            )
+            assert (
+                0 <= w_idx < len(target_tx["outputs"])
+            ), f"withdrawing out_point.index {w_idx} out of range"
+            return w_hdr, target_tx["outputs"][w_idx], target_tx["outputs_data"][w_idx]
         raise AssertionError(f"Unsupported DAO kind: {kind!r}")
 
     def assert_inv_chain_09_dao_withdraw(
@@ -1431,25 +1864,32 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         expected_withdraw: Optional[int] = None,
     ) -> int:
         """Verify `INV-CHAIN-09`: `calculate_dao_maximum_withdraw` independent AR oracle."""
+        dep_tx_h, dep_idx = _assert_out_point_schema(
+            deposit_out_point, "deposit_out_point"
+        )
         actual = assert_wire_hex_uint(
             self.rpc.calculate_dao_maximum_withdraw(deposit_out_point, kind),
             "calculate_dao_maximum_withdraw",
         )
-        dep_tx_resp = assert_tx_schema(
-            self.rpc.get_transaction(deposit_out_point["tx_hash"], "0x2", False)
-        )
+        dep_tx_resp = assert_tx_schema(self.rpc.get_transaction(dep_tx_h, "0x2", False))
+        assert (
+            dep_tx_resp["tx_status"]["status"] == "committed"
+        ), f"DAO deposit tx {dep_tx_h} is not committed: {dep_tx_resp['tx_status']}"
         dep_hdr = assert_header_view_schema(
             self.rpc.get_header(dep_tx_resp["tx_status"]["block_hash"], "0x1")
         )
         w_hdr, target_out, target_data = self._resolve_dao_withdraw_target(
-            deposit_out_point, dep_tx_resp, kind
+            dep_idx, dep_tx_resp, kind
         )
-        oracle_val = calc_dao_maximum_withdraw_oracle(
-            int(target_out["capacity"], 16),
-            occupied_capacity(target_out, target_data),
-            unpack_dao_field(dep_hdr["dao"]).ar_accumulated,
-            unpack_dao_field(w_hdr["dao"]).ar_accumulated,
-        )
+        try:
+            oracle_val = calc_dao_maximum_withdraw_oracle(
+                int(target_out["capacity"], 16),
+                occupied_capacity(target_out, target_data),
+                unpack_dao_field(dep_hdr["dao"]).ar_accumulated,
+                unpack_dao_field(w_hdr["dao"]).ar_accumulated,
+            )
+        except ValueError as exc:
+            raise AssertionError(f"DAO withdraw oracle invalid input: {exc}") from exc
         assert (
             actual == oracle_val
         ), f"DAO max withdraw mismatch: rpc={actual} != oracle={oracle_val}"
@@ -1458,6 +1898,7 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         return actual
 
     def _assert_epoch_history(self, cur: Dict[str, Any], cur_num: int) -> None:
+        prev_ep_idx: Optional[int] = None
         prev_end = 0
         check_nums = (
             list(range(cur_num + 1)) if cur_num <= 20 else [0, 1, cur_num - 1, cur_num]
@@ -1472,8 +1913,18 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
             assert len_v > 0
             if ep_idx == 0:
                 assert start_v == 0
-            elif cur_num <= 20:
-                assert start_v == prev_end
+            elif prev_ep_idx is not None:
+                if ep_idx == prev_ep_idx + 1:
+                    assert start_v == prev_end, (
+                        f"Epoch {ep_idx} start_number ({start_v}) != "
+                        f"epoch {prev_ep_idx} end ({prev_end})"
+                    )
+                else:
+                    min_start = prev_end + (ep_idx - prev_ep_idx - 1)
+                    assert (
+                        start_v >= min_start
+                    ), f"Epoch {ep_idx} start_number ({start_v}) < min ({min_start})"
+            prev_ep_idx = ep_idx
             prev_end = start_v + len_v
             if ep_idx == cur_num:
                 assert epoch_view == cur
@@ -1501,8 +1952,10 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
                 self.rpc.get_epoch_by_number(hex(cur_num + 1)) is None
             ), f"Future epoch {cur_num + 1} must be None on linear chain"
 
-    def assert_inv_chain_11_blockchain_info(self, snap: ChainSnapshot) -> None:
-        """Verify `INV-CHAIN-11`: `get_blockchain_info` 6-field reconciliation."""
+    def assert_inv_chain_11_blockchain_info(
+        self, snap: ChainSnapshot, allow_ibd_reset: bool = False
+    ) -> None:
+        """Verify `INV-CHAIN-11`: `get_blockchain_info` 6-field & IBD latch."""
         info = assert_blockchain_info_schema(snap.blockchain_info)
         consensus = assert_consensus_schema(snap.consensus)
         tip = assert_header_view_schema(snap.tip_header)
@@ -1521,11 +1974,20 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         assert int(info["difficulty"], 16) == exp_diff
         assert snap.tip_median_time is not None
         assert int(info["median_time"], 16) == snap.tip_median_time
+        ibd = info["is_initial_block_download"]
+        if self._observed_ibd_false and not allow_ibd_reset:
+            assert ibd is False, (
+                "INV-CHAIN-11 violated: is_initial_block_download reverted to True "
+                "after latching False in the same process"
+            )
+        if ibd is False:
+            self._observed_ibd_false = True
 
     def assert_inv_chain_12_median_time(self, block_hash: str) -> int:
         """Verify `INV-CHAIN-12`: sliding-window upper-middle median timestamp."""
         consensus = assert_consensus_schema(self.rpc.get_consensus())
         window = int(consensus["median_time_block_count"], 16)
+        assert window > 0, f"median_time_block_count must be > 0, got {window}"
         raw_med = self.rpc.get_block_median_time(block_hash)
         actual = assert_wire_hex_uint(raw_med, "get_block_median_time")
 
@@ -1542,7 +2004,9 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         return actual
 
     def assert_inv_chain_13_consensus_and_deployments(
-        self, snap: ChainSnapshot
+        self,
+        snap: ChainSnapshot,
+        expected_deployments: Optional[Dict[str, Tuple[str, str]]] = None,
     ) -> None:
         """Verify `INV-CHAIN-13`: consensus & deployments_info cross-consistency."""
         consensus = assert_consensus_schema(snap.consensus)
@@ -1555,36 +2019,101 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
         assert depl_info["epoch"] == cur["number"]
 
         chain_id = consensus["id"]
+        if expected_deployments is not None:
+            for name, (exp_state, exp_since) in expected_deployments.items():
+                assert (
+                    name in depl_info["deployments"]
+                ), f"Missing expected deployment {name!r}"
+                dep = depl_info["deployments"][name]
+                assert (dep["state"], dep["since"]) == (exp_state, exp_since), (
+                    f"deployment[{name}] state/since mismatch: "
+                    f"{(dep['state'], dep['since'])} != {(exp_state, exp_since)}"
+                )
+            return
+
         if chain_id in ("ckb", "ckb_testnet"):
             lc_sf = consensus["softforks"].get("light_client")
             assert lc_sf is not None and lc_sf["status"] == "buried"
             assert depl_info["deployments"] == {}
-        elif "light_client" in consensus["softforks"]:
-            lc_sf = consensus["softforks"]["light_client"]
-            if lc_sf["status"] == "rfc0043":
-                assert "light_client" in depl_info["deployments"]
-                lc_dep = depl_info["deployments"]["light_client"]
-                for key in RFC0043_FIELDS:
-                    assert (
-                        lc_dep[key] == lc_sf["rfc0043"][key]
-                    ), f"light_client.{key} mismatch between consensus & deployments"
+            return
+
+        assert (
+            "light_client" in consensus["softforks"]
+        ), f"Dev/custom chain {chain_id!r} missing consensus.softforks.light_client"
+        lc_sf = consensus["softforks"]["light_client"]
+        assert (
+            lc_sf["status"] == "rfc0043"
+        ), f"Dev/custom light_client must be rfc0043, got {lc_sf!r}"
+        assert (
+            "light_client" in depl_info["deployments"]
+        ), f"Dev/custom chain {chain_id!r} missing deployments.light_client"
+        lc_dep = depl_info["deployments"]["light_client"]
+        for key in RFC0043_FIELDS:
+            assert (
+                lc_dep[key] == lc_sf["rfc0043"][key]
+            ), f"light_client.{key} mismatch between consensus & deployments"
+        assert (
+            lc_dep["state"] == "active"
+        ), f"Expected dev light_client state='active', got {lc_dep['state']!r}"
+        assert (
+            lc_dep["since"] == "0x0"
+        ), f"Expected dev light_client since='0x0', got {lc_dep['since']!r}"
+
+    def _assert_template_dao_matches_rpc(self, tpl: Dict[str, Any]) -> None:
+        dao_resp = self.rpc.call_full("calculate_dao_field", [tpl])
+        assert isinstance(
+            dao_resp, dict
+        ), f"Invalid calculate_dao_field resp: {dao_resp!r}"
+        if "error" in dao_resp:
+            err_code = (
+                dao_resp["error"].get("code")
+                if isinstance(dao_resp["error"], dict)
+                else None
+            )
+            assert err_code == -4, f"Unexpected calculate_dao_field error: {dao_resp!r}"
+        else:
+            calc_dao = assert_wire_h256(
+                dao_resp.get("result"), "calculate_dao_field.result"
+            )
+            assert (
+                tpl["dao"] == calc_dao
+            ), f"Post-commit template.dao mismatch: {tpl['dao']} != {calc_dao}"
 
     def assert_inv_chain_14_template_and_post_commit(
-        self, block_hash: str, committed_tx_hashes: Sequence[str] = ()
+        self,
+        block_hash: str,
+        committed_tx_hashes: Sequence[str] = (),
+        pre_template: Optional[Dict[str, Any]] = None,
+        expected_dao: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Verify `INV-CHAIN-14`: post-commit block/pool/template reconciliation."""
-        self.assert_inv_chain_02_cycles_and_dao(block_hash)
+        """Verify `INV-CHAIN-14`: post-commit block/pool/template freshness & DAO."""
+        self.assert_inv_chain_02_cycles_and_dao(block_hash, expected_dao=expected_dao)
         tip = assert_header_view_schema(self.rpc.get_tip_header("0x1"))
         tpl = assert_block_template_schema(self.rpc.get_block_template())
         assert tpl["parent_hash"] == tip["hash"]
         assert int(tpl["number"], 16) == int(tip["number"], 16) + 1
+        if pre_template is not None:
+            pre_tpl = assert_block_template_schema(pre_template)
+            assert int(tpl["work_id"], 16) > int(pre_tpl["work_id"], 16), (
+                f"BlockTemplate work_id did not advance: "
+                f"{pre_tpl['work_id']} -> {tpl['work_id']}"
+            )
         raw_ids = assert_raw_tx_pool_schema(
             self.rpc.get_raw_tx_pool(False), verbose=False
         )
         in_pool: Set[str] = set(raw_ids["pending"]) | set(raw_ids["proposed"])
+        tpl_tx_hashes = {entry["hash"] for entry in tpl["transactions"]}
+        tpl_props = set(tpl["proposals"])
         for tx_h in committed_tx_hashes:
             assert tx_h not in in_pool, f"committed tx {tx_h} still in raw_tx_pool"
+            assert (
+                tx_h not in tpl_tx_hashes
+            ), f"committed tx {tx_h} still in post-commit template.transactions"
+            assert (
+                proposal_short_id(tx_h) not in tpl_props
+            ), f"committed tx {tx_h} still in post-commit template.proposals"
             resp = assert_tx_schema(self.rpc.get_transaction(tx_h, "0x2", False))
             assert resp["tx_status"]["status"] == "committed"
             assert resp["tx_status"]["block_hash"] == block_hash
+        self._assert_template_dao_matches_rpc(tpl)
         return tpl

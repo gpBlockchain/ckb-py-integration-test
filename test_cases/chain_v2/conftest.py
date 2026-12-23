@@ -100,8 +100,8 @@ def _resolve_chain_config_path(
     rel_dir = Path("tmp") / "light_dev_specs" / f"spec_{uuid.uuid4().hex[:10]}"
     abs_dir = root / rel_dir
     dest_file = abs_dir / "dev.toml"
-    write_custom_chain_spec(root / base.ckb_spec_path, spec_overrides, dest_file)
     stack.callback(shutil.rmtree, abs_dir, True)
+    write_custom_chain_spec(root / base.ckb_spec_path, spec_overrides, dest_file)
     return CkbNodeConfigPath(
         base.ckb_config_path,
         base.ckb_miner_config_path,
