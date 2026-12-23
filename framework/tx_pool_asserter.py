@@ -115,9 +115,9 @@ _TX_BODY_KEYS = frozenset(
 )
 TRANSACTION_VIEW_KEYS = _TX_BODY_KEYS | {"hash"}
 
-_WIRE_HEX_UINT_RE = re.compile(r"^0x(?:0|[1-9a-f][0-9a-f]*)$")
-_WIRE_HEX_BYTES_RE = re.compile(r"^0x(?:[0-9a-f]{2})*$")
-_WIRE_H256_RE = re.compile(r"^0x[0-9a-f]{64}$")
+_WIRE_HEX_UINT_RE = re.compile(r"\A0x(?:0|[1-9a-f][0-9a-f]*)\Z")
+_WIRE_HEX_BYTES_RE = re.compile(r"\A0x(?:[0-9a-f]{2})*\Z")
+_WIRE_H256_RE = re.compile(r"\A0x[0-9a-f]{64}\Z")
 
 __all__ = [
     "TX_SIZE_LIMIT",
@@ -234,7 +234,7 @@ def calc_fee_rate_stats(
 
 def assert_wire_hex_uint(value: Any, field_name: str, max_bits: int = 64) -> int:
     """Validate strict CKB `Uint32`/`Uint64` wire encoding (no underscores/overflow)."""
-    assert isinstance(value, str) and _WIRE_HEX_UINT_RE.match(
+    assert isinstance(value, str) and _WIRE_HEX_UINT_RE.fullmatch(
         value
     ), f"{field_name}: invalid strict hex uint: {value!r}"
     parsed = int(value, 16)
@@ -244,16 +244,16 @@ def assert_wire_hex_uint(value: Any, field_name: str, max_bits: int = 64) -> int
 
 
 def assert_wire_hex_bytes(value: Any, field_name: str) -> bytes:
-    """Validate strict CKB `JsonBytes` wire encoding (`^0x([0-9a-f]{2})*$`)."""
-    assert isinstance(value, str) and _WIRE_HEX_BYTES_RE.match(
+    """Validate strict CKB `JsonBytes` wire encoding (`\\A0x([0-9a-f]{2})*\\Z`)."""
+    assert isinstance(value, str) and _WIRE_HEX_BYTES_RE.fullmatch(
         value
     ), f"{field_name}: invalid lowercase even-length hex bytes: {value!r}"
     return bytes.fromhex(value[2:])
 
 
 def assert_wire_h256(value: Any, field_name: str) -> str:
-    """Validate strict CKB `H256` wire encoding (`^0x[0-9a-f]{64}$`)."""
-    assert isinstance(value, str) and _WIRE_H256_RE.match(
+    """Validate strict CKB `H256` wire encoding (`\\A0x[0-9a-f]{64}\\Z`)."""
+    assert isinstance(value, str) and _WIRE_H256_RE.fullmatch(
         value
     ), f"{field_name}: invalid lowercase H256: {value!r}"
     return value
@@ -298,7 +298,7 @@ def _assert_reject_reason_json(
     assert isinstance(parsed, dict), f"rejected reason must decode to dict: {parsed!r}"
     rej_type = parsed.get("type")
     assert (
-        rej_type in VALID_REJECT_TYPES
+        isinstance(rej_type, str) and rej_type in VALID_REJECT_TYPES
     ), f"unknown PoolTransactionReject type: {parsed!r}"
     assert isinstance(
         parsed.get("description"), str
@@ -360,7 +360,9 @@ def assert_tx_schema(resp: Any) -> Dict[str, Any]:
         set(tx_status.keys()) == TX_STATUS_KEYS
     ), f"tx_status keys mismatch: {sorted(tx_status.keys())}"
     status = tx_status["status"]
-    assert status in VALID_TX_STATUSES, f"Invalid tx_status.status: {status!r}"
+    assert (
+        isinstance(status, str) and status in VALID_TX_STATUSES
+    ), f"Invalid tx_status.status: {status!r}"
     for num_field in ("cycles", "time_added_to_pool", "fee", "min_replace_fee"):
         if resp[num_field] is not None:
             assert_wire_hex_uint(resp[num_field], f"get_transaction.{num_field}")
@@ -431,9 +433,10 @@ def assert_pool_tx_detail_schema(detail: Any) -> Dict[str, Any]:
     assert (
         set(detail.keys()) == POOL_TX_DETAIL_KEYS
     ), f"detail_info keys mismatch: {sorted(detail.keys())}"
+    entry_status = detail["entry_status"]
     assert (
-        detail["entry_status"] in VALID_DETAIL_STATUSES
-    ), f"bad status: {detail['entry_status']}"
+        isinstance(entry_status, str) and entry_status in VALID_DETAIL_STATUSES
+    ), f"bad status: {entry_status!r}"
     for key in POOL_TX_DETAIL_KEYS - {"entry_status", "score_sortkey"}:
         assert_wire_hex_uint(detail[key], f"detail.{key}")
     score_key = detail["score_sortkey"]

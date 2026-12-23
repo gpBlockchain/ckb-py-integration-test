@@ -55,11 +55,14 @@ from framework.tx_pool_asserter import (
     assert_block_template_consistent,
     assert_fee_rate_statistics_consistent,
     assert_pool_snapshot_consistent,
+    assert_pool_tx_detail_schema,
     assert_preflight_matches_pool,
     assert_transaction_view_schema,
     assert_tx_schema,
     assert_tx_verbosity_triplet,
     assert_tx_views_reconciled,
+    assert_wire_h256,
+    assert_wire_hex_bytes,
     assert_wire_hex_uint,
     calc_fee_rate_stats,
     calc_min_fee,
@@ -401,23 +404,42 @@ def test_unit_math_oracles_and_wait_until():
         wait_until(lambda: False, timeout=0.03, interval=0.01, desc="never ready")
 
 
-def test_unit_asserter_detects_schema_uint_reject_and_molecule_mutations():
+def test_unit_asserter_rejects_trailing_newline_and_unhashable_enums():
     snap = _make_chain_pool_snapshot()
     parent_h = snap.raw_ids["pending"][1]
 
-    # Strict hex uint rejects underscore, leading zero, uppercase, and overflow
-    for bad_uint in ("0x1_0", "0x01", "0xAB", "0x10000000000000000"):
+    # Strict hex uint / bytes / h256 reject trailing newline & malformed values
+    for bad_uint in ("0x1_0", "0x01", "0xAB", "0x10000000000000000", "0x1\n"):
         with pytest.raises(AssertionError):
             assert_wire_hex_uint(bad_uint, "uint_test")
+    with pytest.raises(AssertionError):
+        assert_wire_hex_bytes("0xaa\n", "bytes_test")
+    with pytest.raises(AssertionError):
+        assert_wire_h256("0x" + "11" * 32 + "\n", "h256_test")
     with pytest.raises(AssertionError, match="exceeds u32"):
         assert_wire_hex_uint("0x100000000", "u32_test", max_bits=32)
 
-    # Unknown PoolTransactionReject enum type raises AssertionError
+    # Unknown or unhashable enum fields raise AssertionError (never TypeError)
     bad_rej = deepcopy(snap.tx_views[parent_h])
     bad_rej["tx_status"]["status"] = "rejected"
     bad_rej["tx_status"]["reason"] = '{"type":"NotARealReject","description":"bad"}'
     with pytest.raises(AssertionError, match="unknown PoolTransactionReject"):
         assert_tx_schema(bad_rej)
+    bad_rej["tx_status"]["reason"] = '{"type":[],"description":"bad"}'
+    with pytest.raises(AssertionError, match="unknown PoolTransactionReject"):
+        assert_tx_schema(bad_rej)
+    bad_rej["tx_status"]["status"] = []
+    with pytest.raises(AssertionError, match="Invalid tx_status.status"):
+        assert_tx_schema(bad_rej)
+    bad_detail = deepcopy(snap.details[parent_h])
+    bad_detail["entry_status"] = {}
+    with pytest.raises(AssertionError, match="bad status"):
+        assert_pool_tx_detail_schema(bad_detail)
+
+
+def test_unit_asserter_detects_schema_uint_reject_and_molecule_mutations():
+    snap = _make_chain_pool_snapshot()
+    parent_h = snap.raw_ids["pending"][1]
 
     # Bad Molecule bytes in verbosity=0 raises AssertionError (NOT ValueError)
     fake_rpc = Mock()
