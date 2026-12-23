@@ -691,8 +691,8 @@ def test_listen_addresses_reuse_tcp_with_ws_and_port_conflict(
         f"/ip4/127.0.0.1/tcp/{port_b}/ws",
     }
 
-    # Pre-mine 1 block on dialer so it exits IBD and never triggers `in_ibd_process`
-    # auto-disconnect when dialing 0-block listeners (`dual_node`/`tcp_only`/`ws_only`).
+    # Pre-mine 1 block on dialer as well (matching the 1-block listeners above/below)
+    # so both sides exit IBD before dialing and never trigger `in_ibd_process` disconnects.
     dialer = _spawn_isolated(net_custom_node_factory, "cfg06_dialer", premine_blocks=1)
     connect_pair(dialer, dual_node, prefer_ws=False)
     dialer.asserter.assert_inv_net_01_pair(

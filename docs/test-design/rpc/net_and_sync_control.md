@@ -238,7 +238,7 @@ HTTP/WS/TCP -> rpc/src/server.rs (2 MiB 上限 / -32700 帧解析 / rpc_batch_li
 | `local_node_info().active` | `true` | `false` | `false` | `true` |
 | `get_peers()` / `connections` | 含已连 peers | **保持原样不断连！** | **新 peer 建连成功并加入 `get_peers()`！** | 保持 |
 | `peer.sync_state` | 非 `null`（正常追踪） | 保留旧快照但冻结不更新 | **`null`（`CKBHandler::connected` 短路，未注册 `PeerState`！）** | 既有 peer 恢复更新；停网期间新连 peer **仍为 `null`**，须 `remove_node` + 重连 |
-| 区块与交易同步（`Sync`/`RelayV3`） | 正常实时同步 | **完全暂停**（收包丢弃、定时 notify 跳过） | **完全不启动** | 既有 peer 自动追平同步；停网新连 peer 须重连后同步 |
+| 区块与交易同步（`Sync`/`RelayV3`） | 正常实时同步 | **完全暂停**（收包丢弃、定时 notify 跳过） | **完全不启动** | 既有 peer 恢复后静止链维持停网高度，待对端广播新块后无需重连即触发追平；停网新连 peer 须重连后同步 |
 | `ping_peers()` & `last_ping_duration` | 正常刷新 RTT | **仍正常工作并刷新 RTT**（`PingHandler` 不检 `is_active`） | **仍正常工作** | 正常 |
 | `set_ban` / `clear_banned_addresses` / `remove_node` | 正常生效 | **全部正常生效**（含立即断连同 IP peer） | **全部正常生效** | 正常 |
 

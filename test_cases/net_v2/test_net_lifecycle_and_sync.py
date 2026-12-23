@@ -261,9 +261,13 @@ def _resume_and_sync_backlog(
     post-connect `Start sync` (~1s) completes, `CompactBlock` broadcasts sent
     while `active=False` are dropped. Restoring `active=True` on an idle chain
     leaves A at `paused_height` until peer B broadcasts a new block
-    (`expected_backlog_height + 1`) after CKB's 15s per-peer `get_headers`
-    cooldown expires, which triggers `UnknownParent -> send_getheaders_to_peer`
-    and pulls the full backlog over the existing connection without redialing.
+    (`expected_backlog_height + 1`), triggering `UnknownParent -> send_getheaders_to_peer`
+    to pull the full backlog over the existing connection without redialing.
+    We conservatively wait past CKB's 15s identical-tip `GetHeaders` dedup window
+    (`Last get_headers request to peer ... is less than 15s; Ignore it.`) to avoid
+    suppression when the tip hash has not yet advanced (if tip has already advanced
+    to a different hash, catch-up can occur earlier, and keeping this conservative
+    guard guarantees deterministic stability across cycles).
     """
     b_id = node_b.client.local_node_info()["node_id"]
     assert node_a.client.get_tip_block_number() == paused_height
@@ -287,9 +291,10 @@ def _resume_and_sync_backlog(
         ),
     )
 
-    # 2. Ensure CKB's 15s per-peer `send_getheaders_to_peer` cooldown has elapsed
-    #    (from initial `Start sync` at ~1s or previous cycle's GetHeaders) before B
-    #    broadcasts the catch-up block.
+    # 2. Conservatively wait past CKB's 15s identical-tip `GetHeaders` dedup window
+    #    (`Last get_headers request ... is less than 15s; Ignore it.`) before B
+    #    broadcasts the catch-up block (when tip has already advanced to a new hash,
+    #    requests may succeed earlier; keeping this conservative wait prevents flakes).
     if min_broadcast_at is None:
         _wait_connected_duration_at_least(node_a.client, b_id, 16_500, timeout=25.0)
     else:
@@ -297,7 +302,7 @@ def _resume_and_sync_backlog(
             lambda: time.monotonic() >= min_broadcast_at,
             timeout=25.0,
             interval=0.1,
-            desc="CKB 15s per-peer get_headers cooldown",
+            desc="conservative 15s identical-tip get_headers avoidance window",
         )
     # Confirm idle chain STILL stayed at paused_height right up to the new broadcast.
     assert node_a.client.get_tip_block_number() == paused_height
@@ -1784,6 +1789,12 @@ def test_net_st_05_set_network_active_repeated_toggle_idempotent(
         assert_jsonrpc_result(node_a.client.call_full("set_network_active", [True]))
         is None
     )
+    assert_network_active_state(
+        node_a.client.local_node_info(),
+        expected_active=True,
+        expected_peer_ids=[b_id],
+        peers=node_a.client.get_peers(),
+    )
     mine_empty_blocks(node_b.client, 1)
     cur_height += 1
     wait_sync_tip(
@@ -1795,6 +1806,12 @@ def test_net_st_05_set_network_active_repeated_toggle_idempotent(
         assert_jsonrpc_result(node_a.client.call_full("set_network_active", [False]))
         is None
     )
+    assert_network_active_state(
+        node_a.client.local_node_info(),
+        expected_active=False,
+        expected_peer_ids=[b_id],
+        peers=node_a.client.get_peers(),
+    )
     mine_empty_blocks(node_b.client, 1)
     _assert_stays_true(
         lambda: node_a.client.get_tip_block_number() == cur_height
@@ -1803,6 +1820,8 @@ def test_net_st_05_set_network_active_repeated_toggle_idempotent(
         desc="A paused again on third False",
     )
 
+    # Conservative 15s guard against same-tip GetHeaders dedup (retained for stability
+    # even though advancing tip hash after cycle 1 can allow earlier catch-up).
     cur_height, _ = _resume_and_sync_backlog(
         node_a,
         node_b,
