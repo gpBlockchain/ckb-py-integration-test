@@ -64,7 +64,7 @@ max_outbound_peers = {{ ckb_network_max_outbound_peers | default(8) }}
 ping_interval_secs = {{ ckb_network_ping_interval_secs | default(120) }}
 # 20 minutes
 ping_timeout_secs  = {{ ckb_network_ping_timeout_secs | default(1200) }}
-connect_outbound_interval_secs = 15
+connect_outbound_interval_secs = {{ ckb_network_connect_outbound_interval_secs | default(15) }}
 # If set to true, try to register upnp
 upnp = {{ ckb_network_upnp | default("false") }}
 # If set to true, network service will add discovered local address to peer store, it's helpful for private net development
@@ -74,11 +74,74 @@ discovery_local_address = {{ ckb_network_discovery_local_address | default("true
 bootnode_mode = {{ ckb_network_bootnode_mode | default("false") }}
 
 # Supported protocols list, only "Sync" and "Identify" are mandatory, others are optional
-support_protocols = ["Ping", "Discovery", "Identify", "Feeler", "DisconnectMessage", "Sync", "Relay", "Time", "LightClient", "Filter", "HolePunching"]
+support_protocols = {% if ckb_network_support_protocols is defined %}{{ ckb_network_support_protocols | to_json }}{% else %}["Ping", "Discovery", "Identify", "Feeler", "DisconnectMessage", "Sync", "Relay", "Time", "LightClient", "Filter", "HolePunching"]{% endif %}
 # reuse_tcp_with_ws = true
 reuse_tcp_with_ws = {{ ckb_network_reuse_tcp_with_ws | default("false") }}
+{%- if ckb_network_path is defined %}
+path = {{ ckb_network_path | to_json }}
+{%- endif %}
+{%- if ckb_network_disable_block_relay_only_connection is defined %}
+disable_block_relay_only_connection = {{ ckb_network_disable_block_relay_only_connection | to_json if ckb_network_disable_block_relay_only_connection is boolean else ckb_network_disable_block_relay_only_connection }}
+{%- endif %}
+{%- if ckb_network_discovery_announce_check_interval_secs is defined %}
+discovery_announce_check_interval_secs = {{ ckb_network_discovery_announce_check_interval_secs }}
+{%- endif %}
+{%- if ckb_network_max_send_buffer is defined %}
+max_send_buffer = {{ ckb_network_max_send_buffer }}
+{%- endif %}
+{%- if ckb_network_channel_size is defined %}
+channel_size = {{ ckb_network_channel_size }}
+{%- endif %}
+{%- if ckb_network_dns_seeds is defined %}
+dns_seeds = {{ ckb_network_dns_seeds | to_json }}
+{%- endif %}
+{%- if ckb_network_trusted_proxies is defined %}
+trusted_proxies = {{ ckb_network_trusted_proxies | to_json }}
+{%- endif %}
+{%- if ckb_network_extra_toml is defined %}
+{{ ckb_network_extra_toml }}
+{%- endif %}
 # [network.sync.header_map]
 # memory_limit = "600MB"
+{%- if ckb_network_sync_header_map_memory_limit is defined or ckb_network_sync_header_map_primary_limit is defined or ckb_network_sync_header_map_backend_close_threshold is defined %}
+[network.sync.header_map]
+{%- if ckb_network_sync_header_map_memory_limit is defined %}
+memory_limit = {{ ckb_network_sync_header_map_memory_limit | to_json }}
+{%- endif %}
+{%- if ckb_network_sync_header_map_primary_limit is defined %}
+primary_limit = {{ ckb_network_sync_header_map_primary_limit }}
+{%- endif %}
+{%- if ckb_network_sync_header_map_backend_close_threshold is defined %}
+backend_close_threshold = {{ ckb_network_sync_header_map_backend_close_threshold }}
+{%- endif %}
+{%- endif %}
+{%- if ckb_network_proxy_url is defined or ckb_network_proxy_random_proxy_ports is defined %}
+[network.proxy]
+{%- if ckb_network_proxy_url is defined %}
+proxy_url = {{ ckb_network_proxy_url | to_json }}
+{%- endif %}
+{%- if ckb_network_proxy_random_proxy_ports is defined %}
+random_proxy_ports = {{ ckb_network_proxy_random_proxy_ports | to_json if ckb_network_proxy_random_proxy_ports is boolean else ckb_network_proxy_random_proxy_ports }}
+{%- endif %}
+{%- endif %}
+{%- if ckb_network_onion_listen_on_onion is defined or ckb_network_onion_p2p_listen_address is defined or ckb_network_onion_tor_controller is defined or ckb_network_onion_onion_server is defined or ckb_network_onion_onion_private_key_path is defined %}
+[network.onion]
+{%- if ckb_network_onion_listen_on_onion is defined %}
+listen_on_onion = {{ ckb_network_onion_listen_on_onion | to_json if ckb_network_onion_listen_on_onion is boolean else ckb_network_onion_listen_on_onion }}
+{%- endif %}
+{%- if ckb_network_onion_p2p_listen_address is defined %}
+p2p_listen_address = {{ ckb_network_onion_p2p_listen_address | to_json }}
+{%- endif %}
+{%- if ckb_network_onion_tor_controller is defined %}
+tor_controller = {{ ckb_network_onion_tor_controller | to_json }}
+{%- endif %}
+{%- if ckb_network_onion_onion_server is defined %}
+onion_server = {{ ckb_network_onion_onion_server | to_json }}
+{%- endif %}
+{%- if ckb_network_onion_onion_private_key_path is defined %}
+onion_private_key_path = {{ ckb_network_onion_onion_private_key_path | to_json }}
+{%- endif %}
+{%- endif %}
 
 [rpc]
 # By default RPC only binds to localhost, thus it only allows accessing from the same machine.
