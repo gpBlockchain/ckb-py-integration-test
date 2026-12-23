@@ -35,12 +35,15 @@ class RPCClient:
     def get_fork_block(self, block_hash, verbosity):
         return self.call("get_fork_block", [block_hash, verbosity])
 
-    def get_header_by_number(self, block_number, verbosity):
-        return self.call("get_header_by_number", [block_number])
-        # , verbosity])
+    def get_header(self, block_hash, verbosity=None):
+        if verbosity is None:
+            return self.call("get_header", [block_hash])
+        return self.call("get_header", [block_hash, verbosity])
 
-        # return self.call("get_header_by_number", [block_number, verbosity])
-        # return self.call("get_header_by_number",[block_number, verbosity])
+    def get_header_by_number(self, block_number, verbosity=None):
+        if verbosity is None:
+            return self.call("get_header_by_number", [block_number])
+        return self.call("get_header_by_number", [block_number, verbosity])
 
     def get_indexer_tip(self):
         return self.call("get_indexer_tip", [])
@@ -126,12 +129,15 @@ class RPCClient:
     def get_block_template(
         self, bytes_limit=None, proposals_limit=None, max_version=None
     ):
+        if bytes_limit is None and proposals_limit is None and max_version is None:
+            return self.call("get_block_template", [])
         return self.call(
             "get_block_template",
-            [
-                # bytes_limit, proposals_limit, max_version
-            ],
+            [bytes_limit, proposals_limit, max_version],
         )
+
+    def process_block_without_verify(self, data, broadcast=False):
+        return self.call("process_block_without_verify", [data, broadcast])
 
     def calculate_dao_field(self, block_template):
         return self.call("calculate_dao_field", [block_template])
