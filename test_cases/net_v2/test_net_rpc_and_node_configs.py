@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Domain 4 (FG-NET-06) Net RPC module toggle, WS/TCP transport parity,
 listen/public addresses, protocol trimming, and operational config suite.
 
@@ -234,6 +235,96 @@ def _assert_parity_for_call(
     return http_resp
 
 
+def _verify_cross_transport_clear_ban(
+    node: ManagedNetNode,
+    ws_client: WsSubscriptionClient,
+    tcp_client: TcpSubscriptionClient,
+) -> None:
+    """Verify `clear_banned_addresses` from each channel independently via cross-reads."""
+    clear_resps: Dict[str, Dict[str, Any]] = {}
+    channels = (
+        ("http", node.client, "192.0.2.74"),
+        ("ws", ws_client, "192.0.2.75"),
+        ("tcp", tcp_client, "192.0.2.76"),
+    )
+    for label, writer, seed_ip in channels:
+        if label != "http":
+            assert (
+                assert_jsonrpc_result(
+                    node.client.call_full(
+                        "set_ban",
+                        [seed_ip, "insert", "0x36ee80", False, f"seed-{label}"],
+                    )
+                )
+                is None
+            )
+            seeded = assert_jsonrpc_result(
+                _assert_parity_for_call(
+                    node, ws_client, tcp_client, "get_banned_addresses", []
+                )
+            )
+            assert len(seeded) == 1
+            assert_banned_entry(seeded, seed_ip, expected_reason=f"seed-{label}")
+        resp = writer.call_full("clear_banned_addresses", [])
+        assert assert_jsonrpc_result(resp) is None
+        clear_resps[label] = resp
+        for reader_label, reader, _ in channels:
+            if reader_label != label:
+                assert (
+                    assert_jsonrpc_result(reader.call_full("get_banned_addresses", []))
+                    == []
+                )
+        empty = assert_jsonrpc_result(
+            _assert_parity_for_call(
+                node, ws_client, tcp_client, "get_banned_addresses", []
+            )
+        )
+        assert empty == []
+    assert_cross_transport_equal(
+        clear_resps["http"], clear_resps["ws"], label="clear_banned:http_vs_ws"
+    )
+    assert_cross_transport_equal(
+        clear_resps["http"], clear_resps["tcp"], label="clear_banned:http_vs_tcp"
+    )
+
+
+def _verify_cross_transport_active_toggle(
+    node: ManagedNetNode,
+    ws_client: WsSubscriptionClient,
+    tcp_client: TcpSubscriptionClient,
+) -> None:
+    """Verify each transport toggles `set_network_active` and is observed by the other two."""
+    readers = (("http", node.client), ("ws", ws_client), ("tcp", tcp_client))
+    toggle_resps: Dict[str, Dict[str, Any]] = {}
+    transitions = (
+        ("http", node.client, False),
+        ("ws", ws_client, True),
+        ("tcp", tcp_client, False),
+        ("http_restore", node.client, True),
+    )
+    for label, writer, target_active in transitions:
+        resp = writer.call_full("set_network_active", [target_active])
+        assert assert_jsonrpc_result(resp) is None
+        toggle_resps[label] = resp
+        for reader_label, reader in readers:
+            if reader_label != label:
+                info = assert_jsonrpc_result(reader.call_full("local_node_info", []))
+                assert info["active"] is target_active
+        synced_info = assert_jsonrpc_result(
+            _assert_parity_for_call(node, ws_client, tcp_client, "local_node_info", [])
+        )
+        assert synced_info["active"] is target_active
+
+    assert_cross_transport_equal(
+        toggle_resps["http"], toggle_resps["ws"], label="set_network_active:http_vs_ws"
+    )
+    assert_cross_transport_equal(
+        toggle_resps["http"],
+        toggle_resps["tcp"],
+        label="set_network_active:http_vs_tcp",
+    )
+
+
 def _verify_cross_transport_views_and_ban(
     node: ManagedNetNode,
     ws_client: WsSubscriptionClient,
@@ -279,16 +370,7 @@ def _verify_cross_transport_views_and_ban(
     ):
         assert_banned_entry(banned, ip_addr, expected_reason=reason)
 
-    clear_res = assert_jsonrpc_result(
-        _assert_parity_for_call(
-            node, ws_client, tcp_client, "clear_banned_addresses", []
-        )
-    )
-    assert clear_res is None
-    empty = assert_jsonrpc_result(
-        _assert_parity_for_call(node, ws_client, tcp_client, "get_banned_addresses", [])
-    )
-    assert empty == []
+    _verify_cross_transport_clear_ban(node, ws_client, tcp_client)
     return str(local_info["node_id"])
 
 
@@ -299,25 +381,7 @@ def _verify_cross_transport_controls(
     self_id: str,
 ) -> None:
     """Verify active toggle, add/remove_node, and ping_peers match across HTTP/WS/TCP."""
-    toggle_ws = ws_client.call_full("set_network_active", [False])
-    assert assert_jsonrpc_result(toggle_ws) is None
-    inactive_info = assert_jsonrpc_result(
-        _assert_parity_for_call(node, ws_client, tcp_client, "local_node_info", [])
-    )
-    assert inactive_info["active"] is False
-
-    restore_tcp = tcp_client.call_full("set_network_active", [True])
-    restore_http = node.client.call_full("set_network_active", [True])
-    assert_cross_transport_equal(
-        restore_http, restore_tcp, label="set_network_active:http_vs_tcp"
-    )
-    assert_cross_transport_equal(
-        restore_http, toggle_ws, label="set_network_active:http_vs_ws"
-    )
-    active_info = assert_jsonrpc_result(
-        _assert_parity_for_call(node, ws_client, tcp_client, "local_node_info", [])
-    )
-    assert active_info["active"] is True
+    _verify_cross_transport_active_toggle(node, ws_client, tcp_client)
 
     self_addr = node.p2p_address()
     assert (
@@ -522,7 +586,8 @@ def test_net_disabled_module_priority_and_p2p_sync(
     net_custom_node_factory: NetNodeFactory,
 ) -> None:
     """Removing `Net` from `rpc.modules` returns `-4` before serde yet keeps P2P sync live."""
-    source = _spawn_isolated(net_custom_node_factory, "cfg01_source")
+    # Pre-mine 1 block on source so it exits IBD before the 0-block Net-disabled node dials.
+    source = _spawn_isolated(net_custom_node_factory, "cfg01_source", premine_blocks=1)
     source_id = source.client.local_node_info()["node_id"]
     source_addr = source.p2p_address()
 
@@ -542,7 +607,6 @@ def test_net_disabled_module_priority_and_p2p_sync(
     _assert_all_ten_net_disabled(disabled, source_id, source_addr)
 
     # NET-CFG-01: non-Net RPCs stay healthy and background P2P sync via bootnodes works
-    assert disabled.client.get_tip_block_number() == 0
     bc_info = disabled.client.get_blockchain_info()
     assert isinstance(bc_info, dict) and bc_info["chain"] == "ckb_dev"
 
@@ -552,10 +616,10 @@ def test_net_disabled_module_priority_and_p2p_sync(
     mine_blocks(source, 3)
     expected_tip_hash = source.client.get_tip_header()["hash"]
     wait_until(
-        lambda: disabled.client.get_tip_block_number() == 3
+        lambda: disabled.client.get_tip_block_number() == 4
         and disabled.client.get_tip_header()["hash"] == expected_tip_hash,
         timeout=15.0,
-        desc="net-disabled node catches up to height 3 over P2P",
+        desc="net-disabled node catches up to height 4 over P2P",
     )
     assert disabled.client.get_tip_header()["hash"] == expected_tip_hash
 
@@ -602,10 +666,12 @@ def test_listen_addresses_reuse_tcp_with_ws_and_port_conflict(
     port_a, port_b, port_c, port_d = ports[0], ports[1], ports[2], ports[3]
 
     # (a) Dual TCP + reuse_tcp_with_ws=true -> 4 addresses (2 TCP + 2 derived WS)
+    # Pre-mine 1 block on each listener so none replies `InIBD` to `dialer`.
     dual_node = _spawn_isolated(
         net_custom_node_factory,
         "cfg06_dual_tcp_ws",
         p2p_port=port_a,
+        premine_blocks=1,
         overrides={
             "ckb_network_listen_addresses": [
                 f"/ip4/127.0.0.1/tcp/{port_a}",
@@ -625,7 +691,9 @@ def test_listen_addresses_reuse_tcp_with_ws_and_port_conflict(
         f"/ip4/127.0.0.1/tcp/{port_b}/ws",
     }
 
-    dialer = _spawn_isolated(net_custom_node_factory, "cfg06_dialer")
+    # Pre-mine 1 block on dialer so it exits IBD and never triggers `in_ibd_process`
+    # auto-disconnect when dialing 0-block listeners (`dual_node`/`tcp_only`/`ws_only`).
+    dialer = _spawn_isolated(net_custom_node_factory, "cfg06_dialer", premine_blocks=1)
     connect_pair(dialer, dual_node, prefer_ws=False)
     dialer.asserter.assert_inv_net_01_pair(
         dialer.asserter.capture(), dual_node.asserter.capture()
@@ -652,6 +720,7 @@ def test_listen_addresses_reuse_tcp_with_ws_and_port_conflict(
         net_custom_node_factory,
         "cfg06_tcp_only",
         p2p_port=port_c,
+        premine_blocks=1,
         overrides={
             "ckb_network_listen_addresses": [f"/ip4/127.0.0.1/tcp/{port_c}"],
             "ckb_network_reuse_tcp_with_ws": False,
@@ -685,6 +754,7 @@ def test_listen_addresses_reuse_tcp_with_ws_and_port_conflict(
         net_custom_node_factory,
         "cfg06_ws_only",
         p2p_port=port_d,
+        premine_blocks=1,
         overrides={
             "ckb_network_listen_addresses": [f"/ip4/127.0.0.1/tcp/{port_d}/ws"],
             "ckb_network_reuse_tcp_with_ws": True,

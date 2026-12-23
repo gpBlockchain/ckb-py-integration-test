@@ -8,9 +8,10 @@ Covers the exact 25 atomic test points assigned to `FG-NET-01` (`4.B.1`) in
 - `NET-ST-12` (1)
 
 Reuses the module-scoped 0-block `net_zero_block_node` fixture (plus a single
-lazy 0-block peer node only for live `add_node`/`remove_node` boundary checks),
-locks `FIND-NET-01`, `FIND-NET-02`, `FIND-NET-03`, and `FIND-NET-06` against
-real CKB behavior, and uses zero bare `time.sleep()` calls.
+lazy 1-block peer node with `premine_blocks=1` out of IBD for live
+`add_node`/`remove_node` boundary checks), locks `FIND-NET-01`, `FIND-NET-02`,
+`FIND-NET-03`, and `FIND-NET-06` against real CKB behavior, and uses zero bare
+`time.sleep()` calls.
 """
 
 from contextlib import ExitStack
@@ -422,7 +423,12 @@ def test_net_in_07_set_ban_invalid_address(
 def test_net_in_08_set_ban_command_enum_and_find_net_02(
     net_client: RPCClient,
 ) -> None:
-    """NET-IN-08 (FIND-NET-02): Only insert/delete succeed; bad command logs `{address}`."""
+    """NET-IN-08 (FIND-NET-02): Only insert/delete succeed; bad command logs `{address}`.
+
+    Upstream fix flip target: once `rpc/src/module/net.rs:727-729` prints `{command}`
+    instead of `{address}`, flip the error message assertion to expect `got {bad_cmd}`
+    and assert `got {target_ip}` is absent.
+    """
     target_ip = "192.0.2.88"
     assert (
         assert_jsonrpc_result(net_client.call_full("set_ban", [target_ip, "insert"]))
@@ -475,7 +481,12 @@ def test_net_in_08_set_ban_command_enum_and_find_net_02(
 def test_net_in_09_set_ban_relative_default_24h_equivalence(
     net_client: RPCClient, case_id: str, params: List[Any]
 ) -> None:
-    """NET-IN-09: All 4 omitted/null relative ban_time forms apply default 24h."""
+    """NET-IN-09 (FIND-NET-01): All 4 omitted/null relative ban_time forms apply default 24h.
+
+    Upstream fix flip target: once `peer_store_impl.rs:298` stops adding `now_ms`
+    a second time, flip `assert_ban_double_add_formula` to
+    `ban_until == created_at + DEFAULT_BAN_DURATION_MS`.
+    """
     addr = params[0]
     assert assert_jsonrpc_result(net_client.call_full("set_ban", params)) is None
     entry = _find_ban_entry(net_client, f"{addr}/32")
@@ -490,7 +501,12 @@ def test_net_in_09_set_ban_relative_default_24h_equivalence(
 def test_net_in_10_set_ban_relative_time_boundaries_and_overflow(
     net_client: RPCClient,
 ) -> None:
-    """NET-IN-10: Relative ban_time 0 / 60s / near-overflow saturate; u64::MAX errors."""
+    """NET-IN-10 (FIND-NET-01): Relative ban_time 0 / 60s / near-overflow saturate; u64::MAX errors.
+
+    Upstream fix flip target: once `peer_store_impl.rs:298` stops adding `now_ms`
+    twice, flip (a)/(b) to `ban_until == created_at + rel_ms` (0 / 60_000) and
+    adjust (c) near-max saturation boundary accordingly.
+    """
     # (a) Relative 0ms (both explicit false and omitted absolute) -> FIND-NET-01 ~2*now.
     for addr, params in (
         ("192.0.2.101", ["192.0.2.101", "insert", "0x0", False]),
@@ -539,7 +555,12 @@ def test_net_in_10_set_ban_relative_time_boundaries_and_overflow(
 @pytest.mark.atomic_ids("NET-IN-11")
 @pytest.mark.known_ckb_bug("FIND-NET-01", "FIND-NET-03")
 def test_net_in_11_set_ban_absolute_time_boundaries(net_client: RPCClient) -> None:
-    """NET-IN-11: absolute=true with null/0/past/future/u64::MAX locks FIND-NET-01/03."""
+    """NET-IN-11: absolute=true with null/0/past/future/u64::MAX locks FIND-NET-01/03.
+
+    Upstream fix flip target (`FIND-NET-01`): once `peer_store_impl.rs:298` stops
+    adding `now_ms` twice, flip (c)/(d) to `ban_until == past_ts` and
+    `ban_until == future_ts` directly (with `past_ts` immediately expired).
+    """
     # (a) absolute=true + ban_time=None -> FIND-NET-03: defaults to 0 (ban_until == created_at).
     assert (
         assert_jsonrpc_result(

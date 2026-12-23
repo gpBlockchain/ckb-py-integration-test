@@ -131,7 +131,9 @@ def _raw_tx_pool_hashes(client: RPCClient) -> set:
     return set(pool.get("pending", [])) | set(pool.get("proposed", []))
 
 
-def _send_dev_transfer_tx(client: RPCClient, *, account_index: int = 1) -> str:
+def _send_dev_transfer_tx(
+    client: RPCClient, *, account_index: int = 1, fee: int = 5_000
+) -> str:
     """Build, sign, and submit a valid dev-chain transfer tx without `ckb-cli`."""
     ctx = discover_dev_context(client)
     if account_index == 1:
@@ -141,7 +143,7 @@ def _send_dev_transfer_tx(client: RPCClient, *, account_index: int = 1) -> str:
     tx_dict = build_transfer_tx(
         TxBuildParams(
             inputs=[inp],
-            fee=5_000,
+            fee=fee,
             cell_deps=[ctx.secp256k1_dep_group],
             private_key=privkey,
             sign=True,
@@ -220,27 +222,94 @@ def _wait_peer_identified(
     return matched
 
 
-def _resume_and_sync_backlog(
-    node_a: ManagedNetNode, node_b: ManagedNetNode, expected_backlog_height: int
+def _wait_connected_duration_at_least(
+    client: RPCClient, peer_id: str, min_ms: int, timeout: float = 25.0
 ) -> int:
-    """Re-enable `active=True` on A and verify backlog sync over existing connection."""
+    """Wait until `peer_id` reports `connected_duration >= min_ms` (no bare sleep)."""
+
+    def _reached() -> Optional[int]:
+        for peer in client.get_peers():
+            if peer.get("node_id") == peer_id:
+                cur_ms = assert_hex_uint(
+                    peer["connected_duration"], "connected_duration"
+                )
+                if cur_ms >= min_ms:
+                    return cur_ms
+        return None
+
+    reached = wait_until(
+        _reached,
+        timeout=timeout,
+        interval=0.1,
+        desc=f"connected_duration >= {min_ms}ms for {peer_id}",
+    )
+    assert isinstance(reached, int)
+    return reached
+
+
+def _resume_and_sync_backlog(
+    node_a: ManagedNetNode,
+    node_b: ManagedNetNode,
+    paused_height: int,
+    expected_backlog_height: int,
+    *,
+    min_broadcast_at: Optional[float] = None,
+) -> Tuple[int, float]:
+    """Re-enable `active=True` on A, lock idle-chain stasis, then sync on new broadcast.
+
+    Empirical CKB 0.210.0 behavior (`FIND-NET-05`): once a session's initial
+    post-connect `Start sync` (~1s) completes, `CompactBlock` broadcasts sent
+    while `active=False` are dropped. Restoring `active=True` on an idle chain
+    leaves A at `paused_height` until peer B broadcasts a new block
+    (`expected_backlog_height + 1`) after CKB's 15s per-peer `get_headers`
+    cooldown expires, which triggers `UnknownParent -> send_getheaders_to_peer`
+    and pulls the full backlog over the existing connection without redialing.
+    """
+    b_id = node_b.client.local_node_info()["node_id"]
+    assert node_a.client.get_tip_block_number() == paused_height
+    assert node_b.client.get_tip_block_number() == expected_backlog_height
     assert (
         assert_jsonrpc_result(node_a.client.call_full("set_network_active", [True]))
         is None
     )
     assert node_a.client.local_node_info()["active"] is True
     assert len(node_a.client.get_peers()) == 1
-    # If B's paused CompactBlock broadcasts were dropped after initial GetHeaders, mining
-    # one new block on B prompts A to detect the gap and pull the full backlog without redial.
+
+    # 1. Idle chain after active=True: A stays at paused_height (explicit stasis lock).
+    _assert_stays_true(
+        lambda: node_a.client.get_tip_block_number() == paused_height
+        and node_b.client.get_tip_block_number() == expected_backlog_height
+        and len(node_a.client.get_peers()) == 1,
+        duration=1.2,
+        desc=(
+            f"idle chain after active=True keeps A at {paused_height} "
+            f"while B sits at {expected_backlog_height}"
+        ),
+    )
+
+    # 2. Ensure CKB's 15s per-peer `send_getheaders_to_peer` cooldown has elapsed
+    #    (from initial `Start sync` at ~1s or previous cycle's GetHeaders) before B
+    #    broadcasts the catch-up block.
+    if min_broadcast_at is None:
+        _wait_connected_duration_at_least(node_a.client, b_id, 16_500, timeout=25.0)
+    else:
+        wait_until(
+            lambda: time.monotonic() >= min_broadcast_at,
+            timeout=25.0,
+            interval=0.1,
+            desc="CKB 15s per-peer get_headers cooldown",
+        )
+    # Confirm idle chain STILL stayed at paused_height right up to the new broadcast.
+    assert node_a.client.get_tip_block_number() == paused_height
+
+    # 3. Explicit new block broadcast on B triggers immediate full backlog catch-up.
+    broadcast_at = time.monotonic()
+    mine_empty_blocks(node_b.client, 1)
     b_tip = node_b.client.get_tip_header()
     b_height = int(b_tip["number"], 16)
-    assert b_height == expected_backlog_height
-    if node_a.client.get_tip_block_number() < b_height:
-        mine_empty_blocks(node_b.client, 1)
-        b_tip = node_b.client.get_tip_header()
-        b_height = int(b_tip["number"], 16)
+    assert b_height == expected_backlog_height + 1
     wait_sync_tip(node_a, b_height, expected_hash=b_tip["hash"])
-    return b_height
+    return b_height, broadcast_at
 
 
 def _wait_connected_duration_increase(
@@ -802,7 +871,13 @@ def test_net_out_10_get_banned_addresses_empty_and_schema(
 def test_net_out_11_set_ban_insert_double_add_formula(
     clean_cold_node: ManagedNetNode,
 ) -> None:
-    """NET-OUT-11 [FIND-NET-01]: Lock set_ban double-add now_ms (~57yr) formula across 5 combos."""
+    """NET-OUT-11 [FIND-NET-01]: Lock set_ban double-add now_ms (~57yr) formula across 5 combos.
+
+    Upstream fix flip target: once `peer_store_impl.rs:298` stops adding `now_ms`
+    a second time, flip assertions to `ban_until == created_at + relative_ms` for
+    `absolute=false` and `ban_until == absolute_ms` for `absolute=true` (dropping
+    the `> created_at + 50yr` double-add check).
+    """
     client = clean_cold_node.client
     past_ts = int(time.time() * 1000) - 60_000
     cases = (
@@ -1140,6 +1215,8 @@ def test_net_out_23_set_network_active_pause_and_resume(
     node_a, node_b = clean_pair.managed_a, clean_pair.managed_b
     b_id = node_b.client.local_node_info()["node_id"]
     start_height, _ = _sync_pair_via_tcp(clean_pair)
+    # Wait past CKB's 1s post-connect `Start sync` tick so the session is steady-state.
+    _wait_connected_duration_at_least(node_a.client, b_id, 1_500, timeout=10.0)
 
     # Pause network on A
     res_false = assert_jsonrpc_result(
@@ -1177,9 +1254,14 @@ def test_net_out_23_set_network_active_pause_and_resume(
         desc="A frozen at start_height without tx while active=False and peer preserved",
     )
 
-    # 4: Resume active=True -> catches up paused backlog on B without reconnecting!
-    final_height = _resume_and_sync_backlog(node_a, node_b, target_height)
-    assert final_height >= target_height
+    # 4: Resume active=True -> idle chain stays at start_height; new broadcast catches up!
+    final_height, _ = _resume_and_sync_backlog(
+        node_a, node_b, start_height, target_height
+    )
+    assert final_height == target_height + 1
+    assert (
+        node_a.client.get_tip_header()["hash"] == node_b.client.get_tip_header()["hash"]
+    )
     snap_a = node_a.asserter.capture()
     node_a.asserter.assert_inv_net_03_active(snap_a, expected_active=True)
     assert len(snap_a.peers) == 1 and snap_a.peers[0]["node_id"] == b_id
@@ -1232,6 +1314,40 @@ def test_net_in_17_add_node_multi_transport_separated_params(
         wait_peer_count(target_node, 0)
 
 
+def _assert_bidirectional_block_and_tx_sync(
+    node_a: ManagedNetNode,
+    node_b: ManagedNetNode,
+    fee_b_to_a: int,
+    fee_a_to_b: int,
+) -> None:
+    """Verify both B->A and A->B block and signed tx propagation on an active session."""
+    # Direction 1 (B -> A): mine 1 empty block on B and relay signed tx1 from B to A.
+    mine_empty_blocks(node_b.client, 1)
+    b_tip = node_b.client.get_tip_header()
+    b_height = int(b_tip["number"], 16)
+    wait_sync_tip(node_a, b_height, expected_hash=b_tip["hash"])
+    tx_b_to_a = _send_dev_transfer_tx(node_b.client, account_index=1, fee=fee_b_to_a)
+    _wait_tx_in_pool(node_a.client, tx_b_to_a)
+    assert node_a.client.get_transaction(tx_b_to_a)["tx_status"]["status"] in (
+        "pending",
+        "proposed",
+    )
+
+    # Direction 2 (A -> B): mine 1 empty block on A and relay independent tx2 A -> B.
+    mine_empty_blocks(node_a.client, 1)
+    a_tip = node_a.client.get_tip_header()
+    a_height = int(a_tip["number"], 16)
+    assert a_height == b_height + 1
+    wait_sync_tip(node_b, a_height, expected_hash=a_tip["hash"])
+    tx_a_to_b = _send_dev_transfer_tx(node_a.client, account_index=2, fee=fee_a_to_b)
+    assert tx_a_to_b != tx_b_to_a
+    _wait_tx_in_pool(node_b.client, tx_a_to_b)
+    assert node_b.client.get_transaction(tx_a_to_b)["tx_status"]["status"] in (
+        "pending",
+        "proposed",
+    )
+
+
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-25")
 def test_net_out_25_add_node_tcp_and_ws_sync_closure(
@@ -1241,11 +1357,13 @@ def test_net_out_25_add_node_tcp_and_ws_sync_closure(
     node_a, node_b = clean_pair.managed_a, clean_pair.managed_b
     b_id = node_b.client.local_node_info()["node_id"]
 
-    for prefer_ws, account_idx in ((False, 1), (True, 2)):
+    for prefer_ws, fee_b_to_a, fee_a_to_b in (
+        (False, 6_000, 7_000),
+        (True, 8_000, 9_000),
+    ):
         raw_addr = node_b.p2p_address(prefer_ws=prefer_ws)
-        stripped_addr = _strip_p2p_segment(raw_addr)
         res = assert_jsonrpc_result(
-            node_a.client.call_full("add_node", [b_id, stripped_addr])
+            node_a.client.call_full("add_node", [b_id, _strip_p2p_segment(raw_addr)])
         )
         assert res is None
 
@@ -1259,13 +1377,7 @@ def test_net_out_25_add_node_tcp_and_ws_sync_closure(
                 "/ws" in entry["address"] for entry in peer_on_a["addresses"]
             ), f"WS peer addresses missing /ws: {peer_on_a['addresses']!r}"
 
-        # Sync existing height first, then mine 1 empty block and relay 1 signed tx.
-        mine_empty_blocks(node_b.client, 1)
-        new_tip = node_b.client.get_tip_header()
-        wait_sync_tip(node_a, int(new_tip["number"], 16), expected_hash=new_tip["hash"])
-
-        tx_hash = _send_dev_transfer_tx(node_b.client, account_index=account_idx)
-        _wait_tx_in_pool(node_a.client, tx_hash)
+        _assert_bidirectional_block_and_tx_sync(node_a, node_b, fee_b_to_a, fee_a_to_b)
 
         node_a.client.clear_tx_pool()
         node_b.client.clear_tx_pool()
@@ -1638,6 +1750,8 @@ def test_net_st_05_set_network_active_repeated_toggle_idempotent(
     node_a, node_b = clean_pair.managed_a, clean_pair.managed_b
     b_id = node_b.client.local_node_info()["node_id"]
     cur_height, _ = _sync_pair_via_tcp(clean_pair)
+    # Wait past CKB's 1s post-connect `Start sync` tick so the session is steady-state.
+    _wait_connected_duration_at_least(node_a.client, b_id, 1_500, timeout=10.0)
 
     # False -> False (idempotent, stays connected, pauses sync across 2 blocks)
     for step in range(2):
@@ -1660,8 +1774,11 @@ def test_net_st_05_set_network_active_repeated_toggle_idempotent(
             desc=f"A stays paused at step {step} of False->False",
         )
 
-    # True -> catches up 2 queued blocks; second True -> idempotent & immediate sync
-    cur_height = _resume_and_sync_backlog(node_a, node_b, cur_height + 2)
+    # True -> idle chain holds cur_height, new broadcast catches up 2 queued + 1 new block;
+    # second True -> idempotent & immediate sync
+    cur_height, cycle1_broadcast_at = _resume_and_sync_backlog(
+        node_a, node_b, cur_height, cur_height + 2
+    )
 
     assert (
         assert_jsonrpc_result(node_a.client.call_full("set_network_active", [True]))
@@ -1686,8 +1803,17 @@ def test_net_st_05_set_network_active_repeated_toggle_idempotent(
         desc="A paused again on third False",
     )
 
-    cur_height = _resume_and_sync_backlog(node_a, node_b, cur_height + 1)
+    cur_height, _ = _resume_and_sync_backlog(
+        node_a,
+        node_b,
+        cur_height,
+        cur_height + 1,
+        min_broadcast_at=cycle1_broadcast_at + 15.5,
+    )
     assert node_a.client.get_tip_block_number() == cur_height
+    assert (
+        node_a.client.get_tip_header()["hash"] == node_b.client.get_tip_header()["hash"]
+    )
     assert len(node_a.client.get_peers()) == 1
 
 
@@ -1811,6 +1937,7 @@ def test_net_st_10_network_inactive_ban_clear_independence(
         "127.0.0.1/32",
         expected_reason="ban-while-inactive",
     )
+    assert node_a.client.local_node_info()["active"] is False
 
     # While still active=False, clear_banned_addresses immediately empties ban list
     assert (
@@ -1818,9 +1945,11 @@ def test_net_st_10_network_inactive_ban_clear_independence(
         is None
     )
     assert node_a.client.get_banned_addresses() == []
+    assert node_a.client.local_node_info()["active"] is False
 
-    # Re-enable active=True -> reconnect succeeds cleanly
+    # Re-enable active=True -> verify active flips True and reconnect succeeds cleanly
     assert_jsonrpc_result(node_a.client.call_full("set_network_active", [True]))
+    assert node_a.client.local_node_info()["active"] is True
     connect_pair(node_a, node_b)
     wait_peer_count(node_a, 1)
 
@@ -1891,11 +2020,20 @@ def test_net_st_14_sync_state_cross_domain_four_checkpoints(
     mine_blocks(node_b, 5)
     assert node_a.client.get_tip_block_number() == 7
     assert node_b.client.get_tip_block_number() == 10
+    a_h7 = node_a.client.get_block_hash("0x7")
+    b_h7 = node_b.client.get_block_hash("0x7")
+    assert (
+        a_h7 and b_h7 and a_h7 != b_h7
+    ), f"Expected genuine fork at common height 7, got a_h7={a_h7!r}, b_h7={b_h7!r}"
     long_tip = node_b.client.get_tip_header()
     assert node_a.client.get_tip_header()["hash"] != long_tip["hash"]
 
     connect_pair(node_a, node_b)
     wait_sync_tip(node_a, 10, expected_hash=long_tip["hash"])
+    a_h7_after = node_a.client.get_block_hash("0x7")
+    assert (
+        a_h7_after == b_h7 and a_h7_after != a_h7
+    ), f"Expected height 7 block to reorg from {a_h7!r} to {b_h7!r}, got {a_h7_after!r}"
     snap_a_reorg = node_a.asserter.capture(include_stats=True)
     snap_b_reorg = node_b.asserter.capture(include_stats=True)
     node_a.asserter.assert_inv_net_04_sync(
