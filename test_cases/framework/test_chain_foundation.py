@@ -906,7 +906,7 @@ def test_unit_regression_m3_m4_m5_m6_n2_invariants():
     rpc_dev = Mock()
     rpc_dev.get_block_hash.return_value = blk_h
     with pytest.raises(
-        AssertionError, match="missing consensus.softforks.light_client"
+        AssertionError, match="missing rfc0043 consensus.softforks.light_client"
     ):
         ChainAsserter(rpc_dev).assert_inv_chain_13_consensus_and_deployments(snap_ep25)
 
@@ -1031,7 +1031,7 @@ def test_unit_regression_m3_proposal_tamper_and_m6_stale_template():
     rpc_m6.get_block_template.return_value = tpl
     with pytest.raises(AssertionError, match="work_id did not advance"):
         ChainAsserter(rpc_m6).assert_inv_chain_14_template_and_post_commit(
-            hdr["hash"], pre_template=tpl
+            hdr["hash"], pre_template=tpl, expected_dao=hdr["dao"]
         )
 
 
@@ -1452,7 +1452,7 @@ def test_unit_regression_r2_inv14_auto_derive_and_pre_template_dao():
             blk_hdr["hash"], expected_dao=good_dao
         )
 
-    # Also verify pre_template.dao is forwarded to INV-CHAIN-02 when expected_dao is None
+    # Also verify pre_template.dao mismatch is caught alongside expected_dao
     rpc_pre = Mock()
     rpc_pre.get_block.side_effect = [
         {"block": blk_tx, "cycles": ["0x10"]},
@@ -1462,14 +1462,273 @@ def test_unit_regression_r2_inv14_auto_derive_and_pre_template_dao():
         {"block": blk_tx, "cycles": ["0x10"]},
         {"block": blk_tx_v0, "cycles": ["0x10"]},
     ]
+    rpc_pre.get_transaction.side_effect = tx_resps
     bad_pre_tpl = {
         **post_tpl,
         "work_id": "0x5",
         "dao": pack_dao_field(DaoFieldStats(10_021, DAO_AR_SCALE + 1, 109, 1_000)),
     }
-    with pytest.raises(AssertionError, match="header.dao mismatch"):
+    with pytest.raises(AssertionError, match="pre_template.dao"):
         ChainAsserter(rpc_pre).assert_inv_chain_14_template_and_post_commit(
-            blk_hdr["hash"], pre_template=bad_pre_tpl
+            blk_hdr["hash"], pre_template=bad_pre_tpl, expected_dao=good_dao
+        )
+
+
+def test_unit_regression_r3_inv13_buried_dev_and_dao_u64_overflow():
+    """Verify R3-1 (M5 buried dev) & R3-2 (B1 u64 overflow) raise AssertionError."""
+    # R3-1: dev chain buried light_client + empty deployments -> AssertionError
+    hdr = _sample_header(number="0x1")
+    hdr["epoch"] = hex(pack_epoch_number_with_fraction(0, 1, 10))
+    hdr["hash"] = calc_header_hash(hdr)
+    snap_buried = ChainSnapshot(
+        tip_number=1,
+        tip_header=hdr,
+        tip_hash_by_num=hdr["hash"],
+        current_epoch={
+            "number": "0x0",
+            "start_number": "0x0",
+            "length": "0xa",
+            "compact_target": "0x20010000",
+        },
+        blockchain_info={
+            "chain": "ckb_dev",
+            "median_time": "0x18e00000000",
+            "epoch": hdr["epoch"],
+            "difficulty": "0x100",
+            "is_initial_block_download": False,
+            "alerts": [],
+        },
+        deployments_info={"hash": hdr["hash"], "epoch": "0x0", "deployments": {}},
+        consensus={
+            **_mock_consensus(),
+            "genesis_hash": hdr["hash"],
+            "softforks": {
+                "light_client": {
+                    "status": "buried",
+                    "active": True,
+                    "epoch": "0x0",
+                }
+            },
+        },
+        tip_median_time=0x18E00000000,
+    )
+    rpc_buried = Mock()
+    rpc_buried.get_block_hash.return_value = hdr["hash"]
+    with pytest.raises(AssertionError, match="missing rfc0043"):
+        ChainAsserter(rpc_buried).assert_inv_chain_13_consensus_and_deployments(
+            snap_buried
+        )
+
+    # R3-2: u64 overflow in computed header.dao raises AssertionError (not struct.error)
+    u64_max = (1 << 64) - 1
+    parent_hdr = {
+        **_sample_header(number="0x0"),
+        "dao": pack_dao_field(DaoFieldStats(u64_max, DAO_AR_SCALE, 100, 1_000)),
+    }
+    parent_hdr["hash"] = calc_header_hash(parent_hdr)
+    cb_tx = {**_sample_cellbase_tx(), "outputs": [], "outputs_data": []}
+    blk_hdr = {
+        **_sample_header(number="0x1"),
+        "dao": parent_hdr["dao"],
+        "parent_hash": parent_hdr["hash"],
+        "epoch": hex(pack_epoch_number_with_fraction(0, 1, 10)),
+        "transactions_root": calc_transactions_root([cb_tx]),
+        "proposals_hash": ZERO_H256,
+        "extra_hash": ZERO_H256,
+    }
+    blk_hdr["hash"] = calc_header_hash(blk_hdr)
+    blk_ov = {
+        "header": blk_hdr,
+        "uncles": [],
+        "transactions": [{**cb_tx, "hash": calc_tx_hash(cb_tx)}],
+        "proposals": [],
+    }
+    blk_ov_v0 = "0x" + pack_block(blk_ov).hex()
+    rpc_ov = Mock()
+    rpc_ov.get_block.side_effect = [
+        {"block": blk_ov, "cycles": []},
+        {"block": blk_ov_v0, "cycles": []},
+    ]
+    rpc_ov.get_block_by_number.side_effect = [
+        {"block": blk_ov, "cycles": []},
+        {"block": blk_ov_v0, "cycles": []},
+    ]
+    rpc_ov.get_consensus.return_value = {
+        **_mock_consensus(),
+        "initial_primary_epoch_reward": hex(100),
+        "secondary_epoch_reward": hex(100),
+    }
+    rpc_ov.get_header.return_value = parent_hdr
+    with pytest.raises(AssertionError, match="out of u64 bounds"):
+        ChainAsserter(rpc_ov).assert_inv_chain_02_cycles_and_dao(blk_hdr["hash"])
+
+
+def test_unit_regression_r3_atomic_write_preserves_concurrent_sibling(
+    tmp_path: Path, monkeypatch
+):
+    """Verify R3-3 (M7): failing write uses rmdir() and never deletes concurrent sibling."""
+    base_spec = Path(get_project_root()) / "source/template/ckb/v210/specs/dev.toml"
+    shared_dir = tmp_path / "concurrent_spec_dir"
+    dest_file = shared_dir / "dev.toml"
+    sibling_file = shared_dir / "concurrent_other.toml"
+
+    def _race_then_fail(_self, _text, *_args, **_kwargs):
+        with open(sibling_file, "w", encoding="utf-8") as handle:
+            handle.write("# written concurrently\n")
+        raise OSError("simulated mid-write failure")
+
+    monkeypatch.setattr(Path, "write_text", _race_then_fail)
+    with pytest.raises(OSError, match="simulated mid-write failure"):
+        write_custom_chain_spec(
+            base_spec, {"params": {"genesis_epoch_length": 4}}, dest_file
+        )
+    assert sibling_file.exists()
+    assert sibling_file.read_text(encoding="utf-8") == "# written concurrently\n"
+    assert list(shared_dir.iterdir()) == [sibling_file]
+
+
+def test_unit_regression_r3_inv14_union_and_pre_template_local_dao():
+    """Verify R3-4 (M6 union tx check) & R3-5 (B1/M6 pre_tpl runs DAO oracle)."""
+    cb_tx = {**_sample_cellbase_tx(), "outputs": [], "outputs_data": []}
+    cb_view = {**cb_tx, "hash": calc_tx_hash(cb_tx)}
+    user_tx = {
+        "version": "0x0",
+        "cell_deps": [],
+        "header_deps": [],
+        "inputs": [
+            {
+                "previous_output": {"tx_hash": _SAMPLE_H256_B, "index": "0x0"},
+                "since": "0x0",
+            }
+        ],
+        "outputs": [
+            {
+                "capacity": hex(100 * SHANNON_PER_CKB),
+                "lock": make_secp_lock(private_key_to_lock_arg(ACCOUNT_PRIVATE_1)),
+                "type": None,
+            }
+        ],
+        "outputs_data": ["0x"],
+        "witnesses": ["0x"],
+    }
+    user_view = {**user_tx, "hash": calc_tx_hash(user_tx)}
+    parent_dao = DaoFieldStats(10_000, DAO_AR_SCALE, 100, 1_000)
+    parent_hdr = {**_sample_header(number="0x0"), "dao": pack_dao_field(parent_dao)}
+    parent_hdr["hash"] = calc_header_hash(parent_hdr)
+    tampered_dao = pack_dao_field(
+        DaoFieldStats(
+            parent_dao.c_total + 10 + 10 + 1,  # co-tampered C_i + 1!
+            parent_dao.ar_accumulated
+            + (parent_dao.ar_accumulated * 10) // parent_dao.c_total,
+            parent_dao.s_secondary
+            + 10
+            - (10 * parent_dao.u_occupied) // parent_dao.c_total,
+            parent_dao.u_occupied,
+        )
+    )
+    blk_hdr = {
+        **_sample_header(number="0x1"),
+        "dao": tampered_dao,
+        "parent_hash": parent_hdr["hash"],
+        "epoch": hex(pack_epoch_number_with_fraction(0, 1, 10)),
+        "transactions_root": calc_transactions_root([cb_tx, user_tx]),
+        "proposals_hash": ZERO_H256,
+        "extra_hash": ZERO_H256,
+    }
+    blk_hdr["hash"] = calc_header_hash(blk_hdr)
+    blk = {
+        "header": blk_hdr,
+        "uncles": [],
+        "transactions": [cb_view, user_view],
+        "proposals": [],
+    }
+    tpl_base = {
+        "version": "0x0",
+        "compact_target": "0x20010000",
+        "current_time": "0x18e00000000",
+        "number": "0x2",
+        "epoch": hex(pack_epoch_number_with_fraction(0, 2, 10)),
+        "parent_hash": blk_hdr["hash"],
+        "cycles_limit": "0x2540be400",
+        "bytes_limit": "0x91c08",
+        "uncles_count_limit": "0x2",
+        "uncles": [],
+        "transactions": [],
+        "proposals": [],
+        "cellbase": {"hash": cb_view["hash"], "cycles": None, "data": cb_tx},
+        "work_id": "0x6",
+        "dao": tampered_dao,
+        "extension": None,
+    }
+
+    # R3-4: committed_tx_hashes=() STILL catches block tx lingering in raw_tx_pool
+    rpc_union = Mock()
+    rpc_union.get_block.side_effect = [
+        {"block": blk, "cycles": ["0x10"]},
+        {"block": "0x" + pack_block(blk).hex(), "cycles": ["0x10"]},
+    ]
+    rpc_union.get_block_by_number.side_effect = [
+        {"block": blk, "cycles": ["0x10"]},
+        {"block": "0x" + pack_block(blk).hex(), "cycles": ["0x10"]},
+    ]
+    rpc_union.get_transaction.side_effect = [
+        {
+            "transaction": tx_v,
+            "cycles": None if idx == 0 else "0x10",
+            "time_added_to_pool": None,
+            "fee": None,
+            "min_replace_fee": None,
+            "tx_status": {
+                "status": "committed",
+                "block_number": "0x1",
+                "block_hash": blk_hdr["hash"],
+                "tx_index": hex(idx),
+                "reason": None,
+            },
+        }
+        for idx, tx_v in enumerate((cb_view, user_view))
+    ]
+    rpc_union.get_tip_header.return_value = blk_hdr
+    rpc_union.get_block_template.return_value = tpl_base
+    rpc_union.get_raw_tx_pool.return_value = {
+        "pending": [user_view["hash"]],
+        "proposed": [],
+    }
+    with pytest.raises(AssertionError, match="still in raw_tx_pool"):
+        ChainAsserter(rpc_union).assert_inv_chain_14_template_and_post_commit(
+            blk_hdr["hash"], committed_tx_hashes=(), expected_dao=tampered_dao
+        )
+
+    # R3-5: pre_template w/ co-tampered dao and expected_dao=None still runs DAO oracle!
+    blk_empty_hdr = {
+        **blk_hdr,
+        "transactions_root": calc_transactions_root([cb_tx]),
+    }
+    blk_empty_hdr["hash"] = calc_header_hash(blk_empty_hdr)
+    blk_empty = {
+        "header": blk_empty_hdr,
+        "uncles": [],
+        "transactions": [cb_view],
+        "proposals": [],
+    }
+    rpc_co = Mock()
+    rpc_co.get_block.side_effect = [
+        {"block": blk_empty, "cycles": []},
+        {"block": "0x" + pack_block(blk_empty).hex(), "cycles": []},
+    ]
+    rpc_co.get_block_by_number.side_effect = [
+        {"block": blk_empty, "cycles": []},
+        {"block": "0x" + pack_block(blk_empty).hex(), "cycles": []},
+    ]
+    rpc_co.get_consensus.return_value = {
+        **_mock_consensus(),
+        "initial_primary_epoch_reward": hex(100),
+        "secondary_epoch_reward": hex(100),
+    }
+    rpc_co.get_header.return_value = parent_hdr
+    with pytest.raises(AssertionError, match="header.dao oracle mismatch"):
+        ChainAsserter(rpc_co).assert_inv_chain_14_template_and_post_commit(
+            blk_empty_hdr["hash"], pre_template={**tpl_base, "work_id": "0x5"}
         )
 
 

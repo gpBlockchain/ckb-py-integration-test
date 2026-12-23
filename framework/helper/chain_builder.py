@@ -13,7 +13,6 @@ from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import re
-import shutil
 import struct
 import tempfile
 import time
@@ -1630,7 +1629,10 @@ def _atomic_write_text(dest: Path, content: str) -> Path:
             except OSError:
                 pass
         if created_parent and dest.parent.exists():
-            shutil.rmtree(dest.parent, ignore_errors=True)
+            try:
+                dest.parent.rmdir()
+            except OSError:
+                pass
         raise
     return dest
 

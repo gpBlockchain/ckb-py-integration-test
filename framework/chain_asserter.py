@@ -1079,8 +1079,8 @@ def _calc_next_dao_hex(
     )
     u_i = parent_dao.u_occupied + u_delta
     assert (
-        s_i >= 0 and 0 <= u_i <= c_i
-    ), f"Computed header.dao out of bounds: {(c_i, ar_i, s_i, u_i)}"
+        all(0 <= val <= U64_MAX for val in (c_i, ar_i, s_i, u_i)) and u_i <= c_i
+    ), f"Computed header.dao out of u64 bounds: {(c_i, ar_i, s_i, u_i)}"
     return pack_dao_field(DaoFieldStats(c_i, ar_i, s_i, u_i))
 
 
@@ -2157,10 +2157,15 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
             self._assert_rfc0043_deployments_match_consensus(consensus, depl_info)
             return
 
-        assert (
-            "light_client" in consensus["softforks"]
-        ), f"Dev/custom chain {consensus['id']!r} missing consensus.softforks.light_client"
+        lc_sf = consensus["softforks"].get("light_client")
+        assert isinstance(lc_sf, dict) and lc_sf.get("status") == "rfc0043", (
+            f"Dev/custom chain {consensus['id']!r} missing rfc0043 "
+            f"consensus.softforks.light_client: {lc_sf!r}"
+        )
         self._assert_rfc0043_deployments_match_consensus(consensus, depl_info)
+        assert (
+            "light_client" in depl_info["deployments"]
+        ), f"Dev/custom chain {consensus['id']!r} missing deployments.light_client"
         lc_dep = depl_info["deployments"]["light_client"]
         assert (
             lc_dep["state"] == "active"
@@ -2226,14 +2231,14 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
             if pre_template is not None
             else None
         )
-        eff_dao = (
-            expected_dao
-            if expected_dao is not None
-            else (pre_tpl["dao"] if pre_tpl is not None else None)
-        )
         block = self.assert_inv_chain_02_cycles_and_dao(
-            block_hash, expected_dao=eff_dao
+            block_hash, expected_dao=expected_dao
         )
+        if pre_tpl is not None:
+            assert block["header"]["dao"] == pre_tpl["dao"], (
+                f"Committed block header.dao ({block['header']['dao']}) != "
+                f"pre_template.dao ({pre_tpl['dao']})"
+            )
         tip = assert_header_view_schema(self.rpc.get_tip_header("0x1"))
         tpl = assert_block_template_schema(self.rpc.get_block_template())
         assert tpl["parent_hash"] == tip["hash"]
@@ -2243,13 +2248,20 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
                 f"BlockTemplate work_id did not advance: "
                 f"{pre_tpl['work_id']} -> {tpl['work_id']}"
             )
-        tx_hashes = (
-            [tx["hash"] for tx in block["transactions"][1:]]
-            if committed_tx_hashes is None
-            else [
-                assert_wire_h256(h, "committed_tx_hashes[]")
-                for h in committed_tx_hashes
-            ]
+        tx_hashes = list(
+            dict.fromkeys(
+                [
+                    *(tx["hash"] for tx in block["transactions"][1:]),
+                    *(
+                        []
+                        if committed_tx_hashes is None
+                        else [
+                            assert_wire_h256(h, "committed_tx_hashes[]")
+                            for h in committed_tx_hashes
+                        ]
+                    ),
+                ]
+            )
         )
         self._assert_committed_txs_cleared(block_hash, tx_hashes, tpl)
         self._assert_template_dao_matches_rpc(tpl)
