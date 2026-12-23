@@ -1,8 +1,8 @@
+# pylint: disable=too-many-lines
 """Pure-Python CKB transaction, Molecule, secp256k1, and block builder for Domain 2.
 
-Zero external crypto dependencies (uses Python stdlib `hashlib`, `hmac`, `struct`)
-and zero `ckb-cli` / `/tmp/tmp.data` subprocess coupling, making all builders
-thread-safe, fast, and byte-exact against real CKB nodes.
+Zero external crypto dependencies (Python stdlib only) and zero `ckb-cli` /
+`/tmp/tmp.data` subprocess coupling; thread-safe and byte-exact against real CKB.
 """
 
 from dataclasses import dataclass, replace
@@ -11,7 +11,7 @@ import hmac
 import struct
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar, Union
 
 from framework.config import ACCOUNT_PRIVATE_1, ACCOUNT_PRIVATE_2, MINER_PRIVATE_1
 
@@ -25,6 +25,7 @@ SHANNON_PER_CKB = 100_000_000
 MIN_SECP_CELL_CAPACITY = 61 * SHANNON_PER_CKB
 MOLECULE_HEADER_SIZE = 4
 SECP256K1_SIG_LEN = 65
+SECP256K1_MAX_WITNESS_BYTES = 32_768
 
 _SECP_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
 _SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
@@ -102,8 +103,7 @@ def _jac_double(point: Tuple[int, int, int]) -> Tuple[int, int, int]:
     if y_val == 0 or z_val == 0:
         return (0, 1, 0)
     y_sq = (y_val * y_val) % _SECP_P
-    s_val = (4 * x_val * y_sq) % _SECP_P
-    m_val = (3 * x_val * x_val) % _SECP_P
+    s_val, m_val = (4 * x_val * y_sq) % _SECP_P, (3 * x_val * x_val) % _SECP_P
     x_new = (m_val * m_val - 2 * s_val) % _SECP_P
     y_new = (m_val * (s_val - x_new) - 8 * y_sq * y_sq) % _SECP_P
     return (x_new, y_new, (2 * y_val * z_val) % _SECP_P)
@@ -147,7 +147,7 @@ def _scalar_mult_g(scalar: int) -> Tuple[int, int]:
 def private_key_to_pubkey(private_key_hex: str) -> bytes:
     """Derive 33-byte compressed secp256k1 public key from a 32-byte hex privkey."""
     pub_x, pub_y = _scalar_mult_g(
-        int.from_bytes(_hex_to_bytes(private_key_hex, expected_len=32), "big")
+        int.from_bytes(_hex_to_bytes(private_key_hex, 32), "big")
     )
     return (b"\x02" if pub_y % 2 == 0 else b"\x03") + pub_x.to_bytes(32, "big")
 
@@ -167,8 +167,9 @@ def _hmac_sha256(key: bytes, msg: bytes) -> bytes:
 
 
 def _rfc6979_k_candidates(privkey_int: int, msg_hash: bytes):
-    h1_int = int.from_bytes(msg_hash, "big") % _SECP_N
-    x_h1 = privkey_int.to_bytes(32, "big") + h1_int.to_bytes(32, "big")
+    x_h1 = privkey_int.to_bytes(32, "big") + (
+        int.from_bytes(msg_hash, "big") % _SECP_N
+    ).to_bytes(32, "big")
     v_val = b"\x01" * 32
     k_val = _hmac_sha256(b"\x00" * 32, v_val + b"\x00" + x_h1)
     v_val = _hmac_sha256(k_val, v_val)
@@ -186,7 +187,7 @@ def secp256k1_sign_recoverable(private_key_hex: str, msg_hash: bytes) -> bytes:
     """Sign 32-byte `msg_hash` and return 65-byte CKB recoverable sig (r||s||recid)."""
     if len(msg_hash) != 32:
         raise ValueError(f"Expected 32-byte message hash, got {len(msg_hash)}")
-    priv_int = int.from_bytes(_hex_to_bytes(private_key_hex, expected_len=32), "big")
+    priv_int = int.from_bytes(_hex_to_bytes(private_key_hex, 32), "big")
     z_int = int.from_bytes(msg_hash, "big")
     for k_nonce in _rfc6979_k_candidates(priv_int, msg_hash):
         rx_val, ry_val = _scalar_mult_g(k_nonce)
@@ -264,7 +265,7 @@ def pack_script(script: Dict[str, Any]) -> bytes:
     """Pack Molecule `Script` table."""
     return _pack_table(
         [
-            _hex_to_bytes(script["code_hash"], expected_len=32),
+            _hex_to_bytes(script["code_hash"], 32),
             _encode_hash_type(script["hash_type"]),
             pack_mol_bytes(_hex_to_bytes(script["args"])),
         ]
@@ -273,7 +274,7 @@ def pack_script(script: Dict[str, Any]) -> bytes:
 
 def unpack_script(raw: bytes) -> Dict[str, str]:
     """Unpack Molecule `Script` table into JSON-RPC dict."""
-    code_hash, hash_type, args_raw = _unpack_table(raw, expected_fields=3)
+    code_hash, hash_type, args_raw = _unpack_table(raw, 3)
     if len(code_hash) != 32 or len(hash_type) != 1:
         raise ValueError("Invalid Script fixed field length")
     return {
@@ -355,7 +356,7 @@ def pack_cell_output(cell_output: Dict[str, Any]) -> bytes:
 
 def unpack_cell_output(raw: bytes) -> Dict[str, Any]:
     """Unpack Molecule `CellOutput` table into JSON-RPC dict."""
-    cap_raw, lock_raw, type_raw = _unpack_table(raw, expected_fields=3)
+    cap_raw, lock_raw, type_raw = _unpack_table(raw, 3)
     if len(cap_raw) != 8:
         raise ValueError(f"Invalid CellOutput capacity length: {len(cap_raw)}")
     return {
@@ -386,7 +387,7 @@ def unpack_witness_args(
     if not raw:
         return (None, None, None)
     lock_b, inp_b, out_b = (
-        None if not item else unpack_mol_bytes(item) for item in _unpack_table(raw, 3)
+        None if not x else unpack_mol_bytes(x) for x in _unpack_table(raw, 3)
     )
     return lock_b, inp_b, out_b
 
@@ -428,7 +429,7 @@ def pack_transaction(tx_dict: Dict[str, Any]) -> bytes:
 
 def unpack_transaction(raw: bytes) -> Dict[str, Any]:
     """Unpack Molecule `Transaction` bytes into canonical CKB JSON-RPC tx dict."""
-    raw_tx_bytes, witnesses_bytes = _unpack_table(raw, expected_fields=2)
+    raw_tx_bytes, witnesses_bytes = _unpack_table(raw, 2)
     ver_r, deps_r, hdeps_r, inps_r, outs_r, data_r = _unpack_table(raw_tx_bytes, 6)
     if len(ver_r) != 4:
         raise ValueError(f"Invalid version length: {len(ver_r)}")
@@ -460,6 +461,33 @@ def calc_witness_hash(tx_dict: Dict[str, Any]) -> str:
 def serialized_size_in_block(tx_dict: Dict[str, Any]) -> int:
     """Compute exact `Transaction::serialized_size_in_block()` (`len(packed) + 4`)."""
     return len(pack_transaction(tx_dict)) + MOLECULE_HEADER_SIZE
+
+
+def occupied_capacity(output: Dict[str, Any], data: Union[str, bytes] = b"") -> int:
+    """Compute exact CKB minimum occupied capacity (Shannons) for an output + data."""
+    lock = output["lock"]
+    total_bytes = 8 + 32 + 1 + len(_hex_to_bytes(lock["args"]))
+    type_script = output.get("type")
+    if type_script is not None:
+        total_bytes += 32 + 1 + len(_hex_to_bytes(type_script["args"]))
+    data_len = len(_hex_to_bytes(data)) if isinstance(data, str) else len(data)
+    return (total_bytes + data_len) * SHANNON_PER_CKB
+
+
+def _validate_outputs_capacity(
+    outputs: Sequence[Dict[str, Any]], outputs_data: Sequence[str]
+) -> None:
+    if len(outputs) != len(outputs_data):
+        raise ValueError(
+            f"outputs len ({len(outputs)}) != outputs_data len ({len(outputs_data)})"
+        )
+    for idx, (out, data_hex) in enumerate(zip(outputs, outputs_data)):
+        cap = _parse_uint(out["capacity"])
+        min_cap = occupied_capacity(out, data_hex)
+        if cap < min_cap:
+            raise ValueError(
+                f"Output[{idx}] capacity {cap} < occupied_capacity {min_cap}"
+            )
 
 
 @dataclass(frozen=True)
@@ -501,6 +529,7 @@ class TxBuildParams:  # pylint: disable=too-many-instance-attributes
     private_key: Optional[str] = None
     private_keys: Optional[Dict[str, str]] = None
     sign: bool = True
+    validate_capacity: bool = True
 
 
 @dataclass(frozen=True)
@@ -657,7 +686,7 @@ def sign_secp256k1_tx(
         return tx_dict
     witnesses = list(tx_dict["witnesses"])
     witnesses.extend(["0x"] * max(0, len(inputs) - len(witnesses)))
-    tx_hash_bytes = _hex_to_bytes(calc_tx_hash(tx_dict), expected_len=32)
+    tx_hash_bytes = _hex_to_bytes(calc_tx_hash(tx_dict), 32)
     groups: Dict[str, List[int]] = {}
     for idx, inp in enumerate(inputs):
         groups.setdefault(calc_script_hash(inp.lock), []).append(idx)
@@ -682,6 +711,21 @@ def build_transfer_tx(params: TxBuildParams) -> Dict[str, Any]:
         out_specs = [
             OutputSpec(change_cap, dict(params.change_lock or params.inputs[0].lock))
         ]
+    raw_outputs = [
+        {
+            "capacity": hex(o.capacity),
+            "lock": dict(o.lock),
+            "type": None if o.type_script is None else dict(o.type_script),
+        }
+        for o in out_specs
+    ]
+    raw_data = (
+        list(params.outputs_data)
+        if params.outputs_data is not None
+        else [o.data for o in out_specs]
+    )
+    if params.validate_capacity:
+        _validate_outputs_capacity(raw_outputs, raw_data)
     tx_dict: Dict[str, Any] = {
         "version": hex(params.version),
         "cell_deps": [dict(d) for d in params.cell_deps],
@@ -693,19 +737,8 @@ def build_transfer_tx(params: TxBuildParams) -> Dict[str, Any]:
             }
             for i in params.inputs
         ],
-        "outputs": [
-            {
-                "capacity": hex(o.capacity),
-                "lock": dict(o.lock),
-                "type": None if o.type_script is None else dict(o.type_script),
-            }
-            for o in out_specs
-        ],
-        "outputs_data": (
-            list(params.outputs_data)
-            if params.outputs_data is not None
-            else [o.data for o in out_specs]
-        ),
+        "outputs": raw_outputs,
+        "outputs_data": raw_data,
         "witnesses": (
             list(params.witnesses)
             if params.witnesses is not None
@@ -720,8 +753,15 @@ def build_transfer_tx(params: TxBuildParams) -> Dict[str, Any]:
 
 
 def _pad_via_witnesses(tx_dict: Dict[str, Any], delta: int) -> Dict[str, Any]:
+    """Pad witnesses by exact `delta` bytes while keeping every witness <= 32 KiB."""
     if delta >= 8:
-        tx_dict["witnesses"].append("0x" + (b"\x00" * (delta - 8)).hex())
+        max_unit = SECP256K1_MAX_WITNESS_BYTES + 8
+        chunk_count = (delta + max_unit - 1) // max_unit
+        total_payload = delta - 8 * chunk_count
+        base_len, extra = divmod(total_payload, chunk_count)
+        for idx in range(chunk_count):
+            size = base_len + (1 if idx < extra else 0)
+            tx_dict["witnesses"].append("0x" + ("00" * size))
     elif delta >= 4:
         lock_b, inp_b, out_b = unpack_witness_args(
             _hex_to_bytes(tx_dict["witnesses"][0])
@@ -743,7 +783,9 @@ def _pad_via_outputs(tx_dict: Dict[str, Any], delta: int) -> Dict[str, Any]:
     if extra_count > 0:
         cap0 = int(tx_dict["outputs"][0]["capacity"], 16)
         needed = extra_count * MIN_SECP_CELL_CAPACITY
-        if cap0 - needed < MIN_SECP_CELL_CAPACITY:
+        if cap0 - needed < occupied_capacity(
+            tx_dict["outputs"][0], tx_dict["outputs_data"][0]
+        ):
             raise ValueError(
                 f"Insufficient capacity ({cap0}) for {extra_count + 1} outputs"
             )
@@ -771,20 +813,22 @@ def build_sized_tx(
         raise ValueError(
             f"target_size_in_block ({target_size_in_block}) < base tx size"
         )
-    if delta == 0:
-        return tx_dict
-    if pad_via == "outputs_data":
-        tx_dict["outputs_data"][0] = (
-            "0x" + (_hex_to_bytes(tx_dict["outputs_data"][0]) + b"\x00" * delta).hex()
-        )
-    elif pad_via == "witnesses":
-        tx_dict = _pad_via_witnesses(tx_dict, delta)
-    else:
-        tx_dict = _pad_via_outputs(tx_dict, delta)
-    if params.sign and (params.private_key or params.private_keys):
-        tx_dict = sign_secp256k1_tx(
-            tx_dict, params.inputs, params.private_key, params.private_keys
-        )
+    if delta > 0:
+        if pad_via == "outputs_data":
+            tx_dict["outputs_data"][0] = (
+                "0x"
+                + (_hex_to_bytes(tx_dict["outputs_data"][0]) + b"\x00" * delta).hex()
+            )
+        elif pad_via == "witnesses":
+            tx_dict = _pad_via_witnesses(tx_dict, delta)
+        else:
+            tx_dict = _pad_via_outputs(tx_dict, delta)
+        if params.validate_capacity:
+            _validate_outputs_capacity(tx_dict["outputs"], tx_dict["outputs_data"])
+        if params.sign and (params.private_key or params.private_keys):
+            tx_dict = sign_secp256k1_tx(
+                tx_dict, params.inputs, params.private_key, params.private_keys
+            )
     actual = serialized_size_in_block(tx_dict)
     if actual != target_size_in_block:
         raise AssertionError(
@@ -797,9 +841,45 @@ def build_rbf_replacement_tx(
     params: TxBuildParams, new_fee: int, change_data: Optional[str] = None
 ) -> Dict[str, Any]:
     """Construct a conflicting RBF transaction spending the same inputs with `new_fee`."""
-    data_override = [change_data] if change_data is not None else params.outputs_data
+    total_in = sum(inp.capacity for inp in params.inputs)
+    if params.outputs is None:
+        data_list = (
+            [change_data]
+            if change_data is not None
+            else ([params.outputs_data[0]] if params.outputs_data else ["0x"])
+        )
+        return build_transfer_tx(
+            replace(params, fee=new_fee, outputs=None, outputs_data=data_list)
+        )
+    out_specs = list(params.outputs)
+    data_list = (
+        list(params.outputs_data)
+        if params.outputs_data is not None
+        else [out.data for out in out_specs]
+    )
+    if len(out_specs) != len(data_list):
+        raise ValueError("Original outputs and outputs_data lengths differ")
+    old_fee = total_in - sum(out.capacity for out in out_specs)
+    fee_delta = new_fee - old_fee
+    if change_data is not None:
+        data_list[-1] = change_data
+    updated = False
+    for idx in range(len(out_specs) - 1, -1, -1):
+        new_cap = out_specs[idx].capacity - fee_delta
+        min_cap = occupied_capacity(
+            {"lock": out_specs[idx].lock, "type": out_specs[idx].type_script},
+            data_list[idx],
+        )
+        if new_cap >= min_cap:
+            out_specs[idx] = replace(
+                out_specs[idx], capacity=new_cap, data=data_list[idx]
+            )
+            updated = True
+            break
+    if not updated:
+        raise ValueError(f"Insufficient output capacity to absorb RBF fee={new_fee}")
     return build_transfer_tx(
-        replace(params, fee=new_fee, outputs=None, outputs_data=data_override)
+        replace(params, fee=new_fee, outputs=out_specs, outputs_data=data_list)
     )
 
 
@@ -857,12 +937,17 @@ def _build_cell_dep_chain(
         tx0 = _make_tx(seed_input, spec.cell_deps)
         child_inputs = list(spec.extra_inputs[: spec.length - 1])
     else:
-        per_out = (seed_input.capacity - spec.fee_per_tx) // spec.length
-        if per_out < MIN_SECP_CELL_CAPACITY:
+        total_out = seed_input.capacity - spec.fee_per_tx
+        per_out, rem = divmod(total_out, spec.length)
+        min_cell = occupied_capacity({"lock": seed_input.lock, "type": None}, b"")
+        if per_out < min_cell + spec.fee_per_tx:
             raise ValueError(
                 "Seed input capacity too small to split for cell_dep chain"
             )
-        outs = [OutputSpec(per_out, dict(seed_input.lock)) for _ in range(spec.length)]
+        outs = [
+            OutputSpec(per_out + (rem if idx == 0 else 0), dict(seed_input.lock))
+            for idx in range(spec.length)
+        ]
         tx0 = _make_tx(seed_input, spec.cell_deps, outs=outs)
         child_inputs = [
             make_output_cell_input(tx0, idx) for idx in range(1, spec.length)
@@ -930,27 +1015,60 @@ def build_block_from_template(
     }
 
 
-def wait_tx_pool_synced(client: Any, timeout: float = 15.0) -> int:
-    """Wait until `tx_pool_info().tip_number == get_tip_block_number()`."""
+def _recalc_template_dao(
+    client: Any, template: Dict[str, Any], opts: BlockBuildOptions
+) -> Dict[str, Any]:
+    """Recompute `template['dao']` via `calculate_dao_field` when tx list changes."""
+    orig_txs = template.get("transactions", [])
+    if opts.include_transactions and not opts.extra_transactions:
+        return template
+    if not opts.include_transactions and not orig_txs and not opts.extra_transactions:
+        return template
+    mod_txs = list(orig_txs) if opts.include_transactions else []
+    for extra_tx in opts.extra_transactions:
+        mod_txs.append(
+            {
+                "data": extra_tx,
+                "hash": calc_tx_hash(extra_tx),
+                "cycles": "0x0",
+                "depends": None,
+                "required": False,
+            }
+        )
+    mod_tpl = {**template, "transactions": mod_txs}
+    resp = client.call_full("calculate_dao_field", [mod_tpl])
+    if "result" in resp and resp["result"] is not None:
+        mod_tpl["dao"] = resp["result"]
+    return mod_tpl
 
-    def _synced() -> Optional[int]:
-        tip_num, info = client.get_tip_block_number(), client.tx_pool_info()
-        synced = (
+
+def wait_tx_pool_synced(client: Any, timeout: float = 15.0) -> int:
+    """Wait until `tx_pool_info().tip_number == get_tip_block_number()` (incl. height 0)."""
+    state: Dict[str, int] = {}
+
+    def _synced() -> bool:
+        tip_num = client.get_tip_block_number()
+        info = client.tx_pool_info()
+        if (
             int(info["tip_number"], 16) == tip_num
             and info["tip_hash"] == client.get_tip_header()["hash"]
-        )
-        return tip_num if synced else None
+        ):
+            state["tip"] = tip_num
+            return True
+        return False
 
-    return wait_until(_synced, timeout=timeout, interval=0.05, desc="tx_pool tip sync")
+    wait_until(_synced, timeout=timeout, interval=0.05, desc="tx_pool tip sync")
+    return state["tip"]
 
 
 def mine_block(
     client: Any, options: Optional[BlockBuildOptions] = None, timeout: float = 15.0
 ) -> str:
-    """Mine a single block from `get_block_template` and wait for tx_pool tip sync."""
-    template = client.get_block_template()
+    """Mine a single block from `get_block_template` (recalculating DAO if needed)."""
+    opts = options or BlockBuildOptions()
+    template = _recalc_template_dao(client, client.get_block_template(), opts)
     block_hash = client.submit_block(
-        template["work_id"], build_block_from_template(template, options)
+        template["work_id"], build_block_from_template(template, opts)
     )
     target_num = int(template["number"], 16)
     wait_until(
@@ -964,7 +1082,7 @@ def mine_block(
 
 
 def mine_empty_blocks(client: Any, count: int, timeout: float = 15.0) -> List[str]:
-    """Mine `count` empty blocks (cellbase only, no pool transactions or proposals)."""
+    """Mine `count` empty blocks (cellbase only, recalculating DAO even with Proposed txs)."""
     opts = BlockBuildOptions(include_transactions=False, include_proposals=False)
     return [mine_block(client, options=opts, timeout=timeout) for _ in range(count)]
 
