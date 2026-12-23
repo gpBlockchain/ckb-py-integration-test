@@ -333,13 +333,13 @@ class TestTestTxPoolAccept(CkbTest):
                 api_url=self.node.getClient().url,
             )
             response = self.node.getClient().test_tx_pool_accept(tx, "passthrough")
-            # 3. assert TransactionFailedToVerify by test_tx_pool_accept
-            expected_error_message = "TransactionFailedToVerify"
-            assert (
-                expected_error_message in exc_info.value.args[0]
-            ), f"Expected substring '{expected_error_message}' not found in actual string '{exc_info.value.args[0]}'"
-            with pytest.raises(Exception) as exc_info:
-                self.node.getClient().send_transaction(tx)
+        # 3. assert TransactionFailedToVerify by test_tx_pool_accept
+        expected_error_message = "TransactionFailedToVerify"
+        assert (
+            expected_error_message in exc_info.value.args[0]
+        ), f"Expected substring '{expected_error_message}' not found in actual string '{exc_info.value.args[0]}'"
+        with pytest.raises(Exception) as exc_info:
+            self.node.getClient().send_transaction(tx)
 
     def test_TransactionFailedToResolve(self):
         """
