@@ -70,6 +70,9 @@ DOC_TOTAL_SUMMARY_PATTERNS = (
     re.compile(r"(?:合计|总计)\s*[：:]\s*[\d\s+]+\=\s*(\d+)"),
 )
 BARE_ATOMIC_COUNT_PATTERN = re.compile(r"共\s*(\d+)\s*个\s*原子测试点")
+RPC_DOC_LINK_PATTERN = re.compile(
+    r"(?:docs/test-design/rpc/|\.\./rpc/)([A-Za-z0-9_.-]+\.md)"
+)
 
 
 @dataclass
@@ -227,45 +230,69 @@ def _extract_count_claim(line: str) -> Optional[Tuple[str, int, str]]:
     return None
 
 
+@dataclass
+class _DocScanResult:
+    """Internal scan result for a single RPC or domain design document."""
+
+    rel_path: str
+    is_domain_doc: bool
+    defined_ids: Set[str]
+    section_defs: Dict[int, Set[str]]
+    claims: List[Tuple[str, int, str, int, str]]
+    referenced_rpc_docs: Set[str]
+
+
 def _validate_doc_counts(
-    doc_defined_ids: Set[str],
-    section_defs: Dict[int, Set[str]],
-    claims: List[Tuple[str, int, str, int, str]],
+    scan: _DocScanResult,
+    expected_ids: Set[str],
     report: ValidationReport,
 ) -> None:
-    actual_total = len(doc_defined_ids)
-    for kind, declared, prefix, sec_idx, loc in claims:
+    actual_total = len(expected_ids)
+    scope_label = "rollup" if scan.is_domain_doc else "defined"
+    for kind, declared, prefix, sec_idx, loc in scan.claims:
         if kind == "range":
-            actual_range = sum(1 for item in doc_defined_ids if item.startswith(prefix))
+            actual_range = sum(1 for item in expected_ids if item.startswith(prefix))
             if declared != actual_range:
                 report.errors.append(
                     f"Declared section count ({declared}) for '{prefix}*' does not "
-                    f"match actual defined count ({actual_range}) at {loc}"
+                    f"match actual {scope_label} count ({actual_range}) at {loc}"
                 )
         elif kind == "total":
             if declared != actual_total:
                 report.errors.append(
                     f"Declared atomic ID total ({declared}) does not match actual "
-                    f"defined count ({actual_total}) at {loc}"
+                    f"{scope_label} count ({actual_total}) at {loc}"
                 )
         else:
-            sec_count = len(section_defs.get(sec_idx, set()))
-            expected = sec_count if 0 < sec_count < actual_total else actual_total
+            sec_count = len(scan.section_defs.get(sec_idx, set()))
+            expected = (
+                sec_count
+                if (not scan.is_domain_doc and 0 < sec_count < actual_total)
+                else actual_total
+            )
             if declared != expected:
                 report.errors.append(
                     f"Declared atomic ID count ({declared}) does not match actual "
-                    f"defined count ({expected}) at {loc}"
+                    f"{scope_label} count ({expected}) at {loc}"
                 )
 
 
-def _scan_design_file(md_path: Path, root: Path, report: ValidationReport) -> None:
+def _scan_design_file(
+    md_path: Path, root: Path, report: ValidationReport
+) -> _DocScanResult:
     rel_path = md_path.relative_to(root).as_posix()
+    is_domain_doc = md_path.parent.name == "domains"
     report.design_files_scanned += 1
     in_code_fence = False
     section_idx = 0
-    doc_defined_ids: Set[str] = set()
-    section_defs: Dict[int, Set[str]] = defaultdict(set)
-    claims: List[Tuple[str, int, str, int, str]] = []
+    result = _DocScanResult(
+        rel_path=rel_path,
+        is_domain_doc=is_domain_doc,
+        defined_ids=set(),
+        section_defs=defaultdict(set),
+        claims=[],
+        referenced_rpc_docs=set(),
+    )
 
     for lineno, line in enumerate(
         md_path.read_text(encoding="utf-8").splitlines(), start=1
@@ -275,32 +302,60 @@ def _scan_design_file(md_path: Path, root: Path, report: ValidationReport) -> No
             continue
         if in_code_fence:
             continue
-
         if HEADING_LINE_PATTERN.match(line):
             section_idx += 1
 
         loc = f"{rel_path}:{lineno}"
-        defined = _record_design_line(line, loc, section_defs[section_idx], report)
+        defined = _record_design_line(
+            line, loc, result.section_defs[section_idx], report
+        )
         if defined is not None:
-            doc_defined_ids.add(defined)
+            result.defined_ids.add(defined)
+        if is_domain_doc:
+            result.referenced_rpc_docs.update(RPC_DOC_LINK_PATTERN.findall(line))
 
         claim = _extract_count_claim(line)
         if claim is not None:
-            claims.append((claim[0], claim[1], claim[2], section_idx, loc))
+            result.claims.append((claim[0], claim[1], claim[2], section_idx, loc))
 
-    _validate_doc_counts(doc_defined_ids, section_defs, claims, report)
+    return result
+
+
+def _validate_domain_doc(
+    scan: _DocScanResult,
+    rpc_ids_by_name: Dict[str, Set[str]],
+    report: ValidationReport,
+) -> None:
+    rollup_ids = set(scan.defined_ids)
+    for rpc_name in sorted(scan.referenced_rpc_docs):
+        if rpc_name not in rpc_ids_by_name:
+            report.errors.append(
+                f"Referenced RPC design doc 'docs/test-design/rpc/{rpc_name}' "
+                f"not found (referenced by {scan.rel_path})"
+            )
+            continue
+        rollup_ids.update(rpc_ids_by_name[rpc_name])
+    _validate_doc_counts(scan, rollup_ids, report)
 
 
 def scan_design_docs(root: Path, report: ValidationReport) -> None:
     """Scan `docs/test-design/rpc/*.md` and `docs/test-design/domains/*.md`."""
     _collect_methodology_invariants(root, report)
     design_root = root / "docs" / "test-design"
-    for subdir in ("rpc", "domains"):
-        target_dir = design_root / subdir
-        if not target_dir.is_dir():
-            continue
-        for md_path in sorted(target_dir.glob("*.md")):
-            _scan_design_file(md_path, root, report)
+
+    rpc_ids_by_name: Dict[str, Set[str]] = {}
+    rpc_dir = design_root / "rpc"
+    if rpc_dir.is_dir():
+        for md_path in sorted(rpc_dir.glob("*.md")):
+            scan = _scan_design_file(md_path, root, report)
+            rpc_ids_by_name[md_path.name] = scan.defined_ids
+            _validate_doc_counts(scan, scan.defined_ids, report)
+
+    domains_dir = design_root / "domains"
+    if domains_dir.is_dir():
+        for md_path in sorted(domains_dir.glob("*.md")):
+            scan = _scan_design_file(md_path, root, report)
+            _validate_domain_doc(scan, rpc_ids_by_name, report)
 
     for atomic_id, locations in sorted(report.defined_ids.items()):
         if len(locations) > 1:
