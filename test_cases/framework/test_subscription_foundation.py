@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Foundation unit tests and real CKB WS/TCP smoke tests for Domain 5 (5.B.0).
 
 Covers:
@@ -19,8 +20,11 @@ Covers:
 
 import base64
 from contextlib import contextmanager
+import gc
 import hashlib
 import json
+import os
+from pathlib import Path
 import socket
 import struct
 import threading
@@ -44,6 +48,8 @@ from framework.subscription_client import (
     TcpSubscriptionClient,
     WsClientOptions,
     WsSubscriptionClient,
+    _ResponseWaiter,
+    _remove_by_identity,
 )
 from test_cases.subscription_v2.conftest import (
     DEFAULT_SUB_MODULES,
@@ -724,6 +730,382 @@ def test_cross_subscription_leak_and_ws_tcp_parity_helpers():
 
 
 # ---------------------------------------------------------------------------
+# 2b. Adversarial regressions (demux, waiter identity, WS FD leak, strict JSON)
+# ---------------------------------------------------------------------------
+
+
+def _batch_single_null_mock_handler(conn: socket.socket) -> None:
+    reader = conn.makefile("rb")
+    # Step 1: send_raw(id=41) followed by call_raw([42, 43]); reply 41 dict BEFORE batch list
+    single_req = json.loads(reader.readline().decode("utf-8"))
+    batch_req = json.loads(reader.readline().decode("utf-8"))
+    _send_json_line(
+        conn, {"jsonrpc": "2.0", "id": single_req["id"], "result": "single-41"}
+    )
+    _send_json_line(
+        conn,
+        [
+            {"jsonrpc": "2.0", "id": item["id"], "result": f"b-{item['id']}"}
+            for item in reversed(batch_req)
+        ],
+    )
+
+    # Step 2: send_raw(id=51) followed by call_full(req_id=None); reply 51 BEFORE null
+    single_51 = json.loads(reader.readline().decode("utf-8"))
+    null_req = json.loads(reader.readline().decode("utf-8"))
+    _send_json_line(
+        conn, {"jsonrpc": "2.0", "id": single_51["id"], "result": "single-51"}
+    )
+    _send_json_line(conn, {"jsonrpc": "2.0", "id": null_req["id"], "result": "null-ok"})
+
+    # Step 3: two concurrent disjoint batches [1, 2] & [3, 4], answered in reverse order
+    batch_first = json.loads(reader.readline().decode("utf-8"))
+    batch_second = json.loads(reader.readline().decode("utf-8"))
+    for batch_item in (batch_second, batch_first):
+        _send_json_line(
+            conn,
+            [
+                {"jsonrpc": "2.0", "id": item["id"], "result": f"c-{item['id']}"}
+                for item in batch_item
+            ],
+        )
+
+
+def test_batch_single_null_id_isolation_and_concurrent_out_of_order_batches():
+    with _mock_tcp_server(_batch_single_null_mock_handler) as (host, port):
+        with TcpSubscriptionClient(host, port, timeout=5.0) as client:
+            client.send_raw(
+                {"jsonrpc": "2.0", "id": 41, "method": "ping", "params": []}
+            )
+            batch_resp = client.call_raw(
+                [
+                    {"jsonrpc": "2.0", "id": 42, "method": "ping", "params": []},
+                    {"jsonrpc": "2.0", "id": 43, "method": "ping", "params": []},
+                ]
+            )
+            assert isinstance(batch_resp, list)
+            assert {item["id"] for item in batch_resp} == {42, 43}
+            assert client.wait_response(req_id=41, timeout=2.0)["result"] == "single-41"
+
+            client.send_raw(
+                {"jsonrpc": "2.0", "id": 51, "method": "ping", "params": []}
+            )
+            null_resp = client.call_full("ping", [], req_id=None)
+            assert null_resp["id"] is None and null_resp["result"] == "null-ok"
+            assert client.wait_response(req_id=51, timeout=2.0)["result"] == "single-51"
+
+            results: Dict[str, Any] = {}
+            second_ready = threading.Event()
+
+            def _run_batch(label: str, req_ids: Tuple[int, int]) -> None:
+                if label == "second":
+                    second_ready.set()
+                results[label] = client.call_raw(
+                    [
+                        {"jsonrpc": "2.0", "id": rid, "method": "ping", "params": []}
+                        for rid in req_ids
+                    ],
+                    timeout=5.0,
+                )
+
+            t_first = threading.Thread(target=_run_batch, args=("first", (1, 2)))
+            t_second = threading.Thread(target=_run_batch, args=("second", (3, 4)))
+            t_first.start()
+            t_second.start()
+            second_ready.wait(timeout=2.0)
+            t_first.join(timeout=5.0)
+            t_second.join(timeout=5.0)
+            assert {item["id"] for item in results["first"]} == {1, 2}
+            assert {item["id"] for item in results["second"]} == {3, 4}
+
+
+def test_ambiguous_concurrent_requests_and_duplicate_wait_response_rejected():
+    hold = threading.Event()
+    received_first = threading.Event()
+
+    def _silent_then_eof(conn: socket.socket) -> None:
+        conn.settimeout(3.0)
+        try:
+            conn.recv(256)
+        except OSError:
+            pass
+        received_first.set()
+        hold.wait(timeout=2.0)
+
+    with _mock_tcp_server(_silent_then_eof) as (host, port):
+        with TcpSubscriptionClient(host, port, timeout=5.0) as client:
+            errors: List[BaseException] = []
+            started = threading.Event()
+
+            def _waiter_one() -> None:
+                started.set()
+                try:
+                    client.wait_response(req_id=99, timeout=5.0)
+                except BaseException as exc:  # pylint: disable=broad-exception-caught
+                    errors.append(exc)
+
+            worker = threading.Thread(target=_waiter_one)
+            worker.start()
+            started.wait(timeout=1.0)
+            # Wait briefly until waiter 99 is registered
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline:
+                try:
+                    client.wait_response(req_id=99, timeout=0.05)
+                except ValueError:
+                    break
+                except TimeoutError:
+                    continue
+            else:
+                raise AssertionError("Expected duplicate wait_response(99) ValueError")
+
+            # Also test concurrent anonymous ambiguity rejection
+            anon_errors: List[BaseException] = []
+
+            def _anon_call() -> None:
+                try:
+                    client.call_raw("{bad", timeout=5.0)
+                except BaseException as exc:  # pylint: disable=broad-exception-caught
+                    anon_errors.append(exc)
+
+            anon_worker = threading.Thread(target=_anon_call)
+            anon_worker.start()
+            received_first.wait(timeout=2.0)
+            with pytest.raises(RuntimeError):
+                client.call_raw("{bad2", timeout=0.5)
+
+            # Release server -> EOF wakes BOTH original waiter 99 and anon waiter immediately
+            start_close = time.monotonic()
+            hold.set()
+            worker.join(timeout=2.0)
+            anon_worker.join(timeout=2.0)
+            assert (time.monotonic() - start_close) < 1.5
+            assert len(errors) == 1 and isinstance(errors[0], SubscriptionClosedError)
+            assert len(anon_errors) == 1 and isinstance(
+                anon_errors[0], SubscriptionClosedError
+            )
+
+
+def test_waiter_identity_cleanup_on_timeout_and_send_failure(monkeypatch):
+    first = _ResponseWaiter()
+    second = _ResponseWaiter()
+    assert first is not second and first != second
+    items = [first, second]
+    assert _remove_by_identity(items, second) is True
+    assert items == [first]
+
+    def _silent_handler(conn: socket.socket) -> None:
+        conn.settimeout(1.0)
+        try:
+            conn.recv(64)
+        except OSError:
+            pass
+
+    with _mock_tcp_server(_silent_handler) as (host, port):
+        with TcpSubscriptionClient(host, port, timeout=2.0) as client:
+
+            def _boom(_payload: Any) -> None:
+                raise OSError("injected send error")
+
+            monkeypatch.setattr(client, "send_raw", _boom)
+            with pytest.raises(OSError, match="injected send error"):
+                client.call_raw("{bad", timeout=1.0)
+            # Failed send must have removed its anon waiter so a subsequent call is not blocked
+            with pytest.raises(OSError, match="injected send error"):
+                client.call_raw("{bad", timeout=1.0)
+
+
+def test_ws_server_close_zero_fd_leak_across_eight_cycles():
+    def _close_immediately(conn: socket.socket) -> None:
+        conn.settimeout(3.0)
+        _ws_handshake(conn)
+        conn.sendall(_ws_pack_frame(8, struct.pack("!H", 1000) + b"done"))
+        try:
+            _ws_read_client_frame(conn)
+        except (EOFError, OSError):
+            pass
+
+    fd_dir = Path("/dev/fd")
+    with _mock_tcp_server(_close_immediately) as (host, port):
+        gc.collect()
+        baseline_fds = len(os.listdir(fd_dir)) if fd_dir.is_dir() else 0
+        for _ in range(8):
+            ws_client = WsSubscriptionClient(host, port, timeout=5.0)
+            assert ws_client.wait_closed(timeout=3.0) is True
+            assert ws_client.close_reason == "ws_close_frame"
+            ws_client.close()
+            ws_client.close()
+            # pylint: disable=protected-access
+            assert ws_client._ws.sock is None
+        gc.collect()
+        if fd_dir.is_dir():
+            after_fds = len(os.listdir(fd_dir))
+            assert (
+                after_fds <= baseline_fds
+            ), f"WS socket FD leak detected: before={baseline_fds}, after={after_fds}"
+
+
+@pytest.mark.parametrize(
+    "bad_inner_json",
+    [
+        '{"value": NaN}',
+        '{"value": Infinity}',
+        '{"value": -Infinity}',
+        "NaN",
+        "Infinity",
+        "-Infinity",
+    ],
+)
+def test_parse_push_payload_rejects_non_standard_json_constants(bad_inner_json):
+    frame = {
+        "jsonrpc": "2.0",
+        "method": "subscribe",
+        "params": {"subscription": _SUB_ID_A, "result": bad_inner_json},
+    }
+    with pytest.raises(AssertionError):
+        parse_push_payload(frame, expected_sub_id=_SUB_ID_A)
+
+
+def test_pool_reconciliation_missing_keys_raise_assertion_error():
+    entry = _sample_pool_entry(_H256_A)
+    bad_cases = [
+        # pool_entry is not a dict
+        {
+            ("get_raw_tx_pool", json.dumps([True], sort_keys=True)): {
+                "pending": {_H256_A: None},
+                "proposed": {},
+            }
+        },
+        # pool_entry missing fee
+        {
+            ("get_raw_tx_pool", json.dumps([True], sort_keys=True)): {
+                "pending": {
+                    _H256_A: {
+                        "cycles": entry["cycles"],
+                        "size": entry["size"],
+                        "timestamp": entry["timestamp"],
+                    }
+                },
+                "proposed": {},
+            }
+        },
+        # get_transaction missing cycles
+        {
+            ("get_raw_tx_pool", json.dumps([True], sort_keys=True)): {
+                "pending": {
+                    _H256_A: {
+                        "cycles": entry["cycles"],
+                        "size": entry["size"],
+                        "fee": entry["fee"],
+                        "timestamp": entry["timestamp"],
+                    }
+                },
+                "proposed": {},
+            },
+            ("get_transaction", json.dumps([_H256_A, "0x2", False], sort_keys=True)): {
+                "transaction": entry["transaction"],
+                "fee": entry["fee"],
+                "time_added_to_pool": entry["timestamp"],
+                "tx_status": {"status": "pending"},
+            },
+        },
+        # get_transaction.tx_status is None
+        {
+            ("get_raw_tx_pool", json.dumps([True], sort_keys=True)): {
+                "pending": {
+                    _H256_A: {
+                        "cycles": entry["cycles"],
+                        "size": entry["size"],
+                        "fee": entry["fee"],
+                        "timestamp": entry["timestamp"],
+                    }
+                },
+                "proposed": {},
+            },
+            ("get_transaction", json.dumps([_H256_A, "0x2", False], sort_keys=True)): {
+                "transaction": entry["transaction"],
+                "cycles": entry["cycles"],
+                "fee": entry["fee"],
+                "time_added_to_pool": entry["timestamp"],
+                "tx_status": None,
+            },
+        },
+    ]
+    for responses in bad_cases:
+        with pytest.raises(AssertionError):
+            assert_topic_matches_http("new_transaction", entry, _FakeHttpRpc(responses))
+
+
+def test_log_reconciliation_strict_verify_hash_number_and_calendar_date():
+    # Valid non-block verify log & valid leap date pass without calling get_header
+    non_block_log = _sample_log_entry("[verify block] uncle: 0x1234")
+    non_block_log["date"] = "2024-02-29 23:59:59.999 +00:00"
+    assert (
+        assert_topic_matches_http("log", non_block_log, _FakeHttpRpc({}))
+        == non_block_log
+    )
+
+    # Invalid calendar dates fail with AssertionError
+    for bad_date in (
+        "2026-99-88 66:77:88.999 +00:00",
+        "2026-02-29 00:00:00.000 +00:00",
+        "2026-13-01 00:00:00.000 +00:00",
+    ):
+        with pytest.raises(AssertionError):
+            assert_topic_matches_http(
+                "log", dict(non_block_log, date=bad_date), _FakeHttpRpc({})
+            )
+
+    # 63-hex and 65-hex hashes in verify block log fail with AssertionError
+    for bad_hash in ("0x" + "1" * 63, "0x" + "1" * 65):
+        with pytest.raises(AssertionError):
+            assert_topic_matches_http(
+                "log",
+                _sample_log_entry(f"block: 16, hash: {bad_hash}, epoch: 0x0"),
+                _FakeHttpRpc({}),
+            )
+
+    # Off-by-1 get_header.hash, trailing \n number, and missing keys fail with AssertionError
+    valid_log = _sample_log_entry(f"block: 16, hash: {_H256_A}, epoch: 0x0")
+    for bad_header in (
+        dict(_sample_header(), hash=_H256_B),
+        dict(_sample_header(), number="0x10\n"),
+        {"number": "0x10"},
+        {"hash": _H256_A},
+    ):
+        rpc = _FakeHttpRpc(
+            {("get_header", json.dumps([_H256_A], sort_keys=True)): bad_header}
+        )
+        with pytest.raises(AssertionError):
+            assert_topic_matches_http("log", valid_log, rpc)
+
+
+def test_cross_leak_and_parity_strict_containers_and_bool_int_separation():
+    push_true = _make_push_frame(_SUB_ID_A, {"flag": True, "items": [False, 1]})
+    push_int = _make_push_frame(_SUB_ID_B, {"flag": 1, "items": [0, True]})
+
+    # bool != int even without topic specified
+    with pytest.raises(AssertionError):
+        assert_ws_tcp_parity([push_true], [push_int])
+
+    # Non-list/tuple containers must raise AssertionError (never TypeError/silent pass)
+    for bad_container in ({}, None, "not-a-seq", 123):
+        with pytest.raises(AssertionError):
+            assert_no_cross_subscription_leak(bad_container, [_SUB_ID_A])  # type: ignore[arg-type]
+        with pytest.raises(AssertionError):
+            assert_ws_tcp_parity(bad_container, [])  # type: ignore[arg-type]
+        with pytest.raises(AssertionError):
+            assert_ws_tcp_parity([], bad_container)  # type: ignore[arg-type]
+
+    # Unhashable / non-string / invalid allowed_sub_ids raise AssertionError
+    for bad_allowed in ([[]], [True], _SUB_ID_A, {}, None):
+        with pytest.raises(AssertionError):
+            assert_no_cross_subscription_leak(
+                [push_true], bad_allowed  # type: ignore[arg-type]
+            )
+
+
+# ---------------------------------------------------------------------------
 # 3. Live CKB single-node WS & TCP foundation smoke tests
 # ---------------------------------------------------------------------------
 
@@ -866,6 +1248,45 @@ def test_real_ckb_ws_and_tcp_header_block_log_smoke(foundation_sub_node: SubNode
             client.expect_no_push(timeout=0.3, sub_id=ids["new_tip_header"])
 
 
+def test_real_ckb_batch_and_single_interleaving_on_tcp_and_ws(
+    foundation_sub_node: SubNodeHandle,
+):
+    with (
+        foundation_sub_node.open_ws() as ws_client,
+        foundation_sub_node.open_tcp() as tcp_client,
+    ):
+        for client in (tcp_client, ws_client):
+            client.send_raw(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 41,
+                    "method": "get_tip_block_number",
+                    "params": [],
+                }
+            )
+            batch_resp = client.call_raw(
+                [
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 42,
+                        "method": "get_tip_block_number",
+                        "params": [],
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 43,
+                        "method": "get_blockchain_info",
+                        "params": [],
+                    },
+                ]
+            )
+            assert isinstance(batch_resp, list) and len(batch_resp) == 2
+            assert {item["id"] for item in batch_resp} == {42, 43}
+            single_resp = client.wait_response(req_id=41, timeout=5.0)
+            assert isinstance(single_resp, dict) and single_resp["id"] == 41
+            assert "result" in single_resp
+
+
 def test_real_ckb_custom_node_spec_modules_notify_and_cleanup():
     modules_no_sub = [m for m in DEFAULT_SUB_MODULES if m != "Subscription"]
     spec = SubNodeSpec(
@@ -879,7 +1300,9 @@ def test_real_ckb_custom_node_spec_modules_notify_and_cleanup():
         wait_indexer=False,
     )
     with managed_sub_node(spec=spec, keep_logs_on_error=False) as custom:
-        node_dir = custom.ckb_dir
+        node_dir = Path(custom.ckb_dir)
+        child_pid = custom.node.ckb_pid
+        assert node_dir.is_dir() and child_pid > 0
         with custom.open_ws() as ws_client, custom.open_tcp() as tcp_client:
             assert_jsonrpc_error(
                 ws_client.call_full("subscribe", ["new_tip_header"]), -32601
@@ -887,4 +1310,7 @@ def test_real_ckb_custom_node_spec_modules_notify_and_cleanup():
             assert_jsonrpc_error(
                 tcp_client.call_full("subscribe", ["new_tip_header"]), -32601
             )
-    assert not custom.log_path.exists() and node_dir
+    assert not node_dir.exists()
+    assert custom.node.ckb_pid == -1
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)

@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Duplex TCP and WebSocket JSON-RPC 2.0 subscription clients for Domain 5 (SUB).
 
 Provides a unified, thread-safe interface (`TcpSubscriptionClient` and
@@ -10,8 +11,8 @@ Provides a unified, thread-safe interface (`TcpSubscriptionClient` and
   `close_code`, `last_error`) for disconnect and 2 MiB truncation assertions.
 - Exposes raw WS control frames (Ping/Pong/Binary/Close, configurable
   `auto_pong`, custom HTTP upgrade headers) and raw TCP byte / RST helpers.
-- Uses `selectors` + wakeup socketpair + `threading.Condition` deadlines with
-  zero `telnetlib`, zero `read_very_eager()`, and zero bare `time.sleep()`.
+- Uses `selectors` + wakeup socketpair + `threading.Condition` deadlines,
+  avoiding legacy stdlib telnet clients, racy non-blocking reads, and blind sleeps.
 """
 
 from collections import deque
@@ -23,7 +24,7 @@ import socket
 import struct
 import threading
 import time
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Deque, Dict, FrozenSet, List, Optional, Tuple, Union
 
 from websocket import (
     ABNF,
@@ -90,10 +91,12 @@ class WsControlFrame:
     close_code: Optional[int] = None
 
 
-@dataclass
+@dataclass(eq=False)
 class _ResponseWaiter:
-    """Internal single-response slot woken by the background demultiplexer."""
+    """Internal response slot compared strictly by object identity (`is`)."""
 
+    batch_ids: Optional[FrozenSet[Tuple[str, Any]]] = None
+    allow_any_unmatched: bool = False
     ready: bool = False
     value: Any = None
     closed: bool = False
@@ -104,6 +107,44 @@ class _ResponseWaiter:
 def _id_key(req_id: Any) -> Tuple[str, Any]:
     """Key JSON-RPC `id` by `(type_name, value)` so `0`/`False` and `1`/`True` never collide."""
     return (type(req_id).__name__, req_id)
+
+
+def _extract_batch_id_keys(items: List[Any]) -> Optional[FrozenSet[Tuple[str, Any]]]:
+    """Return exact typed ID set iff every element is a dict with a unique non-None `id`."""
+    if not items:
+        return None
+    keys: List[Tuple[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict) or "id" not in item or item["id"] is None:
+            return None
+        keys.append(_id_key(item["id"]))
+    key_set = frozenset(keys)
+    return key_set if len(key_set) == len(items) else None
+
+
+def _remove_by_identity(container: Any, target: _ResponseWaiter) -> bool:
+    """Remove `target` from a list/deque strictly by object identity (`is`)."""
+    for idx, item in enumerate(container):
+        if item is target:
+            del container[idx]
+            return True
+    return False
+
+
+def _peek_structured_payload(
+    payload: Union[bytes, str, Dict[str, Any], List[Any]],
+) -> Any:
+    """Return structured JSON object/list if payload is dict/list or valid JSON text."""
+    if isinstance(payload, (dict, list)):
+        return payload
+    if isinstance(payload, str):
+        try:
+            parsed = json.loads(payload)
+        except json.JSONDecodeError:
+            return payload
+        if isinstance(parsed, (dict, list)):
+            return parsed
+    return payload
 
 
 def _is_push_notification(msg: Any) -> bool:
@@ -156,6 +197,7 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
         self._cond = threading.Condition()
 
         self._pending_by_id: Dict[Tuple[str, Any], _ResponseWaiter] = {}
+        self._batch_waiters: List[_ResponseWaiter] = []
         self._anon_waiters: Deque[_ResponseWaiter] = deque()
         self._unmatched_responses: Deque[Any] = deque()
 
@@ -273,17 +315,67 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
             self._close_reason = "client_closed" if self._closing else reason
             self._close_code = close_code
             self._last_error = error
-            for waiter in list(self._pending_by_id.values()):
-                waiter.closed = True
-                waiter.close_reason = self._close_reason
-                waiter.last_error = error
+            all_waiters = (
+                list(self._pending_by_id.values())
+                + list(self._batch_waiters)
+                + list(self._anon_waiters)
+            )
             self._pending_by_id.clear()
-            while self._anon_waiters:
-                waiter = self._anon_waiters.popleft()
+            self._batch_waiters.clear()
+            self._anon_waiters.clear()
+            for waiter in all_waiters:
                 waiter.closed = True
                 waiter.close_reason = self._close_reason
                 waiter.last_error = error
             self._cond.notify_all()
+
+    def _deliver_waiter(self, waiter: _ResponseWaiter, value: Any) -> None:
+        waiter.value = value
+        waiter.ready = True
+
+    def _route_batch_response_locked(self, decoded: List[Any]) -> bool:
+        resp_ids = _extract_batch_id_keys(decoded)
+        if resp_ids is not None:
+            for idx, waiter in enumerate(self._batch_waiters):
+                if waiter.batch_ids == resp_ids:
+                    del self._batch_waiters[idx]
+                    self._deliver_waiter(waiter, decoded)
+                    return True
+        for idx, waiter in enumerate(self._batch_waiters):
+            if waiter.batch_ids is None:
+                del self._batch_waiters[idx]
+                self._deliver_waiter(waiter, decoded)
+                return True
+        if self._anon_waiters and self._anon_waiters[0].allow_any_unmatched:
+            self._deliver_waiter(self._anon_waiters.popleft(), decoded)
+            return True
+        return False
+
+    def _route_dict_response_locked(self, decoded: Dict[str, Any]) -> bool:
+        target: Optional[_ResponseWaiter] = None
+        if "id" in decoded:
+            target = self._pending_by_id.pop(_id_key(decoded["id"]), None)
+            if target is None and decoded["id"] is None:
+                if self._anon_waiters:
+                    target = self._anon_waiters.popleft()
+                else:
+                    for idx, batch_waiter in enumerate(self._batch_waiters):
+                        if batch_waiter.batch_ids is None:
+                            target = self._batch_waiters.pop(idx)
+                            break
+            elif (
+                target is None
+                and self._anon_waiters
+                and self._anon_waiters[0].allow_any_unmatched
+            ):
+                target = self._anon_waiters.popleft()
+        elif self._anon_waiters:
+            target = self._anon_waiters.popleft()
+
+        if target is None:
+            return False
+        self._deliver_waiter(target, decoded)
+        return True
 
     def _handle_text_message(self, text: str) -> None:
         try:
@@ -291,9 +383,7 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
         except json.JSONDecodeError:
             with self._cond:
                 if self._anon_waiters:
-                    waiter = self._anon_waiters.popleft()
-                    waiter.value = text
-                    waiter.ready = True
+                    self._deliver_waiter(self._anon_waiters.popleft(), text)
                 else:
                     self._malformed_frames.append(text)
                 self._cond.notify_all()
@@ -307,21 +397,29 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
             return
 
         with self._cond:
-            if isinstance(decoded, dict) and "id" in decoded:
-                key = _id_key(decoded["id"])
-                waiter = self._pending_by_id.pop(key, None)
-                if waiter is not None:
-                    waiter.value = decoded
-                    waiter.ready = True
-                    self._cond.notify_all()
-                    return
-            if self._anon_waiters:
-                waiter = self._anon_waiters.popleft()
-                waiter.value = decoded
-                waiter.ready = True
-            else:
+            routed = False
+            if isinstance(decoded, list):
+                routed = self._route_batch_response_locked(decoded)
+            elif isinstance(decoded, dict):
+                routed = self._route_dict_response_locked(decoded)
+            elif self._anon_waiters:
+                self._deliver_waiter(self._anon_waiters.popleft(), decoded)
+                routed = True
+            if not routed:
                 self._unmatched_responses.append(decoded)
             self._cond.notify_all()
+
+    def _unregister_waiter_locked(
+        self,
+        waiter: _ResponseWaiter,
+        key: Optional[Tuple[str, Any]] = None,
+    ) -> None:
+        if key is not None and self._pending_by_id.get(key) is waiter:
+            self._pending_by_id.pop(key, None)
+            return
+        if _remove_by_identity(self._batch_waiters, waiter):
+            return
+        _remove_by_identity(self._anon_waiters, waiter)
 
     def _next_request_id(self) -> int:
         with self._id_lock:
@@ -340,10 +438,7 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
             while not waiter.ready and not waiter.closed:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    if key is not None and self._pending_by_id.get(key) is waiter:
-                        self._pending_by_id.pop(key, None)
-                    elif waiter in self._anon_waiters:
-                        self._anon_waiters.remove(waiter)
+                    self._unregister_waiter_locked(waiter, key=key)
                     raise TimeoutError(
                         f"Timed out after {timeout:.2f}s waiting for JSON-RPC response"
                     )
@@ -355,6 +450,63 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
                 close_reason=waiter.close_reason,
                 last_error=waiter.last_error,
             )
+
+    def _register_batch_waiter_locked(self, items: List[Any]) -> _ResponseWaiter:
+        batch_ids = _extract_batch_id_keys(items)
+        if batch_ids is None:
+            if (
+                self._batch_waiters
+                or self._anon_waiters
+                or _id_key(None) in self._pending_by_id
+            ):
+                raise RuntimeError(
+                    "Concurrent ambiguous batch/anonymous/id=None request in flight"
+                )
+            waiter = _ResponseWaiter(batch_ids=None)
+            self._batch_waiters.append(waiter)
+            return waiter
+        for existing in self._batch_waiters:
+            if existing.batch_ids is None or (existing.batch_ids & batch_ids):
+                raise RuntimeError(
+                    "Ambiguous or overlapping concurrent batch request in flight"
+                )
+        waiter = _ResponseWaiter(batch_ids=batch_ids)
+        self._batch_waiters.append(waiter)
+        return waiter
+
+    def _register_call_waiter_locked(
+        self, payload: Union[bytes, str, Dict[str, Any], List[Any]]
+    ) -> Tuple[_ResponseWaiter, Optional[Tuple[str, Any]]]:
+        structured = _peek_structured_payload(payload)
+        if isinstance(structured, dict) and "id" in structured:
+            key = _id_key(structured["id"])
+            if key in self._pending_by_id:
+                raise ValueError(
+                    f"Duplicate in-flight JSON-RPC id: {structured['id']!r}"
+                )
+            if structured["id"] is None and (
+                self._anon_waiters
+                or any(w.batch_ids is None for w in self._batch_waiters)
+            ):
+                raise RuntimeError(
+                    "Ambiguous concurrent id=None and anonymous/untyped batch request"
+                )
+            waiter = _ResponseWaiter()
+            self._pending_by_id[key] = waiter
+            return waiter, key
+        if isinstance(structured, list):
+            return self._register_batch_waiter_locked(structured), None
+        if (
+            self._anon_waiters
+            or _id_key(None) in self._pending_by_id
+            or any(w.batch_ids is None for w in self._batch_waiters)
+        ):
+            raise RuntimeError(
+                "Concurrent anonymous raw request is ambiguous with active waiter"
+            )
+        waiter = _ResponseWaiter(allow_any_unmatched=False)
+        self._anon_waiters.append(waiter)
+        return waiter, None
 
     def send_raw(self, payload: Union[bytes, str, Dict[str, Any], List[Any]]) -> None:
         """Send a raw frame or JSON-RPC payload without awaiting a response."""
@@ -368,11 +520,6 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
     ) -> Any:
         """Send `payload` and wait for its matching JSON-RPC response (dict or batch list)."""
         eff_timeout = self._timeout if timeout is None else timeout
-        key: Optional[Tuple[str, Any]] = None
-        if isinstance(payload, dict) and "id" in payload and payload["id"] is not None:
-            key = _id_key(payload["id"])
-
-        waiter = _ResponseWaiter()
         with self._cond:
             if self._closed:
                 raise SubscriptionClosedError(
@@ -380,23 +527,13 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
                     close_reason=self._close_reason,
                     last_error=self._last_error,
                 )
-            if key is not None:
-                if key in self._pending_by_id:
-                    raise ValueError(
-                        f"Duplicate in-flight JSON-RPC id: {payload['id']!r}"
-                    )
-                self._pending_by_id[key] = waiter
-            else:
-                self._anon_waiters.append(waiter)
+            waiter, key = self._register_call_waiter_locked(payload)
 
         try:
             self.send_raw(payload)
         except BaseException:
             with self._cond:
-                if key is not None and self._pending_by_id.get(key) is waiter:
-                    self._pending_by_id.pop(key, None)
-                elif waiter in self._anon_waiters:
-                    self._anon_waiters.remove(waiter)
+                self._unregister_waiter_locked(waiter, key=key)
             raise
 
         return self._await_waiter(waiter, eff_timeout, key=key)
@@ -429,7 +566,6 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
         """Await an unmatched RPC response (e.g. after pipelined `send_raw` calls)."""
         eff_timeout = self._timeout if timeout is None else timeout
         key = None if req_id is UNSET else _id_key(req_id)
-        waiter = _ResponseWaiter()
 
         with self._cond:
             if key is not None:
@@ -451,8 +587,29 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
                     last_error=self._last_error,
                 )
             if key is not None:
+                if key in self._pending_by_id:
+                    raise ValueError(
+                        f"Duplicate in-flight waiter for JSON-RPC id: {req_id!r}"
+                    )
+                if req_id is None and (
+                    self._anon_waiters
+                    or any(w.batch_ids is None for w in self._batch_waiters)
+                ):
+                    raise RuntimeError(
+                        "Ambiguous concurrent wait_response(None) and anonymous waiter"
+                    )
+                waiter = _ResponseWaiter()
                 self._pending_by_id[key] = waiter
             else:
+                if (
+                    self._anon_waiters
+                    or _id_key(None) in self._pending_by_id
+                    or any(w.batch_ids is None for w in self._batch_waiters)
+                ):
+                    raise RuntimeError(
+                        "Concurrent anonymous wait_response is ambiguous"
+                    )
+                waiter = _ResponseWaiter(allow_any_unmatched=True)
                 self._anon_waiters.append(waiter)
 
         return self._await_waiter(waiter, eff_timeout, key=key)
@@ -894,30 +1051,33 @@ class WsSubscriptionClient(BaseSubscriptionClient):
         if sock is None:
             self._mark_closed("eof")
             return
-        with selectors.DefaultSelector() as sel:
-            sel.register(sock, selectors.EVENT_READ, data="sock")
-            sel.register(self._wakeup_r, selectors.EVENT_READ, data="wake")
-            while not self._stop_event.is_set() and not self._closed:
-                if not self._wait_ws_readable(sel):
-                    continue
-                try:
-                    frame = self._ws.recv_frame()
-                except WebSocketTimeoutException:
-                    continue
-                except WebSocketConnectionClosedException as exc:
-                    self._mark_closed("eof", error=exc)
-                    return
-                except WebSocketProtocolException as exc:
-                    self._mark_closed("ws_protocol_error", error=exc)
-                    return
-                except (WebSocketException, OSError) as exc:
-                    self._mark_closed("socket_error", error=exc)
-                    return
-                if not frame:
-                    self._mark_closed("eof")
-                    return
-                if not self._handle_ws_frame(frame):
-                    return
+        try:
+            with selectors.DefaultSelector() as sel:
+                sel.register(sock, selectors.EVENT_READ, data="sock")
+                sel.register(self._wakeup_r, selectors.EVENT_READ, data="wake")
+                while not self._stop_event.is_set() and not self._closed:
+                    if not self._wait_ws_readable(sel):
+                        continue
+                    try:
+                        frame = self._ws.recv_frame()
+                    except WebSocketTimeoutException:
+                        continue
+                    except WebSocketConnectionClosedException as exc:
+                        self._mark_closed("eof", error=exc)
+                        return
+                    except WebSocketProtocolException as exc:
+                        self._mark_closed("ws_protocol_error", error=exc)
+                        return
+                    except (WebSocketException, OSError) as exc:
+                        self._mark_closed("socket_error", error=exc)
+                        return
+                    if not frame:
+                        self._mark_closed("eof")
+                        return
+                    if not self._handle_ws_frame(frame):
+                        return
+        finally:
+            self._close_transport()
 
     def _shutdown_transport(self) -> None:
         sock = getattr(self._ws, "sock", None)
@@ -928,7 +1088,21 @@ class WsSubscriptionClient(BaseSubscriptionClient):
                 pass
 
     def _close_transport(self) -> None:
+        # Always close the underlying socket regardless of `ws.connected`, since
+        # `send_close()` flips `connected = False` and causes `ws.close()` to no-op.
+        sock = getattr(self._ws, "sock", None)
         try:
             self._ws.close()
         except (OSError, WebSocketException):
             pass
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+        self._ws.sock = None
+        self._ws.connected = False

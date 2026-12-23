@@ -14,9 +14,10 @@ Implements invariants `INV-SUB-01` .. `INV-SUB-06` from
 """
 
 from dataclasses import dataclass
+import datetime
 import json
 import re
-from typing import Any, Collection, Dict, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, Optional, Sequence, Set, Tuple
 
 from framework.tx_pool_asserter import (
     VALID_REJECT_TYPES,
@@ -66,7 +67,39 @@ _SUB_ID_RE = re.compile(r"\A0x[0-9a-f]{32}\Z")
 _PROPOSAL_SHORT_ID_RE = re.compile(r"\A0x[0-9a-f]{20}\Z")
 _LOG_DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \+00:00\Z")
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-_VERIFY_BLOCK_LOG_RE = re.compile(r"block:\s*(\d+),\s*hash:\s*(0x[0-9a-f]{64})")
+_VERIFY_BLOCK_LOG_RE = re.compile(r"\bblock:\s*([^,\s]+)\s*,\s*hash:\s*([^,\s]+)")
+_DECIMAL_UINT_RE = re.compile(r"\A\d+\Z")
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Non-standard JSON constant is forbidden: {token!r}")
+
+
+def _strict_json_loads(raw_text: str, context: str) -> Any:
+    try:
+        return json.loads(raw_text, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise AssertionError(
+            f"{context} is not valid JSON string: {raw_text!r} ({exc})"
+        ) from exc
+
+
+def _json_strict_equal(left: Any, right: Any) -> bool:
+    """Compare decoded JSON values strictly (e.g. `True` is never equal to `1`)."""
+    if isinstance(left, bool) != isinstance(right, bool) or type(left) is not type(
+        right
+    ):
+        return False
+    if isinstance(left, dict):
+        return set(left.keys()) == set(right.keys()) and all(
+            _json_strict_equal(left[key], right[key]) for key in left
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _json_strict_equal(item_a, item_b) for item_a, item_b in zip(left, right)
+        )
+    return bool(left == right)
+
 
 __all__ = [
     "ALL_TOPICS",
@@ -157,12 +190,7 @@ def decode_push_frame(
         f"push params.result must be double-encoded JSON str, "
         f"got {type(raw_result).__name__}: {raw_result!r}"
     )
-    try:
-        decoded_payload = json.loads(raw_result)
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
-        raise AssertionError(
-            f"push params.result is not valid JSON string: {raw_result!r}"
-        ) from exc
+    decoded_payload = _strict_json_loads(raw_result, "push params.result")
 
     return PushEvent(
         sub_id=sub_id,
@@ -318,6 +346,12 @@ def assert_log_entry_schema(entry: Any) -> Dict[str, Any]:
     assert isinstance(date_str, str) and _LOG_DATE_RE.fullmatch(
         date_str
     ), f"Invalid LogEntry.date (expected UTC ms timestamp): {date_str!r}"
+    try:
+        datetime.datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S.%f +00:00")
+    except ValueError as exc:
+        raise AssertionError(
+            f"Invalid calendar timestamp in LogEntry.date: {date_str!r}"
+        ) from exc
     target = entry["target"]
     assert isinstance(target, str) and bool(
         target.strip()
@@ -406,7 +440,14 @@ def _reconcile_pool_tx_http(payload: Any, http_rpc: Any, bucket: str) -> Dict[st
         isinstance(bucket_map, dict) and tx_hash in bucket_map
     ), f"tx {tx_hash} not found in get_raw_tx_pool(True)[{bucket!r}]"
     pool_entry = bucket_map[tx_hash]
+    assert isinstance(
+        pool_entry, dict
+    ), f"get_raw_tx_pool(True)[{bucket!r}][{tx_hash}] must be dict, got {pool_entry!r}"
     for field_name in ("cycles", "size", "fee", "timestamp"):
+        assert field_name in pool_entry, (
+            f"get_raw_tx_pool(True)[{bucket!r}][{tx_hash}] missing {field_name!r}: "
+            f"{pool_entry!r}"
+        )
         assert entry[field_name] == pool_entry[field_name], (
             f"{bucket} tx {tx_hash} field {field_name!r} mismatch: "
             f"push={entry[field_name]!r} vs raw_pool={pool_entry[field_name]!r}"
@@ -414,6 +455,10 @@ def _reconcile_pool_tx_http(payload: Any, http_rpc: Any, bucket: str) -> Dict[st
 
     tx_resp = _rpc_call(http_rpc, "get_transaction", [tx_hash, "0x2", False])
     assert isinstance(tx_resp, dict), f"get_transaction returned non-dict: {tx_resp!r}"
+    for req_key in ("transaction", "cycles", "fee", "time_added_to_pool", "tx_status"):
+        assert (
+            req_key in tx_resp
+        ), f"get_transaction({tx_hash}) missing key {req_key!r}: {tx_resp!r}"
     assert (
         tx_resp["transaction"] == entry["transaction"]
     ), f"{bucket} tx {tx_hash} transaction view differs from get_transaction"
@@ -426,20 +471,26 @@ def _reconcile_pool_tx_http(payload: Any, http_rpc: Any, bucket: str) -> Dict[st
     assert (
         tx_resp["time_added_to_pool"] == entry["timestamp"]
     ), f"{bucket} tx {tx_hash} timestamp differs from get_transaction.time_added_to_pool"
+    tx_status = tx_resp["tx_status"]
+    assert (
+        isinstance(tx_status, dict) and "status" in tx_status
+    ), f"get_transaction({tx_hash}).tx_status malformed: {tx_status!r}"
     expected_status = "pending" if bucket == "pending" else "proposed"
     assert (
-        tx_resp["tx_status"]["status"] == expected_status
-    ), f"Expected tx_status={expected_status!r}, got {tx_resp['tx_status']!r}"
+        tx_status["status"] == expected_status
+    ), f"Expected tx_status={expected_status!r}, got {tx_status!r}"
 
     detail = _rpc_call(http_rpc, "get_pool_tx_detail_info", [tx_hash])
     assert isinstance(
         detail, dict
     ), f"get_pool_tx_detail_info returned non-dict: {detail!r}"
     assert (
-        detail.get("timestamp") == entry["timestamp"]
+        "timestamp" in detail and detail["timestamp"] == entry["timestamp"]
     ), f"{bucket} tx {tx_hash} timestamp differs from get_pool_tx_detail_info"
     valid_detail_statuses = ("pending", "gap") if bucket == "pending" else ("proposed",)
-    assert detail.get("entry_status") in valid_detail_statuses, (
+    assert (
+        "entry_status" in detail and detail["entry_status"] in valid_detail_statuses
+    ), (
         f"Expected detail entry_status in {valid_detail_statuses!r}, "
         f"got {detail.get('entry_status')!r}"
     )
@@ -459,14 +510,9 @@ def _reconcile_rejected_tx_http(
     ), f"Expected rejected tx_status for {tx_hash}, got {tx_status!r}"
     reason_raw = tx_status.get("reason")
     assert isinstance(reason_raw, str), f"Expected JSON reason str, got {reason_raw!r}"
-    try:
-        http_reason = json.loads(reason_raw)
-    except (json.JSONDecodeError, TypeError, ValueError) as exc:
-        raise AssertionError(
-            f"Invalid JSON in tx_status.reason: {reason_raw!r}"
-        ) from exc
-    assert (
-        reject == http_reason
+    http_reason = _strict_json_loads(reason_raw, "tx_status.reason")
+    assert isinstance(http_reason, dict) and _json_strict_equal(
+        reject, http_reason
     ), f"rejected_transaction reason mismatch: push={reject!r} vs http={http_reason!r}"
     return entry, reject
 
@@ -476,14 +522,28 @@ def _reconcile_log_http(payload: Any, http_rpc: Any) -> Dict[str, Any]:
     if http_rpc is not None and log_entry["target"] == "ckb_chain::verify":
         match = _VERIFY_BLOCK_LOG_RE.search(log_entry["message"])
         if match is not None:
-            logged_num = int(match.group(1))
-            logged_hash = match.group(2)
+            num_token, hash_token = match.group(1), match.group(2)
+            assert _DECIMAL_UINT_RE.fullmatch(
+                num_token
+            ), f"Invalid block number token in verify log: {num_token!r}"
+            logged_num = int(num_token)
+            logged_hash = assert_wire_h256(hash_token, "log.verify_block_hash")
             http_header = _rpc_call(http_rpc, "get_header", [logged_hash])
             assert isinstance(
                 http_header, dict
             ), f"Logged block hash {logged_hash} not found via get_header"
             assert (
-                int(http_header["number"], 16) == logged_num
+                "hash" in http_header and "number" in http_header
+            ), f"get_header({logged_hash}) missing hash/number: {http_header!r}"
+            http_hash = assert_wire_h256(http_header["hash"], "get_header.hash")
+            assert (
+                http_hash == logged_hash
+            ), f"Logged block hash {logged_hash} != get_header hash {http_hash}"
+            http_num = assert_wire_hex_uint(
+                http_header["number"], "get_header.number", max_bits=64
+            )
+            assert (
+                http_num == logged_num
             ), f"Logged block number {logged_num} != get_header number {http_header['number']}"
     return log_entry
 
@@ -526,14 +586,31 @@ def _assert_topic_schema_only(topic: str, payload: Any) -> None:
         raise AssertionError(f"Unknown subscription topic: {topic!r}")
 
 
+def _validate_sub_id_collection(values: Any, field_name: str) -> Set[str]:
+    assert isinstance(values, Collection) and not isinstance(
+        values, (str, bytes, bytearray, dict)
+    ), f"{field_name} must be a sequence/set of subscription_ids, got {type(values).__name__}"
+    validated: Set[str] = set()
+    for item in values:
+        validated.add(assert_subscription_id(item))
+    return validated
+
+
 def assert_no_cross_subscription_leak(
     pushes: Sequence[Any],
     allowed_sub_ids: Collection[str],
     forbidden_sub_ids: Optional[Collection[str]] = None,
 ) -> None:
     """Assert every push belongs to `allowed_sub_ids` and none to `forbidden_sub_ids`."""
-    allowed = set(allowed_sub_ids)
-    forbidden = set(forbidden_sub_ids or ())
+    assert isinstance(
+        pushes, (list, tuple)
+    ), f"pushes must be list or tuple, got {type(pushes).__name__}: {pushes!r}"
+    allowed = _validate_sub_id_collection(allowed_sub_ids, "allowed_sub_ids")
+    forbidden = (
+        set()
+        if forbidden_sub_ids is None
+        else _validate_sub_id_collection(forbidden_sub_ids, "forbidden_sub_ids")
+    )
     for idx, push_msg in enumerate(pushes):
         event = (
             push_msg if isinstance(push_msg, PushEvent) else decode_push_frame(push_msg)
@@ -553,6 +630,12 @@ def assert_ws_tcp_parity(
     topic: Optional[str] = None,
 ) -> None:
     """Assert WS and TCP push streams carry identical decoded payloads (`INV-SUB-04`)."""
+    assert isinstance(
+        ws_pushes, (list, tuple)
+    ), f"ws_pushes must be list or tuple, got {type(ws_pushes).__name__}: {ws_pushes!r}"
+    assert isinstance(
+        tcp_pushes, (list, tuple)
+    ), f"tcp_pushes must be list or tuple, got {type(tcp_pushes).__name__}: {tcp_pushes!r}"
     assert len(ws_pushes) == len(
         tcp_pushes
     ), f"WS/TCP push count mismatch: ws={len(ws_pushes)} vs tcp={len(tcp_pushes)}"
@@ -564,7 +647,7 @@ def assert_ws_tcp_parity(
         if topic is not None:
             _assert_topic_schema_only(topic, ws_ev.payload)
             _assert_topic_schema_only(topic, tcp_ev.payload)
-        assert ws_ev.payload == tcp_ev.payload, (
+        assert _json_strict_equal(ws_ev.payload, tcp_ev.payload), (
             f"WS/TCP decoded payload mismatch at index {idx} (topic={topic!r}): "
             f"ws={ws_ev.payload!r} != tcp={tcp_ev.payload!r}"
         )
