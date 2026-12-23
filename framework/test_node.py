@@ -362,21 +362,21 @@ class CkbNode:
                 "{ckb_dir}/dev.toml".format(ckb_dir=self.ckb_dir),
             )
 
-        shutil.copy(
-            "{root_path}/{ckb_bin_path}/ckb".format(
-                root_path=get_project_root(),
-                ckb_bin_path=self.ckb_config_path.ckb_bin_path,
-            ),
-            self.ckb_dir,
+        raw_bin_path = self.ckb_config_path.ckb_bin_path
+        bin_base = (
+            raw_bin_path
+            if os.path.isabs(raw_bin_path)
+            else f"{get_project_root()}/{raw_bin_path}"
         )
+        if os.path.isfile(bin_base):
+            shutil.copy(bin_base, f"{self.ckb_dir}/ckb")
+            ckb_cli_src = os.path.join(os.path.dirname(bin_base), "ckb-cli")
+        else:
+            shutil.copy(f"{bin_base}/ckb", self.ckb_dir)
+            ckb_cli_src = f"{bin_base}/ckb-cli"
 
-        shutil.copy(
-            "{root_path}/{ckb_bin_path}/ckb-cli".format(
-                root_path=get_project_root(),
-                ckb_bin_path=self.ckb_config_path.ckb_bin_path,
-            ),
-            self.ckb_dir,
-        )
+        if os.path.exists(ckb_cli_src):
+            shutil.copy(ckb_cli_src, self.ckb_dir)
 
         shutil.copy(
             "{root_path}/source/template/ckb/default.db-options".format(

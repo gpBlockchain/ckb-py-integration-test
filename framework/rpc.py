@@ -1,9 +1,10 @@
+import json
 import time
 from typing import Union
 
 import requests
 
-import json
+UNSET = object()
 
 
 class RPCClient:
@@ -194,9 +195,6 @@ class RPCClient:
     def clear_tx_verify_queue(self):
         return self.call("clear_tx_verify_queue", [])
 
-    def generate_block(self):
-        return self.call("generate_block", [])
-
     def get_peers(self):
         return self.call("get_peers", [])
 
@@ -251,9 +249,6 @@ class RPCClient:
     def get_cells_capacity(self, script):
         return self.call("get_cells_capacity", [script])
 
-    def get_current_epoch(self):
-        return self.call("get_current_epoch", [])
-
     def test_tx_pool_accept(self, tx, outputs_validator):
         return self.call("test_tx_pool_accept", [tx, outputs_validator])
 
@@ -296,6 +291,48 @@ class RPCClient:
                     print("Exception:", e)
                 raise e
         raise Exception("request time out")
+
+    def call_raw(self, payload, timeout=10, method="POST") -> requests.Response:
+        """Send a raw HTTP request to the RPC endpoint without swallowing errors.
+
+        Supports dict/list JSON-RPC payloads (including Batch requests), raw
+        str, or raw bytes (for malformed JSON / invalid UTF-8 tests), as well
+        as arbitrary HTTP methods (e.g. GET for 405 checks). Does not retry on
+        connection failures or hide HTTP status codes / JSON-RPC errors.
+        """
+        headers = {"Content-Type": "application/json"}
+        if payload is None:
+            data = None
+        elif isinstance(payload, bytes):
+            data = payload
+        elif isinstance(payload, str):
+            data = payload.encode("utf-8")
+        else:
+            data = json.dumps(payload).encode("utf-8")
+
+        return requests.request(
+            method=method,
+            url=self.url,
+            data=data,
+            headers=headers,
+            timeout=timeout,
+        )
+
+    def call_full(self, method, params=UNSET, req_id=42, timeout=10) -> dict:
+        """Send a JSON-RPC 2.0 request and return the complete parsed JSON dict.
+
+        When params is UNSET, the "params" key is omitted from the JSON-RPC
+        request object; otherwise params is sent verbatim (list, dict, None,
+        or scalar). Returns the full JSON response dict preserving "result" or
+        "error" ({code, message, data}) without swallowing exceptions.
+        """
+        payload = {"id": req_id, "jsonrpc": "2.0", "method": method}
+        if params is not UNSET:
+            payload["params"] = params
+
+        response = self.call_raw(payload, timeout=timeout)
+        response.raise_for_status()
+        return response.json()
 
 
 if __name__ == "__main__":
