@@ -738,12 +738,13 @@ class NetNodeFactory:
         managed = LightDevNode(options=options)
         try:
             managed.start(keep_logs_on_error=False)
+            raise AssertionError(
+                f"Expected CKB startup failure for {spec.name!r}, but node started cleanly"
+            )
         except ChildProcessExitedError as exc:
             return exc.returncode, exc.log_tail
-        managed.stop(save_logs=False, clean=True)
-        raise AssertionError(
-            f"Expected CKB startup failure for {spec.name!r}, but node started cleanly"
-        )
+        finally:
+            managed.stop(save_logs=False, clean=True)
 
 
 @dataclass

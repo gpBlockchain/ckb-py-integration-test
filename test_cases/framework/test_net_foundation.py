@@ -26,7 +26,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 import pytest
 import toml
 
-from framework.light_fixture import find_free_port
+from framework.light_fixture import ChildProcessExitedError, find_free_port
 from framework.net_asserter import (
     ACTIVE_PROTOCOLS,
     DEFAULT_TIME_QUANTILES,
@@ -83,6 +83,7 @@ pytestmark = [pytest.mark.foundation, pytest.mark.domain_net]
 _PEER_A = "QmUsZHPbjjzU627UZFt4k8j6ycEcNvXRnVGxCPKqwbAfQS"
 _PEER_B = "QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N"
 _PEER_C = "QmQCU2EcMqAqQPR2i9bChDtGNJchTbq5TbXJJ16u19uLTa"
+_PEER_D = "QmQNXwNLoaKqx9z5fQ3tkCVtDAwR3dCCaF2mZG75nTLoN9"
 _TIP_HASH = "0x" + "ab" * 32
 _GENESIS_HASH = "0x" + "11" * 32
 
@@ -259,14 +260,9 @@ def test_wire_validators_strict_fullmatch_and_errors():
         with pytest.raises(AssertionError):
             assert_peer_id(bad_peer)
 
-    # Valid Identity multihash (0x00, len=4, b"test") -> "1T3V55X"
-    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
-    ident_num, ident_chars = int.from_bytes(b"\x04test", "big"), []
-    while ident_num:
-        ident_num, rem = divmod(ident_num, 58)
-        ident_chars.append(alphabet[rem])
-    identity_peer_id = "1" + "".join(reversed(ident_chars))
-    assert assert_peer_id(identity_peer_id) == identity_peer_id
+    # Identity multihash (0x00, len=4, b"test" -> "1W9gxgj") is rejected by CKB/Tentacle
+    with pytest.raises(AssertionError):
+        assert_peer_id("1W9gxgj")
 
     for bad_ma in (
         "",
@@ -718,6 +714,40 @@ def test_inv_net_03_05_07_helpers_and_select_dialable_p2p_address():
         ),
     )
 
+    # Positional 5-arg QuotaSpec compatibility (max_peers, max_outbound, disable_br, wl, req_proto)
+    compat_spec = QuotaSpec(2, 1, False, (), True)
+    assert compat_spec.require_mandatory_protocols is True
+    assert compat_spec.block_relay_node_ids == ()
+
+    # Undeclared non-Discovery inbound peer must count as normal_inbound, not BlockRelayOnly
+    with pytest.raises(AssertionError, match="normal non-whitelist inbound"):
+        assert_quota_and_protocols(
+            info_two_in,
+            one_in_one_br,
+            QuotaSpec(
+                max_peers=2, max_outbound_peers=1, disable_block_relay_only=False
+            ),
+        )
+
+    # 3 explicit BlockRelayOnly peers exceed MAX_OUTBOUND_BLOCK_RELAY (2) even if max_inbound >= 3
+    info_three_br = _make_local_info(node_id=_PEER_A, connections=3)
+    three_br_peers = [
+        _make_remote_peer(node_id=_PEER_B, is_outbound=False, with_discovery=False),
+        _make_remote_peer(node_id=_PEER_C, is_outbound=False, with_discovery=False),
+        _make_remote_peer(node_id=_PEER_D, is_outbound=False, with_discovery=False),
+    ]
+    with pytest.raises(AssertionError, match="BlockRelayOnly peers"):
+        assert_quota_and_protocols(
+            info_three_br,
+            three_br_peers,
+            QuotaSpec(
+                max_peers=10,
+                max_outbound_peers=1,
+                disable_block_relay_only=False,
+                block_relay_node_ids=(_PEER_B, _PEER_C, _PEER_D),
+            ),
+        )
+
     # INV-NET-07: disabled Net error & strict JSON cross-transport parity (M6)
     disabled_resp = {
         "jsonrpc": "2.0",
@@ -869,6 +899,50 @@ def test_factory_cleans_up_on_interrupt_after_start(
     assert stopped_calls == [
         True
     ], f"Expected clean stop after post-start failure: {stopped_calls}"
+
+
+def test_expect_startup_failure_cleans_up_on_unexpected_start_and_sigint(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify `expect_startup_failure` always cleans up on SIGINT, clean start, or exit."""
+    stop_calls: List[bool] = []
+    mode = {"behavior": "exit"}
+
+    class _FakeLightDevNode:
+        def __init__(self, options: Any = None) -> None:
+            self.options = options
+
+        def start(self, keep_logs_on_error: bool = False) -> Any:
+            del keep_logs_on_error
+            if mode["behavior"] == "exit":
+                raise ChildProcessExitedError(1, "config parse error")
+            if mode["behavior"] == "sigint":
+                raise KeyboardInterrupt("sigint during startup")
+            return Mock()
+
+        def stop(self, save_logs: bool = False, clean: bool = True) -> None:
+            del save_logs
+            stop_calls.append(clean)
+
+    monkeypatch.setattr("test_cases.net_v2.conftest.LightDevNode", _FakeLightDevNode)
+
+    with ExitStack() as stack:
+        factory = NetNodeFactory(stack=stack)
+        # 1. Normal expected startup failure returns (returncode, log_tail) & cleans up
+        exit_code, log = factory.expect_startup_failure(NetNodeSpec(name="neg_exit"))
+        assert exit_code == 1 and "config parse error" in log
+
+        # 2. Unexpected clean startup raises AssertionError & cleans up
+        mode["behavior"] = "clean"
+        with pytest.raises(AssertionError, match="started cleanly"):
+            factory.expect_startup_failure(NetNodeSpec(name="neg_clean"))
+
+        # 3. KeyboardInterrupt during/after start still cleans up via finally
+        mode["behavior"] = "sigint"
+        with pytest.raises(KeyboardInterrupt, match="sigint during startup"):
+            factory.expect_startup_failure(NetNodeSpec(name="neg_sigint"))
+
+    assert stop_calls == [True, True, True]
 
 
 # ---------------------------------------------------------------------------

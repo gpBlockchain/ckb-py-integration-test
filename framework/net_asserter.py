@@ -210,8 +210,8 @@ class QuotaSpec:
     max_outbound_peers: int
     disable_block_relay_only: bool = False
     whitelist_node_ids: Tuple[str, ...] = ()
-    block_relay_node_ids: Tuple[str, ...] = ()
     require_mandatory_protocols: bool = True
+    block_relay_node_ids: Tuple[str, ...] = ()
 
 
 def _assert_bool(value: Any, field_name: str) -> bool:
@@ -276,20 +276,14 @@ def assert_hex_h256(value: Any, field_name: str = "h256") -> str:
 
 
 def assert_peer_id(value: Any, field_name: str = "node_id") -> str:
-    """Validate strict Base58btc Tentacle/libp2p multihash `PeerId` string."""
+    """Validate strict Base58btc CKB/Tentacle SHA2-256 multihash `PeerId` string."""
     assert isinstance(value, str) and _PEER_ID_RE.fullmatch(
         value
     ), f"{field_name}: invalid Base58btc PeerId: {value!r}"
     raw = _b58decode_strict(value)
-    assert len(raw) >= 2, f"{field_name}: PeerId multihash too short: {value!r}"
-    code, digest_len = raw[0], raw[1]
-    valid_sha256 = code == 0x12 and digest_len == 32 and len(raw) == 34
-    valid_identity = (
-        code == 0x00 and 1 <= digest_len <= 42 and len(raw) == 2 + digest_len
-    )
-    assert valid_sha256 or valid_identity, (
-        f"{field_name}: invalid PeerId multihash (code={hex(code)}, "
-        f"digest_len={digest_len}, total={len(raw)}): {value!r}"
+    assert len(raw) == 34 and raw[0] == 0x12 and raw[1] == 0x20, (
+        f"{field_name}: invalid CKB/Tentacle SHA2-256 PeerId multihash "
+        f"(total={len(raw)}, prefix={raw[:2].hex()}): {value!r}"
     )
     return value
 
@@ -1071,9 +1065,6 @@ def assert_quota_and_protocols(
         0 if quota_spec.disable_block_relay_only else MAX_OUTBOUND_BLOCK_RELAY
     )
 
-    local_has_discovery = any(
-        int(p["id"], 16) == DISCOVERY_PROTOCOL_ID for p in local_info["protocols"]
-    )
     for pid in br_ids & set(by_id):
         assert (
             not quota_spec.disable_block_relay_only
@@ -1085,16 +1076,16 @@ def assert_quota_and_protocols(
             by_id[pid]
         ), f"INV-NET-05: BlockRelayOnly peer {pid} must not negotiate Discovery"
 
-    normal_inbound = [
-        p
-        for p in non_outbound_peers
-        if p["node_id"] not in br_ids
-        and (_peer_has_discovery(p) or not local_has_discovery)
-    ]
+    block_relay_peers = [p for p in non_outbound_peers if p["node_id"] in br_ids]
+    normal_inbound = [p for p in non_outbound_peers if p["node_id"] not in br_ids]
 
     assert len(outbound_peers) <= quota_spec.max_outbound_peers, (
         f"INV-NET-05: non-whitelist outbound peers ({len(outbound_peers)}) > "
         f"max_outbound_peers ({quota_spec.max_outbound_peers})"
+    )
+    assert len(block_relay_peers) <= extra_block_relay, (
+        f"INV-NET-05: non-whitelist BlockRelayOnly peers ({len(block_relay_peers)}) > "
+        f"max block_relay ({extra_block_relay})"
     )
     assert len(normal_inbound) <= max_inbound, (
         f"INV-NET-05: normal non-whitelist inbound peers ({len(normal_inbound)}) > "
