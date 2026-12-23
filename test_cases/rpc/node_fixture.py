@@ -1,3 +1,12 @@
+"""Legacy multi-node 1,100-block RPC/Indexer fixtures.
+
+Domain 2 (TxPool) legacy RPC suites (`test_get_transaction.py`,
+`test_tx_pool_info.py`, `test_get_pool_tx_detail_info.py`) have been decoupled
+onto `framework.light_fixture.light_dev_node` (1 node, 15 blocks). This module
+is preserved intact for remaining non-Domain-2 RPC and Rich-Indexer suites
+until their respective domain rewrites.
+"""
+
 import pytest
 
 from framework.helper.miner import make_tip_height_number
