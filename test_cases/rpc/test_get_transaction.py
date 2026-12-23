@@ -59,7 +59,7 @@ class TestGetTransaction:
                 response = (
                     cluster.ckb_nodes[0]
                     .getClient()
-                    .get_transaction(tx_hash, None, True)
+                    .get_transaction(tx_hash, None, False)
                 )
                 assert response_enable_commit["tx_status"]["status"] == "committed"
                 assert response["tx_status"]["status"] == "committed"
@@ -87,7 +87,9 @@ class TestGetTransaction:
         response_enable_commit = (
             cluster.ckb_nodes[0].getClient().get_transaction(tx_hash, None, True)
         )
-        response = cluster.ckb_nodes[0].getClient().get_transaction(tx_hash, None, True)
+        response = (
+            cluster.ckb_nodes[0].getClient().get_transaction(tx_hash, None, False)
+        )
         assert response_enable_commit["tx_status"]["status"] == "committed"
         assert response["tx_status"]["status"] == "committed"
 
