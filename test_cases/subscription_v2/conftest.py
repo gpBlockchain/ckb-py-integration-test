@@ -418,7 +418,7 @@ class _ManagedSubDevNode(LightDevNode):
         assert self.node is not None
         return SubNodeHandle(
             node=self.node,
-            client=self.node.getClient(),
+            client=_SubRpcClient(self.node.getClient().url),
             rpc_host=self.rpc_host,
             rpc_port=self.rpc_port,
             p2p_port=self.p2p_port,
@@ -467,6 +467,48 @@ def managed_sub_node(
             failed or _request_failed(request, initial_failed)
         )
         managed.stop(save_logs=should_save, clean=True)
+
+
+class _SubRpcClient(RPCClient):
+    """`RPCClient` subclass ensuring `generate_block()` never hits a stale tx-pool template."""
+
+    def generate_block(self) -> str:
+        return generate_distinct_blocks(self, 1)[0]
+
+
+def generate_distinct_blocks(
+    client: RPCClient,
+    count: int = 1,
+    timeout: float = 10.0,
+) -> List[str]:
+    """Mine `count` strictly sequential tip blocks without stale-template duplicates."""
+    tip_header = client.call("get_tip_header", [None], verbose=False)
+    target_height = int(tip_header["number"], 16)
+    tip_hash = tip_header["hash"]
+    wait_until(
+        lambda: client.call("tx_pool_info", [], verbose=False)["tip_hash"] == tip_hash,
+        timeout=timeout,
+        interval=0.005,
+        desc=f"tx_pool tip sync before mining #{target_height + 1}",
+    )
+    hashes: List[str] = []
+    seen = {tip_hash}
+    for _ in range(count):
+        target_height += 1
+        blk_hash = client.call("generate_block", [], verbose=False)
+        wait_until(
+            lambda h=blk_hash, n=target_height: (
+                client.call("tx_pool_info", [], verbose=False)["tip_hash"] == h
+                and int(client.call("get_tip_block_number", [], verbose=False), 16) >= n
+            ),
+            timeout=timeout,
+            interval=0.005,
+            desc=f"distinct block #{target_height} ({blk_hash}) tx_pool sync",
+        )
+        assert blk_hash not in seen, f"Duplicate block hash generated: {blk_hash}"
+        seen.add(blk_hash)
+        hashes.append(blk_hash)
+    return hashes
 
 
 def connect_and_sync_sub_pair(

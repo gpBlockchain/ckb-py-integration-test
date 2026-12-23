@@ -76,6 +76,7 @@ from test_cases.subscription_v2.conftest import (
     SubNodeHandle,
     SubNodeSpec,
     connect_and_sync_sub_pair,
+    generate_distinct_blocks,
 )
 
 pytestmark = [pytest.mark.domain_subscription]
@@ -478,8 +479,7 @@ def test_header_and_block_1to1_schema_and_http_reconcile(sub_env: SubTopicEnv) -
     with _ws_tcp_pair(sub_env.handle, ("new_tip_header", "new_tip_block")) as pair:
         mined_hashes = [
             mine_block(client),
-            client.generate_block(),
-            client.generate_block(),
+            *generate_distinct_blocks(client, 2),
         ]
         last_hdr: Dict[str, Any] = {}
         for expected_hash in mined_hashes:

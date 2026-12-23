@@ -252,6 +252,9 @@ class RPCClient:
     def subscribe(self, topic):
         return self.call("subscribe", [topic])
 
+    def unsubscribe(self, sub_id):
+        return self.call("unsubscribe", [sub_id])
+
     def get_cells_capacity(self, script):
         return self.call("get_cells_capacity", [script])
 

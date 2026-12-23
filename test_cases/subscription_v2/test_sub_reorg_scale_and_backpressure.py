@@ -71,7 +71,10 @@ from framework.subscription_asserter import (
 from framework.subscription_client import BaseSubscriptionClient
 from framework.tx_pool_asserter import MAX_BLOCK_BYTES, TX_SIZE_LIMIT
 from framework.util import get_project_root
-from test_cases.subscription_v2.conftest import SubNodeHandle
+from test_cases.subscription_v2.conftest import (
+    SubNodeHandle,
+    generate_distinct_blocks,
+)
 
 pytestmark = [pytest.mark.domain_subscription]
 
@@ -1054,10 +1057,10 @@ def test_sub_sc_06_slow_consumer_lag_recovery_and_healthy_isolation(
         try:
             for filler_tx in filler_txs:
                 _submit_txs_bypassing_pool(client, [filler_tx])
-            burst_hashes = [client.generate_block() for _ in range(LAG_BURST_BLOCKS)]
+            burst_hashes = generate_distinct_blocks(client, LAG_BURST_BLOCKS)
             _assert_burst_received_zero_drop(pair, burst_hashes)
 
-            sentinel_hash = client.generate_block()
+            sentinel_hash = generate_distinct_blocks(client, 1)[0]
             _assert_slow_tcp_lagged_and_healthy(
                 slow, sub_asserter, sentinel_hash, burst_hashes
             )
@@ -1151,7 +1154,7 @@ def _drive_six_topic_fanout_events(
     assert_jsonrpc_result(
         client.call_full("send_transaction", [tx_extra, "passthrough"])
     )
-    last_blk_hash = [client.generate_block() for _ in range(3)][-1]
+    last_blk_hash = generate_distinct_blocks(client, 3)[-1]
     return {
         "blk_hash": last_blk_hash,
         "tx_new_hash": tx_new_hash,
@@ -1266,9 +1269,8 @@ def test_sub_st_08_dual_node_reorg_skips_intermediate_fork_blocks(
     assert node_b.client.get_tip_block_number() == base_height
 
     _disconnect_sub_pair(node_a, node_b)
-    for _ in range(2):
-        node_a.client.generate_block()
-    fork_b = [node_b.client.generate_block() for _ in range(3)]
+    generate_distinct_blocks(node_a.client, 2)
+    fork_b = generate_distinct_blocks(node_b.client, 3)
     assert node_a.client.get_tip_block_number() == base_height + 2
     assert node_b.client.get_tip_block_number() == base_height + 3
 

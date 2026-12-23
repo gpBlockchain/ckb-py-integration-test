@@ -58,6 +58,7 @@ from test_cases.subscription_v2.conftest import (
     SubNodeHandle,
     SubNodeSpec,
     connect_and_sync_sub_pair,
+    generate_distinct_blocks,
     managed_sub_node,
 )
 
@@ -323,7 +324,7 @@ def _mine_and_reconcile_blocks_both(node: SubNodeHandle, count: int) -> Tuple[st
     with node.open_ws() as ws_client, node.open_tcp() as tcp_client:
         ws_sub = ws_client.subscribe("new_tip_block")
         tcp_sub = tcp_client.subscribe("new_tip_block")
-        mined = tuple(node.client.generate_block() for _ in range(count))
+        mined = tuple(generate_distinct_blocks(node.client, count))
         for blk_hash in mined:
             ws_blk = _wait_decoded_push(
                 ws_client, ws_sub, lambda item, h=blk_hash: item["header"]["hash"] == h
