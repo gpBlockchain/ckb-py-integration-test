@@ -71,7 +71,10 @@ from framework.subscription_asserter import (
 from framework.subscription_client import BaseSubscriptionClient
 from framework.tx_pool_asserter import MAX_BLOCK_BYTES, TX_SIZE_LIMIT
 from framework.util import get_project_root
-from test_cases.subscription_v2.conftest import SubNodeHandle
+from test_cases.subscription_v2.conftest import (
+    SubNodeHandle,
+    generate_distinct_blocks,
+)
 
 pytestmark = [pytest.mark.domain_subscription]
 
@@ -784,6 +787,33 @@ def _build_multi_tx_over_2mib_wire_batch(
     ]
 
 
+def _assert_window_only_sentinel_block(
+    pair: DualChannel,
+    starts: Tuple[int, int],
+    sentinel_hash: str,
+) -> None:
+    """Assert both WS and TCP saw strictly `[sentinel_hash]` on header & block topics."""
+    for topic in ("new_tip_header", "new_tip_block"):
+        pair.ws_cli.expect_no_push(timeout=0.2, sub_id=pair.ws_ids[topic])
+        pair.tcp_cli.expect_no_push(timeout=0.2, sub_id=pair.tcp_ids[topic])
+    for cli, ids, start_idx in (
+        (pair.ws_cli, pair.ws_ids, starts[0]),
+        (pair.tcp_cli, pair.tcp_ids, starts[1]),
+    ):
+        hdr_hashes = [
+            decode_push_frame(f, ids["new_tip_header"]).payload["hash"]
+            for f in cli.all_pushes[start_idx:]
+            if f["params"]["subscription"] == ids["new_tip_header"]
+        ]
+        blk_hashes = [
+            decode_push_frame(f, ids["new_tip_block"]).payload["header"]["hash"]
+            for f in cli.all_pushes[start_idx:]
+            if f["params"]["subscription"] == ids["new_tip_block"]
+        ]
+        assert hdr_hashes == [sentinel_hash], f"Unexpected header pushes: {hdr_hashes}"
+        assert blk_hashes == [sentinel_hash], f"Unexpected block pushes: {blk_hashes}"
+
+
 def _assert_oversize_597001b_block_silent(
     node: SubNodeHandle, pool: ScaleUtxoPool, pair: DualChannel
 ) -> None:
@@ -826,20 +856,32 @@ def _assert_oversize_597001b_block_silent(
     )
     assert _calc_block_bytes(oversize_blk) == MAX_BLOCK_BYTES + 1
 
+    # Ensure setup blocks have fully delivered before opening the rejection silence window.
+    _wait_pair_push(pair, "new_tip_header", lambda p: p["hash"] == tpl2["parent_hash"])
+    _wait_pair_push(
+        pair, "new_tip_block", lambda p: p["header"]["hash"] == tpl2["parent_hash"]
+    )
     pair.ws_cli.drain_pushes()
     pair.tcp_cli.drain_pushes()
+    starts = (len(pair.ws_cli.all_pushes), len(pair.tcp_cli.all_pushes))
+
     tip_before = client.get_tip_block_number()
-    rej = client.call_full("submit_block", [tpl2["work_id"], oversize_blk])
-    assert_jsonrpc_error(rej, expected_code=-3)
+    assert_jsonrpc_error(
+        client.call_full("submit_block", [tpl2["work_id"], oversize_blk]),
+        expected_code=-3,
+    )
     assert client.get_tip_block_number() == tip_before
 
     sentinel_hash = client.generate_block()
     _, _, ws_sentinel = _wait_pair_push(
         pair, "new_tip_header", lambda p: p["hash"] == sentinel_hash
     )
+    _, _, ws_sentinel_blk = _wait_pair_push(
+        pair, "new_tip_block", lambda p: p["header"]["hash"] == sentinel_hash
+    )
     assert int(ws_sentinel["number"], 16) == tip_before + 1
-    pair.ws_cli.expect_no_push(timeout=0.2, sub_id=pair.ws_ids["new_tip_header"])
-    pair.tcp_cli.expect_no_push(timeout=0.2, sub_id=pair.tcp_ids["new_tip_header"])
+    assert_header_block_pair(ws_sentinel, ws_sentinel_blk)
+    _assert_window_only_sentinel_block(pair, starts, sentinel_hash)
 
 
 @pytest.mark.l1_core
@@ -1054,10 +1096,10 @@ def test_sub_sc_06_slow_consumer_lag_recovery_and_healthy_isolation(
         try:
             for filler_tx in filler_txs:
                 _submit_txs_bypassing_pool(client, [filler_tx])
-            burst_hashes = [client.generate_block() for _ in range(LAG_BURST_BLOCKS)]
+            burst_hashes = generate_distinct_blocks(client, LAG_BURST_BLOCKS)
             _assert_burst_received_zero_drop(pair, burst_hashes)
 
-            sentinel_hash = client.generate_block()
+            sentinel_hash = generate_distinct_blocks(client, 1)[0]
             _assert_slow_tcp_lagged_and_healthy(
                 slow, sub_asserter, sentinel_hash, burst_hashes
             )
@@ -1078,52 +1120,114 @@ def test_sub_sc_06_slow_consumer_lag_recovery_and_healthy_isolation(
 # ---------------------------------------------------------------------------
 
 
-def _assert_fanout_topic_received(
+_FANOUT_VALIDATORS: Dict[str, Callable[[Any], None]] = {
+    "new_tip_header": assert_header_view_schema,
+    "new_tip_block": assert_block_view_schema,
+    "new_transaction": assert_pool_transaction_entry_schema,
+    "proposed_transaction": assert_pool_transaction_entry_schema,
+    "rejected_transaction": assert_rejected_transaction_schema,
+    "log": assert_log_entry_schema,
+}
+
+
+def _assert_fanout_tx_phase_settled(
+    entries: Sequence[Tuple[BaseSubscriptionClient, str, str]],
+    tx_targets: Dict[str, Any],
+    pre_tip_hash: str,
+) -> List[int]:
+    """Wait for tx-phase & pre-burst tip delivery on all 60 conns; return burst window starts."""
+    starts: List[int] = []
+    for cli, topic, sub_id in entries:
+        if topic == "new_tip_header":
+            _wait_decoded_push(cli, sub_id, lambda p, h=pre_tip_hash: p["hash"] == h)
+        elif topic == "new_tip_block":
+            _wait_decoded_push(
+                cli, sub_id, lambda p, h=pre_tip_hash: p["header"]["hash"] == h
+            )
+        elif topic == "new_transaction":
+            for tx_hash in tx_targets["tx_new_hashes"]:
+                _wait_decoded_push(
+                    cli, sub_id, lambda p, h=tx_hash: p["transaction"]["hash"] == h
+                )
+        elif topic == "proposed_transaction":
+            _wait_decoded_push(
+                cli,
+                sub_id,
+                lambda p, h=tx_targets["tx_prop_hash"]: p["transaction"]["hash"] == h,
+            )
+        elif topic == "rejected_transaction":
+            _, payload = _wait_decoded_push(
+                cli,
+                sub_id,
+                lambda p, h=tx_targets["tx_rej_hash"]: p[0]["transaction"]["hash"] == h,
+            )
+            assert_rejected_transaction_schema(payload, expected_type="RBFRejected")
+        elif topic == "log":
+            _wait_decoded_push(cli, sub_id, lambda p, h=pre_tip_hash: h in p["message"])
+        else:
+            raise AssertionError(f"Unexpected topic: {topic!r}")
+        cli.drain_pushes()
+        starts.append(len(cli.all_pushes))
+    return starts
+
+
+def _assert_fanout_burst_window(
     cli: BaseSubscriptionClient,
     topic: str,
     sub_id: str,
-    targets: Dict[str, str],
+    window_spec: Tuple[int, Sequence[str]],
 ) -> None:
-    """Assert a single fanout subscriber received its expected topic event cleanly."""
+    """Validate every frame schema & exact ordered `[h1, h2, h3]` burst window on 1 conn."""
+    win_start, blk_hashes = window_spec
+    expected_list = list(blk_hashes)
     if topic == "new_tip_header":
-        _, payload = _wait_decoded_push(
-            cli, sub_id, lambda p: p["hash"] == targets["blk_hash"]
-        )
-        assert_header_view_schema(payload)
+        for blk_hash in expected_list:
+            _wait_decoded_push(cli, sub_id, lambda p, h=blk_hash: p["hash"] == h)
+        cli.expect_no_push(timeout=0.05, sub_id=sub_id)
     elif topic == "new_tip_block":
-        _, payload = _wait_decoded_push(
-            cli, sub_id, lambda p: p["header"]["hash"] == targets["blk_hash"]
-        )
-        assert_block_view_schema(payload)
-    elif topic == "new_transaction":
-        _, payload = _wait_decoded_push(
-            cli, sub_id, lambda p: p["transaction"]["hash"] == targets["tx_new_hash"]
-        )
-        assert_pool_transaction_entry_schema(payload)
-    elif topic == "proposed_transaction":
-        _, payload = _wait_decoded_push(
-            cli, sub_id, lambda p: p["transaction"]["hash"] == targets["tx_prop_hash"]
-        )
-        assert_pool_transaction_entry_schema(payload)
-    elif topic == "rejected_transaction":
-        _, payload = _wait_decoded_push(
-            cli, sub_id, lambda p: p[0]["transaction"]["hash"] == targets["tx_rej_hash"]
-        )
-        assert_rejected_transaction_schema(payload, expected_type="RBFRejected")
+        for blk_hash in expected_list:
+            _wait_decoded_push(
+                cli, sub_id, lambda p, h=blk_hash: p["header"]["hash"] == h
+            )
+        cli.expect_no_push(timeout=0.05, sub_id=sub_id)
     elif topic == "log":
-        _, payload = _wait_decoded_push(
-            cli, sub_id, lambda p: targets["blk_hash"] in p["message"]
-        )
-        assert_log_entry_schema(payload)
-    else:
-        raise AssertionError(f"Unexpected topic: {topic!r}")
+        for blk_hash in expected_list:
+            _wait_decoded_push(
+                cli,
+                sub_id,
+                lambda p, h=blk_hash: p.get("target") == "ckb_chain::verify"
+                and f"hash: {h}" in p["message"],
+            )
+
     assert_no_cross_subscription_leak(cli.all_pushes, allowed_sub_ids=[sub_id])
+    validator = _FANOUT_VALIDATORS[topic]
+    for frame in cli.all_pushes:
+        validator(decode_push_frame(frame, sub_id).payload)
+
+    window_payloads = [
+        decode_push_frame(frame, sub_id).payload for frame in cli.all_pushes[win_start:]
+    ]
+    if topic == "new_tip_header":
+        actual = [p["hash"] for p in window_payloads]
+        assert actual == expected_list, f"Header burst mismatch: {actual}"
+    elif topic == "new_tip_block":
+        actual = [p["header"]["hash"] for p in window_payloads]
+        assert actual == expected_list, f"Block burst mismatch: {actual}"
+    elif topic == "log":
+        seen_verify = [
+            blk_hash
+            for p in window_payloads
+            if p.get("target") == "ckb_chain::verify"
+            for blk_hash in expected_list
+            if f"hash: {blk_hash}" in p.get("message", "")
+        ]
+        assert seen_verify == expected_list, f"Log burst mismatch: {seen_verify}"
 
 
-def _drive_six_topic_fanout_events(
+def _drive_six_topic_fanout_tx_phase(
     client: RPCClient, pool: ScaleUtxoPool
-) -> Dict[str, str]:
-    """Trigger all 6 subscription topics and return target hashes for fanout verification."""
+) -> Dict[str, Any]:
+    """Trigger all tx-pool fanout events and return target tx hashes & pre-burst tip."""
     tx_prop, tx_prop_hash = _make_secp_tx(pool.dev_ctx, pool.pop_secp(), 5_000)
     assert_jsonrpc_result(
         client.call_full("send_transaction", [tx_prop, "passthrough"])
@@ -1147,16 +1251,15 @@ def _drive_six_topic_fanout_events(
             [build_rbf_replacement_tx(rbf_params, new_fee=50_000), "passthrough"],
         )
     )
-    tx_extra, _ = _make_secp_tx(pool.dev_ctx, pool.pop_secp(), 5_000)
+    tx_extra, tx_extra_hash = _make_secp_tx(pool.dev_ctx, pool.pop_secp(), 5_000)
     assert_jsonrpc_result(
         client.call_full("send_transaction", [tx_extra, "passthrough"])
     )
-    last_blk_hash = [client.generate_block() for _ in range(3)][-1]
     return {
-        "blk_hash": last_blk_hash,
-        "tx_new_hash": tx_new_hash,
+        "tx_new_hashes": [tx_prop_hash, tx_old_hash, tx_new_hash, tx_extra_hash],
         "tx_prop_hash": tx_prop_hash,
         "tx_rej_hash": tx_old_hash,
+        "pre_tip_hash": client.get_tip_header()["hash"],
     }
 
 
@@ -1176,6 +1279,35 @@ def _open_fanout_connections(
     return entries
 
 
+def _teardown_and_verify_fanout_recovery(
+    entries: Sequence[Tuple[BaseSubscriptionClient, str, str]],
+    sub_golden_node: SubNodeHandle,
+    sub_asserter: SubscriptionAsserter,
+) -> None:
+    """Unsubscribe half, close half, verify fresh subs & zero residual pushes."""
+    for cli, _, sub_id in entries[:30]:
+        assert cli.unsubscribe(sub_id) is True
+        cli.drain_pushes()
+    for cli, _, _ in entries[30:]:
+        cli.close()
+
+    with (
+        sub_golden_node.open_ws() as fresh_ws,
+        sub_golden_node.open_tcp() as fresh_tcp,
+    ):
+        pair = _subscribe_pair(fresh_ws, fresh_tcp, ("new_tip_header",))
+        sentinel_hash = sub_golden_node.client.generate_block()
+        ws_raw, tcp_raw, _ = _wait_pair_push(
+            pair, "new_tip_header", lambda p: p["hash"] == sentinel_hash
+        )
+        sub_asserter.reconcile_header(ws_raw, pair.ws_ids["new_tip_header"])
+        assert_ws_tcp_parity([ws_raw], [tcp_raw], topic="new_tip_header")
+
+    for cli, _, sub_id in entries[:30]:
+        cli.expect_no_push(timeout=0.05, sub_id=sub_id)
+    _clear_tx_pool(sub_golden_node.client)
+
+
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("SUB-SC-07")
 def test_sub_sc_07_60_connections_6_topic_fanout_and_cleanup(
@@ -1186,33 +1318,16 @@ def test_sub_sc_07_60_connections_6_topic_fanout_and_cleanup(
     """60 concurrent connections (30 WS + 30 TCP) across 6 topics fan out & recycle cleanly."""
     with ExitStack() as stack:
         entries = _open_fanout_connections(stack, sub_golden_node)
-        targets = _drive_six_topic_fanout_events(
+        tx_targets = _drive_six_topic_fanout_tx_phase(
             sub_golden_node.client, scale_utxo_pool
         )
-        for cli, topic, sub_id in entries:
-            _assert_fanout_topic_received(cli, topic, sub_id, targets)
-
-        for cli, _, sub_id in entries[:30]:
-            assert cli.unsubscribe(sub_id) is True
-            cli.drain_pushes()
-        for cli, _, _ in entries[30:]:
-            cli.close()
-
-        with (
-            sub_golden_node.open_ws() as fresh_ws,
-            sub_golden_node.open_tcp() as fresh_tcp,
-        ):
-            pair = _subscribe_pair(fresh_ws, fresh_tcp, ("new_tip_header",))
-            sentinel_hash = sub_golden_node.client.generate_block()
-            ws_raw, tcp_raw, _ = _wait_pair_push(
-                pair, "new_tip_header", lambda p: p["hash"] == sentinel_hash
-            )
-            sub_asserter.reconcile_header(ws_raw, pair.ws_ids["new_tip_header"])
-            assert_ws_tcp_parity([ws_raw], [tcp_raw], topic="new_tip_header")
-
-        for cli, _, sub_id in entries[:30]:
-            cli.expect_no_push(timeout=0.05, sub_id=sub_id)
-        _clear_tx_pool(sub_golden_node.client)
+        win_starts = _assert_fanout_tx_phase_settled(
+            entries, tx_targets, tx_targets["pre_tip_hash"]
+        )
+        blk_hashes = generate_distinct_blocks(sub_golden_node.client, 3)
+        for (cli, topic, sub_id), start_idx in zip(entries, win_starts):
+            _assert_fanout_burst_window(cli, topic, sub_id, (start_idx, blk_hashes))
+        _teardown_and_verify_fanout_recovery(entries, sub_golden_node, sub_asserter)
 
 
 # ---------------------------------------------------------------------------
@@ -1244,6 +1359,21 @@ def _assert_only_overtaking_and_sentinel(
             assert skipped not in hdr_hashes and skipped not in blk_hashes
 
 
+def _assert_reorg_chain_replaced(
+    client: RPCClient,
+    base_height: int,
+    fork_a: Sequence[str],
+    fork_b: Sequence[str],
+) -> None:
+    """Assert `fork_b` replaced `fork_a` on the canonical chain and `fork_a` was detached."""
+    for offset, expected_b in enumerate(fork_b, start=1):
+        assert (
+            client.get_header_by_number(hex(base_height + offset))["hash"] == expected_b
+        )
+    for rolled_back_a in fork_a:
+        assert client.get_block(rolled_back_a) is None
+
+
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-SUB-05")
 @pytest.mark.atomic_ids("SUB-ST-08")
@@ -1261,32 +1391,40 @@ def test_sub_st_08_dual_node_reorg_skips_intermediate_fork_blocks(
     - Flip the single-push assertion if upstream ever emits intermediate reorg branch blocks.
     """
     node_a, node_b = sub_dual_nodes
-    asserter_a = SubscriptionAsserter(node_a.client)
-    base_height = node_a.client.get_tip_block_number()
-    assert node_b.client.get_tip_block_number() == base_height
+    ancestor_hdr = node_a.client.get_tip_header()
+    common_ancestor = ancestor_hdr["hash"]
+    base_height = int(ancestor_hdr["number"], 16)
+    assert node_b.client.get_tip_header()["hash"] == common_ancestor
 
     _disconnect_sub_pair(node_a, node_b)
-    for _ in range(2):
-        node_a.client.generate_block()
-    fork_b = [node_b.client.generate_block() for _ in range(3)]
+    fork_a = generate_distinct_blocks(node_a.client, 2)
+    fork_b = generate_distinct_blocks(node_b.client, 3)
     assert node_a.client.get_tip_block_number() == base_height + 2
     assert node_b.client.get_tip_block_number() == base_height + 3
+    assert node_a.client.get_header(fork_a[0])["parent_hash"] == common_ancestor
+    assert node_b.client.get_header(fork_b[0])["parent_hash"] == common_ancestor
+    assert fork_b[0] != fork_a[0] and set(fork_a).isdisjoint(set(fork_b))
+    assert node_a.client.get_header_by_number(hex(base_height + 1))["hash"] == fork_a[0]
+    assert node_a.client.get_header_by_number(hex(base_height + 2))["hash"] == fork_a[1]
 
     with node_a.open_ws(timeout=20.0) as ws_a, node_a.open_tcp(timeout=20.0) as tcp_a:
         pair = _subscribe_pair(ws_a, tcp_a, ("new_tip_header", "new_tip_block"))
         _reconnect_and_wait_sync(node_b, node_a)
 
-        _, hdr_p, _ = _reconcile_pair_block(pair, asserter_a, fork_b[2])
+        _, hdr_p, _ = _reconcile_pair_block(
+            pair, SubscriptionAsserter(node_a.client), fork_b[2]
+        )
         sentinel_hash = node_a.client.generate_block()
         _wait_pair_push(pair, "new_tip_header", lambda p: p["hash"] == sentinel_hash)
         _wait_pair_push(
             pair, "new_tip_block", lambda p: p["header"]["hash"] == sentinel_hash
         )
         _assert_only_overtaking_and_sentinel(
-            pair, [fork_b[2], sentinel_hash], fork_b[:2]
+            pair, [fork_b[2], sentinel_hash], [*fork_b[:2], *fork_a]
         )
         assert int(hdr_p["number"], 16) == base_height + 3
 
+    _assert_reorg_chain_replaced(node_a.client, base_height, fork_a, fork_b)
     _reconnect_and_wait_sync(node_a, node_b)
 
 

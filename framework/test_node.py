@@ -9,7 +9,6 @@ from framework.util import (
 from framework.config import get_tmp_path, CKB_DEFAULT_CONFIG, CKB_MINER_CONFIG
 from framework.rpc import RPCClient
 import shutil
-import telnetlib
 from websocket import create_connection, WebSocket
 import os
 
@@ -227,6 +226,18 @@ class CkbNode:
 
         self.start()
 
+    def _docker_extra_port_flags(self):
+        port_flags = []
+        ws_addr = self.ckb_config.get("ckb_ws_listen_address")
+        if ws_addr is not None:
+            ws_port = ws_addr.split(":")[-1]
+            port_flags.append(f"-p {ws_port}:{ws_port}")
+        tcp_addr = self.ckb_config.get("ckb_tcp_listen_address")
+        if tcp_addr is not None:
+            tcp_port = tcp_addr.split(":")[-1]
+            port_flags.append(f"-p {tcp_port}:{tcp_port}")
+        return f" {' '.join(port_flags)}" if port_flags else ""
+
     def start(self):
         time.sleep(1)
         if DOCKER and self.ckb_config_path == CkbNodeConfigPath.CURRENT_TEST:
@@ -237,17 +248,9 @@ class CkbNode:
             #     f"docker run  -p {p2p_port}:{p2p_port}  -p {rpc_port}:{rpc_port} --add-host=host.docker.internal:host-gateway  -v {self.ckb_dir}:/var/lib/ckb nervos/ckb:v0.202.0-rc1  run -C /var/lib/ckb "
             #     f"--indexer  --skip-spec-check > {self.ckb_dir}/node.log 2>&1 &"
             # )
-            if self.ckb_config.get("ckb_ws_listen_address") != None:
-                ws_port = self.ckb_config["ckb_ws_listen_address"].split(":")[-1]
-                tcp_port = self.ckb_config["ckb_tcp_listen_address"].split(":")[-1]
-                self.ckb_pid = run_command(
-                    f"docker run --name {self.ckb_dir.split('/')[-1]} -p {p2p_port}:{p2p_port}  -p {rpc_port}:{rpc_port} -p {ws_port}:{ws_port} -p {tcp_port}:{tcp_port} --network my-network -v {self.ckb_dir}:/var/lib/ckb {DOCKER_CKB_VERSION}  run -C /var/lib/ckb "
-                    f"--indexer  --skip-spec-check > {self.ckb_dir}/node.log 2>&1 &"
-                )
-                time.sleep(3)
-                return
+            extra_ports = self._docker_extra_port_flags()
             self.ckb_pid = run_command(
-                f"docker run --name {self.ckb_dir.split('/')[-1]} -p {p2p_port}:{p2p_port}  -p {rpc_port}:{rpc_port} --network my-network -v {self.ckb_dir}:/var/lib/ckb {DOCKER_CKB_VERSION}  run -C /var/lib/ckb "
+                f"docker run --name {self.ckb_dir.split('/')[-1]} -p {p2p_port}:{p2p_port}  -p {rpc_port}:{rpc_port}{extra_ports} --network my-network -v {self.ckb_dir}:/var/lib/ckb {DOCKER_CKB_VERSION}  run -C /var/lib/ckb "
                 f"--indexer  --skip-spec-check > {self.ckb_dir}/node.log 2>&1 &"
             )
             time.sleep(3)
@@ -280,17 +283,9 @@ class CkbNode:
             #     f"docker run  -p {p2p_port}:{p2p_port}  -p {rpc_port}:{rpc_port} --add-host=host.docker.internal:host-gateway  -v {self.ckb_dir}:/var/lib/ckb nervos/ckb:v0.202.0-rc1  run -C /var/lib/ckb "
             #     f"--indexer  --skip-spec-check > {self.ckb_dir}/node.log 2>&1 &"
             # )
-            if self.ckb_config.get("ckb_ws_listen_address") != None:
-                ws_port = self.ckb_config["ckb_ws_listen_address"].split(":")[-1]
-                tcp_port = self.ckb_config["ckb_tcp_listen_address"].split(":")[-1]
-                self.ckb_pid = run_command(
-                    f"docker run --name {self.ckb_dir.split('/')[-1]} -p {p2p_port}:{p2p_port}  -p {rpc_port}:{rpc_port} -p {ws_port}:{ws_port} -p {tcp_port}:{tcp_port} -v {self.ckb_dir}:/var/lib/ckb {DOCKER_CKB_VERSION}  run -C /var/lib/ckb "
-                    f" --rich-indexer  --skip-spec-check > {self.ckb_dir}/node.log 2>&1 &"
-                )
-                time.sleep(3)
-                return
+            extra_ports = self._docker_extra_port_flags()
             self.ckb_pid = run_command(
-                f"docker run --name {self.ckb_dir.split('/')[-1]} -p {p2p_port}:{p2p_port}  -p {rpc_port}:{rpc_port} -v {self.ckb_dir}:/var/lib/ckb {DOCKER_CKB_VERSION}  run -C /var/lib/ckb "
+                f"docker run --name {self.ckb_dir.split('/')[-1]} -p {p2p_port}:{p2p_port}  -p {rpc_port}:{rpc_port}{extra_ports} -v {self.ckb_dir}:/var/lib/ckb {DOCKER_CKB_VERSION}  run -C /var/lib/ckb "
                 f"  --rich-indexer --skip-spec-check > {self.ckb_dir}/node.log 2>&1 &"
             )
             time.sleep(3)
@@ -411,14 +406,22 @@ class CkbNode:
     def version(self):
         pass
 
-    def subscribe_telnet(self, topic, other_url=None) -> telnetlib.Telnet:
-        # new_tip_header | new_tip_block | new_transaction | proposed_transaction | rejected_transaction
-        if "ckb_tcp_listen_address" not in self.ckb_config.keys():
-            raise Exception("not set ckb_ws_listen_address")
-        ckb_tcp_listen_address = self.ckb_config["ckb_tcp_listen_address"]
-        ckb_tcp_listen_address = ckb_tcp_listen_address.replace("0.0.0.0", "127.0.0.1")
+    def subscribe_telnet(self, topic, other_url=None):
+        # new_tip_header | new_tip_block | new_transaction | proposed_transaction | rejected_transaction | log
+        if other_url is None and "ckb_tcp_listen_address" not in self.ckb_config:
+            raise Exception("not set ckb_tcp_listen_address")
         if other_url is not None:
             ckb_tcp_listen_address = other_url
+        else:
+            ckb_tcp_listen_address = self.ckb_config["ckb_tcp_listen_address"]
+        ckb_tcp_listen_address = ckb_tcp_listen_address.replace("0.0.0.0", "127.0.0.1")
+        try:
+            import telnetlib  # pylint: disable=import-outside-toplevel,deprecated-module
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "telnetlib was removed in Python 3.13; use "
+                "framework.subscription_client.TcpSubscriptionClient instead"
+            ) from exc
         # get host
         host = ckb_tcp_listen_address.split(":")[0]
         # get port

@@ -58,8 +58,13 @@ from framework.light_fixture import (
 from framework.subscription_asserter import (
     ALL_TOPICS,
     SubscriptionAsserter,
+    assert_block_view_schema,
     assert_header_block_pair,
+    assert_header_view_schema,
+    assert_log_entry_schema,
     assert_no_cross_subscription_leak,
+    assert_pool_transaction_entry_schema,
+    assert_rejected_transaction_schema,
     assert_subscription_id,
     assert_ws_tcp_parity,
     decode_push_frame,
@@ -76,6 +81,7 @@ from test_cases.subscription_v2.conftest import (
     SubNodeHandle,
     SubNodeSpec,
     connect_and_sync_sub_pair,
+    generate_distinct_blocks,
 )
 
 pytestmark = [pytest.mark.domain_subscription]
@@ -478,8 +484,7 @@ def test_header_and_block_1to1_schema_and_http_reconcile(sub_env: SubTopicEnv) -
     with _ws_tcp_pair(sub_env.handle, ("new_tip_header", "new_tip_block")) as pair:
         mined_hashes = [
             mine_block(client),
-            client.generate_block(),
-            client.generate_block(),
+            *generate_distinct_blocks(client, 2),
         ]
         last_hdr: Dict[str, Any] = {}
         for expected_hash in mined_hashes:
@@ -632,9 +637,10 @@ def test_header_and_block_silent_boundaries_and_process_without_verify(
     pbwv_input["header"]["nonce"] = "0x3"
 
     with _ws_tcp_pair(sub_env.handle, ("new_tip_header", "new_tip_block")) as pair:
-        # 1. Duplicate tip block -> silent
+        # 1. Duplicate tip block -> idempotent result matching main_hash, tip unchanged, silent
         dup_resp = client.call_full("submit_block", [tpl["work_id"], blk_main])
-        assert "result" in dup_resp or "error" in dup_resp
+        assert assert_jsonrpc_result(dup_resp) == main_hash
+        assert client.get_tip_header()["hash"] == main_hash
 
         # 2. Equal-height sidechain/uncle block (new_best_block == false) -> silent
         side_hash = client.submit_block(tpl["work_id"], blk_side)
@@ -762,10 +768,24 @@ def test_new_and_proposed_transaction_oracle_dual_paths_and_window_expiry(
             _pred_pool_tx_hash(tx_a.tx_hash),
         )
         assert prop1["timestamp"] == orig_ts
+        pair.expect_silent("proposed_transaction", timeout=0.25)
+        ws_prop_after_p1 = sum(
+            1
+            for f in pair.ws_client.all_pushes
+            if f["params"]["subscription"] == pair.ws_ids["proposed_transaction"]
+        )
+        tcp_prop_after_p1 = sum(
+            1
+            for f in pair.tcp_client.all_pushes
+            if f["params"]["subscription"] == pair.tcp_ids["proposed_transaction"]
+        )
+        assert ws_prop_after_p1 == 1 and tcp_prop_after_p1 == 1
+        pair.drain_all()
 
         _mine_until_entry_status(client, tx_a.tx_hash, "pending")
         pair.expect_silent("new_transaction", timeout=0.3)
         pair.expect_silent("rejected_transaction", timeout=0.3)
+        pair.expect_silent("proposed_transaction", timeout=0.2)
 
         _mine_until_entry_status(
             client,
@@ -780,11 +800,34 @@ def test_new_and_proposed_transaction_oracle_dual_paths_and_window_expiry(
             _pred_pool_tx_hash(tx_a.tx_hash),
         )
         assert prop2["timestamp"] == orig_ts
+        pair.expect_silent("proposed_transaction", timeout=0.25)
+        assert (
+            sum(
+                1
+                for f in pair.ws_client.all_pushes
+                if f["params"]["subscription"] == pair.ws_ids["proposed_transaction"]
+            )
+            == ws_prop_after_p1 + 1
+            == 2
+        )
+        assert (
+            sum(
+                1
+                for f in pair.tcp_client.all_pushes
+                if f["params"]["subscription"] == pair.tcp_ids["proposed_transaction"]
+            )
+            == tcp_prop_after_p1 + 1
+            == 2
+        )
 
         # Path B: pre-proposed past closest -> enters Proposed directly (no new_transaction)
         tx_b = sub_env.make_tx(sub_env.take_utxo(), fee=6_000, data="0x3344")
         _propose_tx_past_closest(client, tx_b.tx_hash)
         pair.drain_all()
+        path_b_starts = (
+            len(pair.ws_client.all_pushes),
+            len(pair.tcp_client.all_pushes),
+        )
         assert client.send_transaction(tx_b.tx_dict, "passthrough") == tx_b.tx_hash
         assert (
             client.get_pool_tx_detail_info(tx_b.tx_hash)["entry_status"] == "proposed"
@@ -795,10 +838,28 @@ def test_new_and_proposed_transaction_oracle_dual_paths_and_window_expiry(
             "proposed_transaction",
             _pred_pool_tx_hash(tx_b.tx_hash),
         )
+        _assert_proposed_hashes_since(pair, path_b_starts, [tx_b.tx_hash])
         pair.expect_silent("new_transaction", timeout=0.3)
         pair.expect_silent("rejected_transaction", timeout=0.1)
 
     _clear_pool_and_wait(client)
+
+
+def _assert_proposed_hashes_since(
+    pair: DualSubPair, starts: Tuple[int, int], expected_hashes: List[str]
+) -> None:
+    """Assert WS & TCP `proposed_transaction` arrivals since `starts` equal `expected_hashes`."""
+    pair.expect_silent("proposed_transaction", timeout=0.25)
+    for cli, start_idx, sid in (
+        (pair.ws_client, starts[0], pair.ws_ids["proposed_transaction"]),
+        (pair.tcp_client, starts[1], pair.tcp_ids["proposed_transaction"]),
+    ):
+        actual = [
+            parse_push_payload(f, expected_sub_id=sid)["transaction"]["hash"]
+            for f in cli.all_pushes[start_idx:]
+            if f["params"]["subscription"] == sid
+        ]
+        assert actual == expected_hashes, f"Expected {expected_hashes}, got {actual}"
 
 
 def _verify_orphan_entry_silence_and_wakeup(
@@ -1085,14 +1146,54 @@ def _build_rbf_pair_tx(
     return tx_dict, calc_tx_hash(tx_dict)
 
 
+def _assert_rbf_window_counts_and_parity(
+    pair: DualSubPair,
+    starts: Tuple[int, int],
+    expected_rej_hashes: Set[str],
+    expected_new_hash: str,
+) -> None:
+    """Assert exact RBF window cardinality (2 rejected + 1 new) & WS/TCP ordered parity."""
+    pair.expect_silent("rejected_transaction", timeout=0.25)
+    pair.expect_silent("new_transaction", timeout=0.25)
+    ws_win = pair.ws_client.all_pushes[starts[0] :]
+    tcp_win = pair.tcp_client.all_pushes[starts[1] :]
+    ws_rej = [
+        f
+        for f in ws_win
+        if f["params"]["subscription"] == pair.ws_ids["rejected_transaction"]
+    ]
+    tcp_rej = [
+        f
+        for f in tcp_win
+        if f["params"]["subscription"] == pair.tcp_ids["rejected_transaction"]
+    ]
+    ws_new = [
+        f
+        for f in ws_win
+        if f["params"]["subscription"] == pair.ws_ids["new_transaction"]
+    ]
+    tcp_new = [
+        f
+        for f in tcp_win
+        if f["params"]["subscription"] == pair.tcp_ids["new_transaction"]
+    ]
+    assert len(ws_rej) == 2 and len(tcp_rej) == 2
+    assert len(ws_new) == 1 and len(tcp_new) == 1
+    assert {
+        parse_push_payload(f)[0]["transaction"]["hash"] for f in ws_rej
+    } == expected_rej_hashes
+    assert parse_push_payload(ws_new[0])["transaction"]["hash"] == expected_new_hash
+    assert_ws_tcp_parity(ws_rej, tcp_rej, topic="rejected_transaction")
+    assert_ws_tcp_parity(ws_new, tcp_new, topic="new_transaction")
+
+
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-ST-07")
 def test_rbf_descendant_chain_eviction_and_full_view_reconcile(
     sub_env: SubTopicEnv,
 ) -> None:
     """Verify RBF replacing parent->child `A->B` rejects both A & B and submits `A'`."""
-    client = sub_env.client
-    _clear_pool_and_wait(client)
+    _clear_pool_and_wait(sub_env.client)
 
     base_inp = sub_env.take_utxo()
     tx_a = sub_env.make_tx(base_inp, fee=_NORMAL_FEE, data="0x01")
@@ -1104,16 +1205,25 @@ def test_rbf_descendant_chain_eviction_and_full_view_reconcile(
     with _ws_tcp_pair(
         sub_env.handle, ("new_transaction", "rejected_transaction")
     ) as pair:
-        assert client.send_transaction(tx_a.tx_dict, "passthrough") == tx_a.tx_hash
+        assert (
+            sub_env.client.send_transaction(tx_a.tx_dict, "passthrough") == tx_a.tx_hash
+        )
         orig_a = _wait_and_reconcile(
             pair, sub_env.asserter, "new_transaction", _pred_pool_tx_hash(tx_a.tx_hash)
         )
-        assert client.send_transaction(tx_b.tx_dict, "passthrough") == tx_b.tx_hash
+        assert (
+            sub_env.client.send_transaction(tx_b.tx_dict, "passthrough") == tx_b.tx_hash
+        )
         orig_b = _wait_and_reconcile(
             pair, sub_env.asserter, "new_transaction", _pred_pool_tx_hash(tx_b.tx_hash)
         )
 
-        assert client.send_transaction(tx_a_prime, "passthrough") == tx_a_prime_hash
+        pair.drain_all()
+        rbf_starts = (len(pair.ws_client.all_pushes), len(pair.tcp_client.all_pushes))
+        assert (
+            sub_env.client.send_transaction(tx_a_prime, "passthrough")
+            == tx_a_prime_hash
+        )
 
         for old_hash, orig_entry in ((tx_a.tx_hash, orig_a), (tx_b.tx_hash, orig_b)):
             rej_entry, rej_obj = _wait_and_reconcile(
@@ -1126,18 +1236,23 @@ def test_rbf_descendant_chain_eviction_and_full_view_reconcile(
             assert rej_obj["type"] == "RBFRejected"
             assert tx_a_prime_hash in rej_obj["description"]
 
-        _wait_and_reconcile(
-            pair,
-            sub_env.asserter,
-            "new_transaction",
-            _pred_pool_tx_hash(tx_a_prime_hash),
+        assert int(
+            _wait_and_reconcile(
+                pair,
+                sub_env.asserter,
+                "new_transaction",
+                _pred_pool_tx_hash(tx_a_prime_hash),
+            )["timestamp"],
+            16,
+        ) >= max(int(orig_a["timestamp"], 16), int(orig_b["timestamp"], 16))
+        _assert_rbf_window_counts_and_parity(
+            pair, rbf_starts, {tx_a.tx_hash, tx_b.tx_hash}, tx_a_prime_hash
         )
-        raw_pool = client.get_raw_tx_pool(True)
-        assert tx_a.tx_hash not in raw_pool["pending"]
-        assert tx_b.tx_hash not in raw_pool["pending"]
-        assert tx_a_prime_hash in raw_pool["pending"]
+        pending = sub_env.client.get_raw_tx_pool(True)["pending"]
+        assert tx_a.tx_hash not in pending and tx_b.tx_hash not in pending
+        assert tx_a_prime_hash in pending
 
-    _clear_pool_and_wait(client)
+    _clear_pool_and_wait(sub_env.client)
 
 
 # ---------------------------------------------------------------------------
@@ -1242,6 +1357,48 @@ def test_log_topic_hot_update_main_logger_filtering(sub_env: SubTopicEnv) -> Non
         _clear_pool_and_wait(client)
 
 
+def _assert_only_error_logs_in_window(
+    pair: DualSubPair, starts: Tuple[int, int]
+) -> None:
+    """Assert any WS/TCP `log` push in window satisfies schema and has `level == 'error'`."""
+    pair.expect_silent(
+        "log",
+        timeout=0.35,
+        predicate=lambda f: parse_push_payload(f).get("level") != "error",
+    )
+    for cli, start_idx, log_sid in (
+        (pair.ws_client, starts[0], pair.ws_ids["log"]),
+        (pair.tcp_client, starts[1], pair.tcp_ids["log"]),
+    ):
+        for frame in cli.all_pushes[start_idx:]:
+            if frame["params"]["subscription"] == log_sid:
+                entry = parse_push_payload(frame, expected_sub_id=log_sid)
+                assert_log_entry_schema(entry)
+                assert (
+                    entry["level"] == "error"
+                ), f"Non-error log leaked into log topic: {entry!r}"
+
+
+def _verify_extra_logger_removed(
+    sub_env: SubTopicEnv, pair: DualSubPair, extra_name: str, extra_log_path: Path
+) -> None:
+    """Delete `extra_name` via `set_extra_logger(name, None)` and confirm logging stops."""
+    del_resp = sub_env.client.call_full("set_extra_logger", [extra_name, None])
+    assert "error" not in del_resp, f"set_extra_logger delete failed: {del_resp!r}"
+    assert del_resp["result"] is None
+    pair.drain_all()
+    h_after = sub_env.client.generate_block()
+    num_after = int(_get_header(sub_env.client, h_after)["number"], 16)
+    _wait_and_reconcile(pair, sub_env.asserter, "new_tip_header")
+    _wait_and_reconcile(
+        pair, sub_env.asserter, "log", _pred_log_block(num_after, h_after)
+    )
+    after_needle = f"block: {num_after}, hash: {h_after}"
+    assert after_needle not in extra_log_path.read_text(
+        encoding="utf-8", errors="ignore"
+    ), f"Removed extra logger still wrote {after_needle!r}"
+
+
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-OUT-22")
 def test_log_topic_extra_logger_isolation_and_output_independence(
@@ -1263,6 +1420,10 @@ def test_log_topic_extra_logger_isolation_and_output_independence(
                 client.call_full("set_extra_logger", [extra_name, {"filter": "info"}])
             )
             pair.drain_all()
+            iso_starts = (
+                len(pair.ws_client.all_pushes),
+                len(pair.tcp_client.all_pushes),
+            )
 
             h_iso = client.generate_block()
             num_iso = int(_get_header(client, h_iso)["number"], 16)
@@ -1277,9 +1438,7 @@ def test_log_topic_extra_logger_isolation_and_output_independence(
                 interval=0.05,
                 desc=f"extra logger {extra_name}.log recorded {needle}",
             )
-            pair.expect_silent(
-                "log", timeout=0.35, predicate=_pred_log_block(num_iso, h_iso)
-            )
+            _assert_only_error_logs_in_window(pair, iso_starts)
 
             # 2 & 3. to_stdout=False, to_file=False, color=False/True -> clean ANSI-free pushes
             for color_flag in (False, True):
@@ -1303,8 +1462,14 @@ def test_log_topic_extra_logger_isolation_and_output_independence(
                 _wait_and_reconcile(
                     pair, sub_env.asserter, "log", _pred_log_block(num_blk, h_blk)
                 )
+
+            # 4. Removing extra logger via `set_extra_logger(name, null)` stops extra log writes
+            _verify_extra_logger_removed(sub_env, pair, extra_name, extra_log_path)
     finally:
-        client.call_full("remove_extra_logger", [extra_name])
+        cleanup_resp = client.call_full("set_extra_logger", [extra_name, None])
+        assert (
+            "error" not in cleanup_resp
+        ), f"cleanup extra logger failed: {cleanup_resp!r}"
         _restore_main_logger(client)
 
 
@@ -1313,10 +1478,89 @@ def test_log_topic_extra_logger_isolation_and_output_independence(
 # ---------------------------------------------------------------------------
 
 
+def _validate_channel_topic_routing(
+    pushes: Sequence[Dict[str, Any]],
+    sub_ids: Dict[str, str],
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Verify every frame's inner schema matches its `sub_id -> topic`, grouped by topic."""
+    id_to_topic = {sid: topic for topic, sid in sub_ids.items()}
+    grouped: Dict[str, List[Dict[str, Any]]] = {topic: [] for topic in sub_ids}
+    validators: Dict[str, Callable[[Any], None]] = {
+        "new_tip_header": assert_header_view_schema,
+        "new_tip_block": assert_block_view_schema,
+        "new_transaction": assert_pool_transaction_entry_schema,
+        "proposed_transaction": assert_pool_transaction_entry_schema,
+        "rejected_transaction": assert_rejected_transaction_schema,
+        "log": assert_log_entry_schema,
+    }
+    for frame in pushes:
+        event = decode_push_frame(frame)
+        assert event.sub_id in id_to_topic, f"Unknown sub_id {event.sub_id!r}"
+        topic = id_to_topic[event.sub_id]
+        validators[topic](event.payload)
+        grouped[topic].append(frame)
+    return grouped
+
+
+def _slice_logs_to_sentinel(
+    log_frames: Sequence[Dict[str, Any]], sentinel_num: int, sentinel_hash: str
+) -> List[Dict[str, Any]]:
+    """Slice `log_frames` up to and including the `ckb_chain::verify` sentinel block log."""
+    needle = f"block: {sentinel_num}, hash: {sentinel_hash}"
+    for idx, frame in enumerate(log_frames):
+        payload = parse_push_payload(frame)
+        if payload.get("target") == "ckb_chain::verify" and needle in payload.get(
+            "message", ""
+        ):
+            return list(log_frames[: idx + 1])
+    raise AssertionError(f"Sentinel log {needle!r} not found in {len(log_frames)} logs")
+
+
+def _assert_six_topic_window_parity(
+    pair: DualSubPair, sentinel_num: int, sentinel_hash: str
+) -> None:
+    """Assert zero cross-topic misrouting & exact WS/TCP cardinality/sequence parity."""
+    assert_no_cross_subscription_leak(
+        pair.ws_client.all_pushes,
+        allowed_sub_ids=pair.ws_ids.values(),
+        forbidden_sub_ids=pair.tcp_ids.values(),
+    )
+    assert_no_cross_subscription_leak(
+        pair.tcp_client.all_pushes,
+        allowed_sub_ids=pair.tcp_ids.values(),
+        forbidden_sub_ids=pair.ws_ids.values(),
+    )
+    ws_grouped = _validate_channel_topic_routing(pair.ws_client.all_pushes, pair.ws_ids)
+    tcp_grouped = _validate_channel_topic_routing(
+        pair.tcp_client.all_pushes, pair.tcp_ids
+    )
+    for topic in (
+        "new_tip_header",
+        "new_tip_block",
+        "new_transaction",
+        "proposed_transaction",
+        "rejected_transaction",
+    ):
+        assert len(ws_grouped[topic]) == len(tcp_grouped[topic]) >= 1, (
+            f"WS/TCP cardinality mismatch on {topic}: "
+            f"ws={len(ws_grouped[topic])} tcp={len(tcp_grouped[topic])}"
+        )
+        assert_ws_tcp_parity(ws_grouped[topic], tcp_grouped[topic], topic=topic)
+    assert len(ws_grouped["new_transaction"]) == 2
+    assert len(ws_grouped["proposed_transaction"]) == 1
+    assert len(ws_grouped["rejected_transaction"]) == 1
+    assert len(ws_grouped["new_tip_header"]) == len(ws_grouped["new_tip_block"])
+
+    ws_logs = _slice_logs_to_sentinel(ws_grouped["log"], sentinel_num, sentinel_hash)
+    tcp_logs = _slice_logs_to_sentinel(tcp_grouped["log"], sentinel_num, sentinel_hash)
+    assert len(ws_logs) == len(tcp_logs) >= 1
+    assert_ws_tcp_parity(ws_logs, tcp_logs, topic="log")
+
+
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-ST-05")
 def test_ws_and_tcp_full_six_topic_synchronized_parity(sub_env: SubTopicEnv) -> None:
-    """Verify WS and TCP receive identical decoded payloads across all 6 topics in lockstep."""
+    """Verify WS and TCP receive identical decoded payloads & exact counts across all 6 topics."""
     client = sub_env.client
     _clear_pool_and_wait(client)
     _restore_main_logger(client)
@@ -1335,8 +1579,6 @@ def test_ws_and_tcp_full_six_topic_synchronized_parity(sub_env: SubTopicEnv) -> 
         )
 
         # 2. proposed_transaction + new_tip_header + new_tip_block + log
-        for topic in ("new_tip_header", "new_tip_block", "log"):
-            pair.drain_all(topic)
         _mine_until_entry_status(
             client,
             tx1.tx_hash,
@@ -1369,7 +1611,7 @@ def test_ws_and_tcp_full_six_topic_synchronized_parity(sub_env: SubTopicEnv) -> 
             pair, sub_env.asserter, "log", _pred_log_block(tip_num, tip_hash)
         )
 
-        # 3. rejected_transaction (RBF replace proposed tx1 -> tx2)
+        # 3. rejected_transaction + new_transaction (RBF replace proposed tx1 -> tx2)
         tx2 = sub_env.make_tx(base_inp, fee=_RBF_FEE, data="0x66")
         assert client.send_transaction(tx2.tx_dict, "passthrough") == tx2.tx_hash
         _wait_and_reconcile(
@@ -1378,17 +1620,32 @@ def test_ws_and_tcp_full_six_topic_synchronized_parity(sub_env: SubTopicEnv) -> 
             "rejected_transaction",
             _pred_rejected_tx_hash(tx1.tx_hash),
         )
+        _wait_and_reconcile(
+            pair, sub_env.asserter, "new_transaction", _pred_pool_tx_hash(tx2.tx_hash)
+        )
 
-        assert_no_cross_subscription_leak(
-            pair.ws_client.all_pushes,
-            allowed_sub_ids=pair.ws_ids.values(),
-            forbidden_sub_ids=pair.tcp_ids.values(),
+        # 4. Close the full observation window with an empty sentinel block
+        sentinel_hash = mine_block(
+            client,
+            BlockBuildOptions(include_transactions=False, include_proposals=False),
         )
-        assert_no_cross_subscription_leak(
-            pair.tcp_client.all_pushes,
-            allowed_sub_ids=pair.tcp_ids.values(),
-            forbidden_sub_ids=pair.ws_ids.values(),
+        sentinel_num = int(_get_header(client, sentinel_hash)["number"], 16)
+        _wait_and_reconcile(
+            pair,
+            sub_env.asserter,
+            "new_tip_header",
+            lambda f: parse_push_payload(f).get("hash") == sentinel_hash,
         )
+        _wait_and_reconcile(
+            pair,
+            sub_env.asserter,
+            "new_tip_block",
+            lambda f: parse_push_payload(f)["header"].get("hash") == sentinel_hash,
+        )
+        _wait_and_reconcile(
+            pair, sub_env.asserter, "log", _pred_log_block(sentinel_num, sentinel_hash)
+        )
+        _assert_six_topic_window_parity(pair, sentinel_num, sentinel_hash)
 
     _clear_pool_and_wait(client)
 
