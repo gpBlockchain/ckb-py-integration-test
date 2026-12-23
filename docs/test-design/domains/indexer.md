@@ -304,3 +304,63 @@ flowchart LR
 2. **代码规范零违规**：所有新增 `framework/` 与 `test_cases/indexer_v2/` 代码通过 `.pylintrc`（含 `max-args=5`、`max-line-length=100`），严禁裸 `time.sleep()` 盲等（一律使用 deadline 条件轮询 `wait_for_indexer`）。
 3. **已知缺陷隔离标定**：针对 `FIND-IDX-02`/`04`/`05`/`07`/`08`/`10`/`11`/`13` 等真实源码缺陷的现状锁定用例，必须显式打 `@pytest.mark.known_ckb_bug("FIND-IDX-XX")` 并在 docstring 注明对应 CKB 源码行号与上游修复后的预期断言。
 4. **真节点实跑证据（`prove-it-works`）**：PR 正文必须贴出真实本地 `pytest`（L0/L1/L2）命令、退出码、通过数、执行耗时与 `ckb --version` 输出（零本机路径硬编码）。
+
+---
+
+## 6. Domain 3 实测验收与 `explain-the-number` 耗时基线对比
+
+> **验收归属**：`gpBlockchain/ckb-py-integration-test#88`（`[3.B.8][Impl]`，合入 `rewrite/blackbox-v2`）
+> **实测 CKB 节点版本**：`ckb 0.210.0 (2488774-dirty 2026-11-05)`（经 `CKB_BIN_PATH` 环境变量注入，零本机路径硬编码）
+
+### 6.1 `104 / 104 (100.0%)` 原子点闭环与夹具双射核验
+
+执行 `python3 scripts/check_test_design_matrix.py --strict`（`exit 0`），结果如下：
+
+- `decisions.tsv` 结构校验通过（6 列 TAB 分隔、无空时间戳）；
+- 域 3 `IDX-*` 原子点定义与反标覆盖精确闭合：**`104 / 104 (100.0%)`**，**`0 errors`**、**`0 warnings`**；
+- 7 个可执行套件文件与第 4.2 节蓝图保持 100% 唯一主归属双射：`test_indexer_params_and_protocol.py`（31）+ `test_indexer_filters_and_parity.py`（26）+ `test_indexer_pagination_and_cursor.py`（7）+ `test_indexer_reorg_and_lifecycle.py`（10）+ `test_indexer_scale_and_limits.py`（10）+ `test_indexer_runtime_config_and_pool.py`（11）+ `test_indexer_filters_and_db_config.py`（9）= **104**；
+- 三级分层与第 4.3 节完全一致：**L0 `62 / 104 (59.6%)`** → **L0+L1 `92 / 104 (88.5%)`**（+30）→ **L0+L1+L2 `104 / 104 (100.0%)`**（+12）；
+- 代码质量门禁：`black --check` 17/17 零差异；`pylint --rcfile=.pylintrc --disable=bad-plugin-value` 在 `test_cases/indexer_v2/`、`framework/indexer_asserter.py`、`framework/helper/indexer_builder.py` 与全部 6 个改动存量文件均达 **`10.00/10`**（0 errors）。
+
+### 6.2 分级真节点实跑与全仓回归验收基线
+
+| 验收套件 / 门禁 | 实跑 pytest 命令（均注入 `CKB_BIN_PATH`） | 用例通过数 | 覆盖原子点（占比） | 实测耗时 | 第 5.2 节预算 | 结论 |
+| --- | --- | :---: | :---: | :---: | :---: | :-: |
+| **L0 Smoke 门禁** | `pytest -m "domain_indexer and l0_smoke" -v --durations=15 test_cases/indexer_v2/` | **103 passed**（90 deselected） | **62 / 104**（59.6%） | **45.64s** | ≤ 30s（见 §6.3 归因） | 通过 |
+| **L0 + L1 Core 门禁** | `pytest -m "domain_indexer and (l0_smoke or l1_core)" -v --durations=15 test_cases/indexer_v2/` | **169 passed**（24 deselected） | **92 / 104**（88.5%） | **347.14s**（5m47s） | ≤ 110s（见 §6.3 归因） | 通过 |
+| **全量 L0 + L1 + L2** | `pytest -v --durations=15 test_cases/indexer_v2/` | **193 passed**（0 skipped, 0 xfailed） | **104 / 104**（100.0%） | **389.85s**（6m29s） | ≤ 185s（见 §6.3 归因） | 通过 |
+| **解绑后 4 个存量 RPC 文件** | `pytest -v --durations=15 test_cases/rpc/test_get_cells.py test_cases/rpc/test_get_cells_capacity.py test_cases/rpc/test_get_transactions.py test_cases/rpc/test_rich_indexer_prefix_boundary.py` | **4 passed**（0 skipped） | 存量双后端回归 + 修复 `FIND-IDX-15` | **17.29s** | ≤ 30s | 达标 |
+| **瘦身后配置存量文件** | `pytest -v --durations=0 test_cases/config/test_request_limit.py` | **1 passed** | `request_limit=10` 回归 | **1.86s** | ≤ 10s | 达标 |
+| **域 3 底座 Foundation 套件** | `pytest -v --durations=10 test_cases/framework/test_indexer_foundation.py` | **31 passed** | 底座单测 + 双后端冒烟 | **14.90s** | ≤ 25s | 达标 |
+| **域 1 `node_fixture.py` 兼容收集** | `pytest --collect-only -q test_cases/rpc/test_generate_epochs.py test_cases/rpc/test_get_consensus.py test_cases/rpc/test_get_deployments_info.py` | **3 collected**（0 errors） | 域 1 零破坏兼容 | **0.11s** | — | 零破坏 |
+
+### 6.3 `explain-the-number`：实测耗时构成与预算偏差透明拆解
+
+全量 **193 项**用例（0 SKIP、0 XFAIL，零裸 `time.sleep` 盲等）实测 **389.85s**（L0 **45.64s**、L0+L1 **347.14s**），较早期第 5.2 节估算偏高，全部可由 `--durations=15` 精确归因：
+
+| 耗时分段 | 代表用例（全量 `--durations=15` 实测） | 实测耗时 | 占全量比重 | 根因说明（`explain-the-number`） |
+| --- | --- | :---: | :---: | --- |
+| **1. 极限尺度与 1,000 块裁剪窗口（`FG-IDX-05`）** | `test_idx_sc_07_rocksdb_prune_window_1000_blocks_vs_rich_indexer`（**36.17s**）、`test_idx_sc_03_high_tx_index_full_block_intra_block_chain_spend_and_reorg`（**28.01s**）、`test_idx_sc_02_thousand_outputs_full_block_cross_batch_and_reorg`（**25.82s**）、`test_idx_sc_09_index_tx_pool_100_pending_txs_dead_cells_stress`（**7.46s**） | **97.46s** | **25.0%** | 真实挖满 1,000+ 块跨 RocksDB `prune_interval=1_000` / `keep_num=100` 裁剪窗口、单块 1,050 outputs 跨 SQLite `BATCH_SIZE_THRESHOLD=1000` 批量写入并执行双节点 Reorg、以及 100 笔 pending tx `dead_cells` SQL 压力，属物理链上构造耗时 |
+| **2. 双后端对称 Reorg / Truncate / 重启生命周期（`FG-IDX-04`）** | `test_filtered_blocks_single_consecutive_and_mixed_rollback[rich_indexer]`（**8.88s**）、`[indexer]`（**8.58s**）、`test_graceful_sigterm_restart_preserves_reorg_state_and_incremental_sync[rich_indexer]`（**7.76s**）及 `controlled_reorg` / `truncate` / `mid_pagination_reorg` / `SIGKILL` / `reset-data` 双后端对称执行 | **~82s** | **~21.0%** | 每条破坏性状态机用例均以独立轻双节点对在 RocksDB `Indexer` 与 SQLite `RichIndexer` 两侧对称验证，杜绝跨用例状态污染 |
+| **3. 隔离配置矩阵与 Pool Overlay（`FG-IDX-06` + `FG-IDX-07`）** | `test_index_tx_pool_false_vs_true_and_startup_catchup_gate[indexer]`（**7.33s**）/`[rich_indexer]`（**6.35s**）、`test_cell_filter_valid_rhai_mixed_inputs_and_invalid_syntax[indexer]`（**6.38s**）及 WS/TCP、`request_limit`/`timeout_limit`/`poll_interval`、CLI 互斥、Rhai `block_filter`/`init_tip_hash`/自定义路径/RocksDB 参数/PG 端口拒启 | **~154s** | **~39.5%** | 每次配置组合按需启动独立双后端轻节点（单次启停+同步 15 块约 2–7s），保障配置测试零串扰、零端口冲突、SQLite 文件锁严格隔离 |
+| **4. L0 Smoke 3 模块夹具与 103 项协议/过滤/分页断言（`FG-IDX-01`..`03`）** | `params_and_protocol` setup（**10.82s**）、`pagination_and_cursor` setup（**9.35s**）、`all_ff_prefix_upper_bound` 隔离 setup（**7.64s**）、`filters_and_parity` setup（**6.54s**）；其余 103 项 RPC 断言合计 **~8.9s** | **45.64s**（L0 单独实测） | **~11.7%** | `indexer_golden_pair` 当前为 `scope="module"`，3 个 L0 文件各自冷启 1 对双后端黄金矩阵（~26.7s）+ `FIND-IDX-05` 独立防污染对（~7.64s）；实际 103 项断言仅耗时 **~8.9s**，后续如将只读黄金对提升至 `scope="session"` 可将 L0 直接压至 **< 20s** |
+
+### 6.4 `subtract-before-you-add`：存量重型夹具瘦身实测对比与留存清单
+
+#### （1）4 个存量 `get_cluster_indexer` RPC 文件与 `test_request_limit.py` 解绑前后实测对比
+
+> **迁移前基线说明**：同本机同 `ckb 0.210.0` 下单次 `get_cluster_indexer`（2 节点 / 1,100 块）夹具实测耗时为 **62.96s**（setup 56.06s + teardown 6.90s，详见 [`tx-pool.md` §6.4](tx-pool.md)）；4 个文件串行复用该 `scope="module"` 夹具仅启停建链即需 **~251.8s**（8 节点 / 4,400 块），且因强依赖 `source/ckb-cli` 合约命令在无 `ckb-cli` 环境下 4/4 失败，并存在 3 处 `try/except` 缺 `pytest.fail` 静默误绿（`FIND-IDX-15`）。
+
+| 存量文件 | 迁移前夹具与缺陷 | 迁移前规模 / 基线耗时 | 迁移后夹具（轻量 `indexer_light_node` + 纯 Python） | 迁移后实测耗时与状态 | 量化收益 |
+| --- | --- | --- | --- | --- | --- |
+| `test_cases/rpc/test_get_cells.py` | `get_cluster_indexer` + `ckb-cli` + `try/except` 缺 `pytest.fail` | 2 节点 / 1,100 块（仅夹具 ~62.96s） | 2 轻节点 / 15 块 + `pytest.raises` | **4.37s**（setup 4.11s + call 0.11s + teardown 0.15s，**1 passed**） | 块数 **`-98.6%`**、耗时 **`-93.1%`（14.4×）**、修复 `FIND-IDX-15` |
+| `test_cases/rpc/test_get_cells_capacity.py` | `get_cluster_indexer` + `ckb-cli` + `try/except` 缺 `pytest.fail` | 2 节点 / 1,100 块（仅夹具 ~62.96s） | 2 轻节点 / 15 块 + `pytest.raises` | **5.39s**（setup 5.12s + call 0.12s + teardown 0.15s，**1 passed**） | 块数 **`-98.6%`**、耗时 **`-91.4%`（11.7×）**、修复 `FIND-IDX-15` |
+| `test_cases/rpc/test_get_transactions.py` | `get_cluster_indexer` + `ckb-cli` + `try/except` 误绿 + 死函数 | 2 节点 / 1,100 块（仅夹具 ~62.96s） | 2 轻节点 / 15 块 + `pytest.raises` + 删死函数 | **5.53s**（setup 5.22s + call 0.15s + teardown 0.16s，**1 passed**） | 块数 **`-98.6%`**、耗时 **`-91.2%`（11.4×）**、修复 `FIND-IDX-15` |
+| `test_cases/rpc/test_rich_indexer_prefix_boundary.py` | `get_cluster_indexer`（开 2 节点但仅查 RichIndexer）+ `ckb-cli` | 2 节点 / 1,100 块（仅夹具 ~62.96s） | **1** 轻 RichIndexer 节点 / 15 块 | **1.71s**（setup 1.57s + call 0.08s + teardown 0.06s，**1 passed**） | 节点 `-50%`、块数 **`-98.6%`**、耗时 **`-97.3%`（36.8×）** |
+| **4 个 RPC 文件联合实跑** | **8 节点 / 4,400 块** + `ckb-cli` + 3 处误绿 | **~251.8s（4m12s）**（无 `ckb-cli` 0/4 通过） | **7 节点 / 60 块** + 纯 Python | **17.29s**（**4/4 全绿**） | **块数 -98.6% / 耗时 -93.1%（~14.6× 提速），零 `ckb-cli` 依赖** |
+| `test_cases/config/test_request_limit.py` | 固定端口 8118/8119 + 100 块 + 二次启停 | 1 节点 / 100 块 / 2 次启停 | 1 轻节点 / 20 块 / 1 次启停 + 动态端口 | **1.86s**（setup 1.72s + teardown 0.06s，**1 passed**） | 块数 **`-80.0%`**、支持 `CKB_BIN_PATH` 与动态端口 |
+
+#### （2）`node_fixture.py` 清理与存量专项文件留存裁定
+
+- **`test_cases/rpc/node_fixture.py`**：全部 4 个域 3 文件解绑后，`get_cluster_indexer` 在全仓引用归零并已移除死代码；`get_cluster` 保持 100% 向后兼容，供尚未解绑的域 1 存量 3 文件（`test_generate_epochs.py`、`test_get_consensus.py`、`test_get_deployments_info.py`）无损使用（已通过 `pytest --collect-only` 3/3 零误差验证）。
+- **存量专项回归留存**：`test_cases/rpc/test_rich_indexer_rollback.py`、`test_cases/rpc/test_rich_indexer_mixed_inputs.py`、`test_cases/rpc/test_rich_indexer_state_regressions.py` 按设计原样留存作为历史 PR 专项回归资产；域 3 PR / 发版 / 全量回归门禁统一以 `test_cases/indexer_v2/`（`104 / 104` 原子点）为准。

@@ -702,10 +702,21 @@ def _assert_find_idx_04_rich_loop(
     ), f"FIND-IDX-04 expected offset reset to 2 on same tx_id, got ({tx_id_2}, {offset_2})"
     assert page2["last_cursor"] == page1["last_cursor"] == page3["last_cursor"]
     assert page3["objects"] == page2["objects"]
-    visited = {
-        (obj["io_type"], obj["io_index"]) for obj in page1["objects"] + page2["objects"]
+    target_tx_hash = expected_ungrp[0]["tx_hash"]
+    expected_io_set = {
+        (entry["tx_hash"], entry["io_type"], entry["io_index"])
+        for entry in expected_ungrp
     }
+    assert expected_io_set == {(target_tx_hash, "output", hex(idx)) for idx in range(5)}
+
+    visited = set()
+    for obj in page1["objects"] + page2["objects"]:
+        assert obj["tx_hash"] == target_tx_hash
+        assert obj["io_type"] == "output"
+        assert int(obj["io_index"], 16) in range(5)
+        visited.add((obj["tx_hash"], obj["io_type"], obj["io_index"]))
     assert len(visited) == 4, "First 2 pages should visit 4 distinct cells out of 5"
+    assert visited < expected_io_set
 
     with pytest.raises(AssertionError, match="cursor loop"):
         assert_pagination_complete(

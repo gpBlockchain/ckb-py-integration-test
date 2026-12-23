@@ -39,6 +39,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -353,12 +354,24 @@ def _cell_out_points(
     return [item["out_point"] for item in page["objects"]]
 
 
+_POOL_READY_MARKER = "check_index_tx_pool_ready finished"
+
+
+def _read_node_log_since(node: CkbNode, offset: int) -> str:
+    log_path = Path(node.ckb_dir) / "node.log"
+    if not log_path.is_file():
+        return ""
+    with open(log_path, "rb") as handle:
+        handle.seek(offset)
+        return handle.read().decode("utf-8", errors="ignore")
+
+
 def _count_pool_ready_markers(node: CkbNode) -> int:
     log_path = Path(node.ckb_dir) / "node.log"
     if not log_path.is_file():
         return 0
     return log_path.read_text(encoding="utf-8", errors="ignore").count(
-        "check_index_tx_pool_ready finished"
+        _POOL_READY_MARKER
     )
 
 
@@ -1032,25 +1045,22 @@ def _verify_index_tx_pool_disabled(
     )
 
 
-def _verify_index_tx_pool_startup_gate(
-    indexer_custom_node_factory: Callable[..., CkbNode],
-    backend: str,
-) -> None:
-    """Verify `index_tx_pool=true` subscribes after crossing `node_tip - indexer_tip <= 10`."""
-    node = indexer_custom_node_factory(
-        backend=backend,
-        name=f"fg_idx06_pool_gate_{backend}",
-        premine_blocks=12,
-        index_tx_pool=True,
+def _reset_indexer_store_and_verify_wiped(node: CkbNode, backend: str) -> Path:
+    """Run `ckb reset-data` for `backend` and verify only the indexer store was wiped."""
+    ckb_dir = Path(node.ckb_dir)
+    chain_db_dir = ckb_dir / "data" / "db"
+    target_store_dir = (
+        ckb_dir / "data" / "indexer" / ("store" if backend == "indexer" else "sqlite")
     )
-    rpc = node.getClient()
-    setup = _prepare_pool_overlay_cells(rpc, "gate")
-    tracked_key = _make_lock_key(setup.tracked_lock)
-    assert rpc.get_tip_block_number() > 12
+    sqlite_path = (
+        Path(node.indexer_managed.sqlite_store_path)
+        if backend == "rich_indexer" and node.indexer_managed.sqlite_store_path
+        else None
+    )
+    assert chain_db_dir.is_dir() and target_store_dir.exists()
+    if sqlite_path is not None:
+        assert sqlite_path.is_file()
 
-    managed = node.indexer_managed
-    managed.stop(save_logs=False, clean=False)
-    prior_ready_count = _count_pool_ready_markers(node)
     reset_flag = "--indexer" if backend == "indexer" else "--rich-indexer"
     reset_proc = subprocess.run(
         ["./ckb", "reset-data", reset_flag, "--force"],
@@ -1063,8 +1073,134 @@ def _verify_index_tx_pool_startup_gate(
     assert (
         reset_proc.returncode == 0
     ), f"reset-data {reset_flag} failed:\n{reset_proc.stdout}\n{reset_proc.stderr}"
-    managed.restart_in_place(wait_indexer=True)
+    assert (
+        not target_store_dir.exists()
+    ), f"reset-data {reset_flag} did not remove {target_store_dir}"
+    if sqlite_path is not None:
+        assert not sqlite_path.exists()
+    assert chain_db_dir.is_dir() and any(chain_db_dir.iterdir())
+    return target_store_dir
+
+
+def _assert_pool_gate_not_premature(
+    node: CkbNode,
+    after_reset_offset: int,
+    chain_tip: int,
+    observed_tip: Optional[Dict[str, Any]],
+) -> Optional[int]:
+    """Fail immediately if `index_tx_pool` marks ready while `tip is None` or `lag >= 11`."""
+    if observed_tip is None:
+        assert _POOL_READY_MARKER not in _read_node_log_since(
+            node, after_reset_offset
+        ), "index_tx_pool became ready while indexer_tip is still None"
+        return None
+    tip_num = int(observed_tip["block_number"], 16)
+    assert (
+        tip_num <= chain_tip
+    ), f"indexer_tip {tip_num} unexpectedly exceeded chain_tip {chain_tip}"
+    if chain_tip - tip_num > 10:
+        assert _POOL_READY_MARKER not in _read_node_log_since(
+            node, after_reset_offset
+        ), (
+            f"index_tx_pool became ready prematurely at lag={chain_tip - tip_num} "
+            f"(indexer_tip={tip_num}, chain_tip={chain_tip})"
+        )
+    return tip_num
+
+
+def _wait_indexer_catchup_checking_gate(
+    node: CkbNode,
+    after_reset_offset: int,
+    expected_tip: int,
+    expected_hash: str,
+) -> None:
+    """Poll `get_indexer_tip` to `expected_tip`, rejecting premature pool-ready at `lag >= 11`."""
+    rpc = node.getClient()
+    target_hash = expected_hash.lower()
+
+    def _poll_once() -> bool:
+        tip = assert_jsonrpc_result(rpc.call_full("get_indexer_tip", []))
+        tip_num = _assert_pool_gate_not_premature(
+            node, after_reset_offset, expected_tip, tip
+        )
+        return (
+            tip is not None
+            and tip_num == expected_tip
+            and tip["block_hash"].lower() == target_hash
+        )
+
+    wait_until(
+        _poll_once,
+        timeout=20.0,
+        interval=0.05,
+        desc=f"indexer catchup to #{expected_tip} with lag>10 gate check",
+    )
+
+
+def _assert_restart_log_gate_order(
+    node: CkbNode,
+    backend: str,
+    after_reset_offset: int,
+    chain_tip: int,
+) -> None:
+    """Assert restart log appended into `chain_tip - H <= 10` before pool-ready marker."""
+    restart_log = _read_node_log_since(node, after_reset_offset)
+    ready_pos = restart_log.find(_POOL_READY_MARKER)
+    assert ready_pos != -1, f"Missing {_POOL_READY_MARKER!r} in restart log"
+    log_before_ready = restart_log[:ready_pos]
+    append_label = "Rich-Indexer" if backend == "rich_indexer" else "Indexer"
+    heights = [
+        int(match.group(1))
+        for match in re.finditer(
+            rf"{re.escape(append_label)} append (\d+),", log_before_ready
+        )
+    ]
+    assert heights, (
+        f"Expected at least one '{append_label} append <H>,' log line before "
+        f"{_POOL_READY_MARKER!r} after reset-data"
+    )
+    max_height_before_ready = max(heights)
+    assert chain_tip - max_height_before_ready <= 10, (
+        f"{backend} marked index_tx_pool ready before entering <=10 lag window: "
+        f"max appended height before ready={max_height_before_ready}, "
+        f"chain_tip={chain_tip}"
+    )
+
+
+def _verify_index_tx_pool_startup_gate(
+    indexer_custom_node_factory: Callable[..., CkbNode],
+    backend: str,
+) -> None:
+    """Verify `index_tx_pool=true` subscribes after crossing `node_tip - indexer_tip <= 10`."""
+    node = indexer_custom_node_factory(
+        backend=backend,
+        name=f"fg_idx06_pool_gate_{backend}",
+        premine_blocks=16,
+        index_tx_pool=True,
+    )
+    rpc = node.getClient()
+    setup = _prepare_pool_overlay_cells(rpc, "gate")
+    tracked_key = _make_lock_key(setup.tracked_lock)
+    tip_header = rpc.get_tip_header()
+    expected_tip = int(tip_header["number"], 16)
+    expected_hash = tip_header["hash"]
+    assert expected_tip >= 18
+
+    managed = node.indexer_managed
+    managed.stop(save_logs=False, clean=False)
+    log_path = Path(node.ckb_dir) / "node.log"
+    after_reset_offset = log_path.stat().st_size if log_path.is_file() else 0
+    prior_ready_count = _count_pool_ready_markers(node)
+    target_store_dir = _reset_indexer_store_and_verify_wiped(node, backend)
+
+    managed.restart_in_place(wait_indexer=False)
+    assert rpc.get_tip_block_number() == expected_tip
+    _wait_indexer_catchup_checking_gate(
+        node, after_reset_offset, expected_tip, expected_hash
+    )
+    assert target_store_dir.exists()
     _wait_pool_indexer_ready(node, expected_count=prior_ready_count + 1)
+    _assert_restart_log_gate_order(node, backend, after_reset_offset, expected_tip)
 
     cell = setup.cells["c_commit"]
     assert _out_point_dict(cell) in _cell_out_points(rpc, tracked_key)

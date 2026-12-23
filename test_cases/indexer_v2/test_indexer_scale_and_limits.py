@@ -19,6 +19,7 @@ from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass
 import json
+from pathlib import Path
 import socket
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -274,6 +275,27 @@ def _sync_pair_indexers(
     wait_for_indexer_tip(src_rpc, target_num, target_hash, timeout=timeout)
     wait_for_indexer_tip(dst_rpc, target_num, target_hash, timeout=timeout)
     return target_num, target_hash
+
+
+def _wait_pool_indexer_ready(
+    node: CkbNode, expected_count: int = 1, timeout: float = 15.0
+) -> None:
+    """Wait until `PoolService` logs `check_index_tx_pool_ready finished`."""
+    log_path = Path(node.ckb_dir) / "node.log"
+
+    def _ready_count() -> int:
+        if not log_path.is_file():
+            return 0
+        return log_path.read_text(encoding="utf-8", errors="ignore").count(
+            "check_index_tx_pool_ready finished"
+        )
+
+    wait_until(
+        lambda: _ready_count() >= expected_count,
+        timeout=timeout,
+        interval=0.05,
+        desc=f"index_tx_pool ready marker count >= {expected_count} ({node.ckb_dir})",
+    )
 
 
 def _prepare_fork_node(
@@ -1082,6 +1104,10 @@ def _assert_sc04_65535_mode_behavior(
         backend="indexer",
     )
     assert len(idx_asc_txs["objects"]) == 1
+    idx_tx_entry = idx_asc_txs["objects"][0]
+    assert idx_tx_entry["tx_hash"] == tx_hash
+    assert idx_tx_entry["io_type"] == "output"
+    assert idx_tx_entry["io_index"] == "0x0"
     idx_desc_txs = assert_transactions_page_schema(
         env.indexer_rpc.get_transactions(key_65535, "desc", "0xa", None),
         grouped=False,
@@ -1951,6 +1977,8 @@ def test_idx_sc_09_index_tx_pool_100_pending_txs_dead_cells_stress(
         idx_rpc, dev_ctx, contract, sc09_lock, 150 * SHANNON_PER_CKB
     )
     _sync_pair_indexers(indexer_node, rich_node)
+    _wait_pool_indexer_ready(indexer_node)
+    _wait_pool_indexer_ready(rich_node)
 
     pending_hashes = _submit_100_pending_spends(
         (idx_rpc, rich_rpc), split_tx, sink_lock, contract.cell_dep
