@@ -15,7 +15,7 @@ Provides a unified, thread-safe interface (`TcpSubscriptionClient` and
   avoiding legacy stdlib telnet clients, racy non-blocking reads, and blind sleeps.
 """
 
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 import json
 import re
@@ -24,13 +24,14 @@ import socket
 import struct
 import threading
 import time
-from typing import Any, Callable, Deque, Dict, FrozenSet, List, Optional, Tuple, Union
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple, Union
 
 from websocket import (
     ABNF,
     WebSocket,
     WebSocketConnectionClosedException,
     WebSocketException,
+    WebSocketPayloadException,
     WebSocketProtocolException,
     WebSocketTimeoutException,
     create_connection,
@@ -95,7 +96,7 @@ class WsControlFrame:
 class _ResponseWaiter:
     """Internal response slot compared strictly by object identity (`is`)."""
 
-    batch_ids: Optional[FrozenSet[Tuple[str, Any]]] = None
+    batch_id_counts: Optional[Counter] = None
     allow_any_unmatched: bool = False
     ready: bool = False
     value: Any = None
@@ -109,17 +110,40 @@ def _id_key(req_id: Any) -> Tuple[str, Any]:
     return (type(req_id).__name__, req_id)
 
 
-def _extract_batch_id_keys(items: List[Any]) -> Optional[FrozenSet[Tuple[str, Any]]]:
-    """Return exact typed ID set iff every element is a dict with a unique non-None `id`."""
+def _extract_request_batch_id_counts(items: List[Any]) -> Optional[Counter]:
+    """Extract expected typed response ID multiset for a JSON-RPC batch request.
+
+    Skips pure JSON-RPC notification dicts (no `id` key with string `method`),
+    preserves explicit `id: None` as `("NoneType", None)`, and counts malformed
+    non-dict/methodless items as `("NoneType", None)` since JSON-RPC 2.0 replies
+    with `id: null` error objects for them. Returns `None` for empty or
+    notification-only batches.
+    """
     if not items:
         return None
-    keys: List[Tuple[str, Any]] = []
+    counts: Counter = Counter()
     for item in items:
-        if not isinstance(item, dict) or "id" not in item or item["id"] is None:
+        if not isinstance(item, dict):
+            counts[_id_key(None)] += 1
+        elif "id" in item:
+            counts[_id_key(item["id"])] += 1
+        elif item.get("jsonrpc") == "2.0" and isinstance(item.get("method"), str):
+            continue
+        else:
+            counts[_id_key(None)] += 1
+    return counts if counts else None
+
+
+def _extract_response_batch_id_counts(items: List[Any]) -> Optional[Counter]:
+    """Extract typed ID multiset from a JSON-RPC batch response list."""
+    if not items:
+        return None
+    counts: Counter = Counter()
+    for item in items:
+        if not isinstance(item, dict) or "id" not in item:
             return None
-        keys.append(_id_key(item["id"]))
-    key_set = frozenset(keys)
-    return key_set if len(key_set) == len(items) else None
+        counts[_id_key(item["id"])] += 1
+    return counts
 
 
 def _remove_by_identity(container: Any, target: _ResponseWaiter) -> bool:
@@ -131,7 +155,7 @@ def _remove_by_identity(container: Any, target: _ResponseWaiter) -> bool:
     return False
 
 
-def _peek_structured_payload(
+def _peek_structured_text_or_obj(
     payload: Union[bytes, str, Dict[str, Any], List[Any]],
 ) -> Any:
     """Return structured JSON object/list if payload is dict/list or valid JSON text."""
@@ -333,19 +357,19 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
         waiter.value = value
         waiter.ready = True
 
+    def _peek_structured_payload(
+        self, payload: Union[bytes, str, Dict[str, Any], List[Any]]
+    ) -> Any:
+        return _peek_structured_text_or_obj(payload)
+
     def _route_batch_response_locked(self, decoded: List[Any]) -> bool:
-        resp_ids = _extract_batch_id_keys(decoded)
-        if resp_ids is not None:
+        resp_counts = _extract_response_batch_id_counts(decoded)
+        if resp_counts is not None:
             for idx, waiter in enumerate(self._batch_waiters):
-                if waiter.batch_ids == resp_ids:
+                if waiter.batch_id_counts == resp_counts:
                     del self._batch_waiters[idx]
                     self._deliver_waiter(waiter, decoded)
                     return True
-        for idx, waiter in enumerate(self._batch_waiters):
-            if waiter.batch_ids is None:
-                del self._batch_waiters[idx]
-                self._deliver_waiter(waiter, decoded)
-                return True
         if self._anon_waiters and self._anon_waiters[0].allow_any_unmatched:
             self._deliver_waiter(self._anon_waiters.popleft(), decoded)
             return True
@@ -360,7 +384,7 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
                     target = self._anon_waiters.popleft()
                 else:
                     for idx, batch_waiter in enumerate(self._batch_waiters):
-                        if batch_waiter.batch_ids is None:
+                        if batch_waiter.batch_id_counts is None:
                             target = self._batch_waiters.pop(idx)
                             break
             elif (
@@ -452,32 +476,32 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
             )
 
     def _register_batch_waiter_locked(self, items: List[Any]) -> _ResponseWaiter:
-        batch_ids = _extract_batch_id_keys(items)
-        if batch_ids is None:
+        batch_counts = _extract_request_batch_id_counts(items)
+        if batch_counts is None:
             if (
-                self._batch_waiters
+                any(w.batch_id_counts is None for w in self._batch_waiters)
                 or self._anon_waiters
                 or _id_key(None) in self._pending_by_id
             ):
                 raise RuntimeError(
-                    "Concurrent ambiguous batch/anonymous/id=None request in flight"
+                    "Concurrent ambiguous empty/anonymous/id=None request in flight"
                 )
-            waiter = _ResponseWaiter(batch_ids=None)
+            waiter = _ResponseWaiter(batch_id_counts=None)
             self._batch_waiters.append(waiter)
             return waiter
         for existing in self._batch_waiters:
-            if existing.batch_ids is None or (existing.batch_ids & batch_ids):
+            if existing.batch_id_counts == batch_counts:
                 raise RuntimeError(
-                    "Ambiguous or overlapping concurrent batch request in flight"
+                    "Concurrent batch request with identical expected ID multiset"
                 )
-        waiter = _ResponseWaiter(batch_ids=batch_ids)
+        waiter = _ResponseWaiter(batch_id_counts=batch_counts)
         self._batch_waiters.append(waiter)
         return waiter
 
     def _register_call_waiter_locked(
         self, payload: Union[bytes, str, Dict[str, Any], List[Any]]
     ) -> Tuple[_ResponseWaiter, Optional[Tuple[str, Any]]]:
-        structured = _peek_structured_payload(payload)
+        structured = self._peek_structured_payload(payload)
         if isinstance(structured, dict) and "id" in structured:
             key = _id_key(structured["id"])
             if key in self._pending_by_id:
@@ -486,10 +510,10 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
                 )
             if structured["id"] is None and (
                 self._anon_waiters
-                or any(w.batch_ids is None for w in self._batch_waiters)
+                or any(w.batch_id_counts is None for w in self._batch_waiters)
             ):
                 raise RuntimeError(
-                    "Ambiguous concurrent id=None and anonymous/untyped batch request"
+                    "Ambiguous concurrent id=None and anonymous/empty-batch request"
                 )
             waiter = _ResponseWaiter()
             self._pending_by_id[key] = waiter
@@ -499,7 +523,7 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
         if (
             self._anon_waiters
             or _id_key(None) in self._pending_by_id
-            or any(w.batch_ids is None for w in self._batch_waiters)
+            or any(w.batch_id_counts is None for w in self._batch_waiters)
         ):
             raise RuntimeError(
                 "Concurrent anonymous raw request is ambiguous with active waiter"
@@ -593,7 +617,7 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
                     )
                 if req_id is None and (
                     self._anon_waiters
-                    or any(w.batch_ids is None for w in self._batch_waiters)
+                    or any(w.batch_id_counts is None for w in self._batch_waiters)
                 ):
                     raise RuntimeError(
                         "Ambiguous concurrent wait_response(None) and anonymous waiter"
@@ -604,7 +628,7 @@ class BaseSubscriptionClient:  # pylint: disable=too-many-instance-attributes
                 if (
                     self._anon_waiters
                     or _id_key(None) in self._pending_by_id
-                    or any(w.batch_ids is None for w in self._batch_waiters)
+                    or any(w.batch_id_counts is None for w in self._batch_waiters)
                 ):
                     raise RuntimeError(
                         "Concurrent anonymous wait_response is ambiguous"
@@ -756,6 +780,23 @@ class TcpSubscriptionClient(BaseSubscriptionClient):
         self._sock = socket.create_connection((host, port), timeout=timeout)
         self._sock.setblocking(False)
         self._start_reader(f"tcp-sub-{host}:{port}")
+
+    def _peek_structured_payload(
+        self, payload: Union[bytes, str, Dict[str, Any], List[Any]]
+    ) -> Any:
+        """On TCP, also inspect single-line UTF-8 JSON bytes for exact ID/batch routing."""
+        if isinstance(payload, bytes):
+            stripped = payload.rstrip(b"\r\n")
+            if b"\n" in stripped:
+                return payload
+            try:
+                parsed = json.loads(stripped.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return payload
+            if isinstance(parsed, (dict, list)):
+                return parsed
+            return payload
+        return super()._peek_structured_payload(payload)
 
     def _send_wire(self, payload: Union[bytes, str, Dict[str, Any], List[Any]]) -> None:
         if isinstance(payload, bytes):
@@ -1046,6 +1087,26 @@ class WsSubscriptionClient(BaseSubscriptionClient):
             return False
         return any(key.data == "sock" for key, _ in events)
 
+    def _read_and_dispatch_ws_frame(self) -> bool:
+        """Read and dispatch one WS frame; return False if reader loop should stop."""
+        try:
+            frame = self._ws.recv_frame()
+            if not frame:
+                self._mark_closed("eof")
+                return False
+            return self._handle_ws_frame(frame)
+        except WebSocketTimeoutException:
+            return True
+        except WebSocketConnectionClosedException as exc:
+            self._mark_closed("eof", error=exc)
+        except WebSocketPayloadException as exc:
+            self._mark_closed("ws_payload_error", error=exc)
+        except WebSocketProtocolException as exc:
+            self._mark_closed("ws_protocol_error", error=exc)
+        except (WebSocketException, OSError) as exc:
+            self._mark_closed("socket_error", error=exc)
+        return False
+
     def _reader_loop(self) -> None:
         sock = self._ws.sock
         if sock is None:
@@ -1058,26 +1119,14 @@ class WsSubscriptionClient(BaseSubscriptionClient):
                 while not self._stop_event.is_set() and not self._closed:
                     if not self._wait_ws_readable(sel):
                         continue
-                    try:
-                        frame = self._ws.recv_frame()
-                    except WebSocketTimeoutException:
-                        continue
-                    except WebSocketConnectionClosedException as exc:
-                        self._mark_closed("eof", error=exc)
+                    if not self._read_and_dispatch_ws_frame():
                         return
-                    except WebSocketProtocolException as exc:
-                        self._mark_closed("ws_protocol_error", error=exc)
-                        return
-                    except (WebSocketException, OSError) as exc:
-                        self._mark_closed("socket_error", error=exc)
-                        return
-                    if not frame:
-                        self._mark_closed("eof")
-                        return
-                    if not self._handle_ws_frame(frame):
-                        return
+        except BaseException as exc:  # pylint: disable=broad-exception-caught
+            self._mark_closed("reader_error", error=exc)
         finally:
-            self._close_transport()
+            if not self._closed:
+                self._mark_closed("eof")
+            self._close_socket_nonblocking()
 
     def _shutdown_transport(self) -> None:
         sock = getattr(self._ws, "sock", None)
@@ -1087,14 +1136,11 @@ class WsSubscriptionClient(BaseSubscriptionClient):
             except OSError:
                 pass
 
-    def _close_transport(self) -> None:
-        # Always close the underlying socket regardless of `ws.connected`, since
-        # `send_close()` flips `connected = False` and causes `ws.close()` to no-op.
+    def _close_socket_nonblocking(self) -> None:
+        """Close underlying WS socket immediately without blocking on Close handshake."""
         sock = getattr(self._ws, "sock", None)
-        try:
-            self._ws.close()
-        except (OSError, WebSocketException):
-            pass
+        self._ws.sock = None
+        self._ws.connected = False
         if sock is not None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -1104,5 +1150,11 @@ class WsSubscriptionClient(BaseSubscriptionClient):
                 sock.close()
             except OSError:
                 pass
-        self._ws.sock = None
-        self._ws.connected = False
+
+    def _close_transport(self) -> None:
+        if getattr(self._ws, "connected", False) and not self._closed_by_peer:
+            try:
+                self.send_close()
+            except (OSError, WebSocketException):
+                pass
+        self._close_socket_nonblocking()

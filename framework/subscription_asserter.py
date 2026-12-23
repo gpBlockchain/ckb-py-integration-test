@@ -67,6 +67,7 @@ _SUB_ID_RE = re.compile(r"\A0x[0-9a-f]{32}\Z")
 _PROPOSAL_SHORT_ID_RE = re.compile(r"\A0x[0-9a-f]{20}\Z")
 _LOG_DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \+00:00\Z")
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_VERIFY_BLOCK_LABEL_RE = re.compile(r"\b(?:block|hash)\s*:")
 _VERIFY_BLOCK_LOG_RE = re.compile(r"\bblock:\s*([^,\s]+)\s*,\s*hash:\s*([^,\s]+)")
 _DECIMAL_UINT_RE = re.compile(r"\A\d+\Z")
 
@@ -520,8 +521,12 @@ def _reconcile_rejected_tx_http(
 def _reconcile_log_http(payload: Any, http_rpc: Any) -> Dict[str, Any]:
     log_entry = assert_log_entry_schema(payload)
     if http_rpc is not None and log_entry["target"] == "ckb_chain::verify":
-        match = _VERIFY_BLOCK_LOG_RE.search(log_entry["message"])
-        if match is not None:
+        message = log_entry["message"]
+        if _VERIFY_BLOCK_LABEL_RE.search(message) is not None:
+            match = _VERIFY_BLOCK_LOG_RE.search(message)
+            assert (
+                match is not None
+            ), f"Malformed verify block/hash log entry: {message!r}"
             num_token, hash_token = match.group(1), match.group(2)
             assert _DECIMAL_UINT_RE.fullmatch(
                 num_token

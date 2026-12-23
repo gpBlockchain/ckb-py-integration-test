@@ -819,6 +819,153 @@ def test_batch_single_null_id_isolation_and_concurrent_out_of_order_batches():
             assert {item["id"] for item in results["second"]} == {3, 4}
 
 
+def _batch_notif_and_null_handler(conn: socket.socket) -> None:
+    reader = conn.makefile("rb")
+    # 1) send_raw([41]) then call_raw([42, notification]); reply [41] BEFORE [42]
+    b_41 = json.loads(reader.readline().decode("utf-8"))
+    b_42_notif = json.loads(reader.readline().decode("utf-8"))
+    assert len(b_41) == 1 and len(b_42_notif) == 2
+    _send_json_line(conn, [{"jsonrpc": "2.0", "id": 41, "result": "from-41"}])
+    _send_json_line(conn, [{"jsonrpc": "2.0", "id": 42, "result": "from-42"}])
+
+    # 2) send_raw([41]) then call_raw([42, id=None]); reply [41] BEFORE [42, None]
+    reader.readline()
+    reader.readline()
+    _send_json_line(conn, [{"jsonrpc": "2.0", "id": 41, "result": "stale-41"}])
+    _send_json_line(
+        conn,
+        [
+            {"jsonrpc": "2.0", "id": 42, "result": "ok-42"},
+            {"jsonrpc": "2.0", "id": None, "result": "ok-null"},
+        ],
+    )
+
+
+def test_batch_with_notification_and_null_id_routes_by_multiset():
+    with _mock_tcp_server(_batch_notif_and_null_handler) as (host, port):
+        with TcpSubscriptionClient(host, port, timeout=5.0) as client:
+            client.send_raw(
+                [{"jsonrpc": "2.0", "id": 41, "method": "ping", "params": []}]
+            )
+            resp_notif = client.call_raw(
+                [
+                    {"jsonrpc": "2.0", "id": 42, "method": "ping", "params": []},
+                    {"jsonrpc": "2.0", "method": "ping", "params": []},
+                ]
+            )
+            assert resp_notif == [{"jsonrpc": "2.0", "id": 42, "result": "from-42"}]
+            assert client.wait_response(timeout=2.0) == [
+                {"jsonrpc": "2.0", "id": 41, "result": "from-41"}
+            ]
+
+            client.send_raw(
+                [{"jsonrpc": "2.0", "id": 41, "method": "ping", "params": []}]
+            )
+            resp_null = client.call_raw(
+                [
+                    {"jsonrpc": "2.0", "id": 42, "method": "ping", "params": []},
+                    {"jsonrpc": "2.0", "id": None, "method": "ping", "params": []},
+                ]
+            )
+            assert {item["id"] for item in resp_null} == {42, None}
+            assert client.wait_response(timeout=2.0) == [
+                {"jsonrpc": "2.0", "id": 41, "result": "stale-41"}
+            ]
+
+    # Concurrent identical batch multisets ([42, 43] vs [43, 42]) must raise RuntimeError
+    hold = threading.Event()
+    got_first = threading.Event()
+
+    def _hold_handler(conn: socket.socket) -> None:
+        conn.settimeout(3.0)
+        try:
+            conn.recv(512)
+        except OSError:
+            pass
+        got_first.set()
+        hold.wait(timeout=2.0)
+
+    with _mock_tcp_server(_hold_handler) as (host, port):
+        with TcpSubscriptionClient(host, port, timeout=3.0) as client:
+            errs: List[BaseException] = []
+
+            def _first_batch() -> None:
+                try:
+                    client.call_raw(
+                        [
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 42,
+                                "method": "ping",
+                                "params": [],
+                            },
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 43,
+                                "method": "ping",
+                                "params": [],
+                            },
+                        ],
+                        timeout=3.0,
+                    )
+                except BaseException as exc:  # pylint: disable=broad-exception-caught
+                    errs.append(exc)
+
+            worker = threading.Thread(target=_first_batch)
+            worker.start()
+            got_first.wait(timeout=2.0)
+            with pytest.raises(RuntimeError):
+                client.call_raw(
+                    [
+                        {"jsonrpc": "2.0", "id": 43, "method": "ping", "params": []},
+                        {"jsonrpc": "2.0", "id": 42, "method": "ping", "params": []},
+                    ],
+                    timeout=0.5,
+                )
+            hold.set()
+            worker.join(timeout=2.0)
+            assert len(errs) == 1 and isinstance(errs[0], SubscriptionClosedError)
+
+
+def test_ws_invalid_utf8_frame_wakes_waiter_immediately_and_zero_fd_leak():
+    hold = threading.Event()
+    sent_bad = threading.Event()
+
+    def _invalid_utf8_handler(conn: socket.socket) -> None:
+        conn.settimeout(4.0)
+        _ws_handshake(conn)
+        # Send fragmented invalid UTF-8 text frame without ever replying to Close
+        conn.sendall(_ws_pack_frame(1, b"\xff\xfe", fin=False))
+        conn.sendall(_ws_pack_frame(0, b"\x80\x81", fin=True))
+        sent_bad.set()
+        hold.wait(timeout=3.0)
+
+    fd_dir = Path("/dev/fd")
+    with _mock_tcp_server(_invalid_utf8_handler) as (host, port):
+        gc.collect()
+        baseline_fds = len(os.listdir(fd_dir)) if fd_dir.is_dir() else 0
+        ws_client = WsSubscriptionClient(host, port, timeout=3.0)
+        try:
+            sent_bad.wait(timeout=2.0)
+            start_ts = time.monotonic()
+            with pytest.raises(SubscriptionClosedError) as exc_info:
+                ws_client.wait_push(timeout=3.0)
+            elapsed = time.monotonic() - start_ts
+            assert elapsed < 0.5, f"Reader blocked on close handshake ({elapsed:.2f}s)"
+            assert exc_info.value.close_reason in (
+                "ws_payload_error",
+                "utf8_decode_error",
+            )
+            # pylint: disable=protected-access
+            assert ws_client._ws.sock is None
+        finally:
+            hold.set()
+            ws_client.close()
+        gc.collect()
+        if fd_dir.is_dir():
+            assert len(os.listdir(fd_dir)) <= baseline_fds
+
+
 def test_ambiguous_concurrent_requests_and_duplicate_wait_response_rejected():
     hold = threading.Event()
     received_first = threading.Event()
@@ -1056,6 +1203,19 @@ def test_log_reconciliation_strict_verify_hash_number_and_calendar_date():
                 "log", dict(non_block_log, date=bad_date), _FakeHttpRpc({})
             )
 
+    # Empty height / empty hash / partial block-or-hash labels fail with AssertionError
+    for malformed_msg in (
+        f"block: , hash: {_H256_A}",
+        "block: 16, hash: , epoch: 0x0",
+        "block: 16, hash:",
+        "block: ",
+        f"hash: {_H256_A}",
+    ):
+        with pytest.raises(AssertionError):
+            assert_topic_matches_http(
+                "log", _sample_log_entry(malformed_msg), _FakeHttpRpc({})
+            )
+
     # 63-hex and 65-hex hashes in verify block log fail with AssertionError
     for bad_hash in ("0x" + "1" * 63, "0x" + "1" * 65):
         with pytest.raises(AssertionError):
@@ -1285,6 +1445,34 @@ def test_real_ckb_batch_and_single_interleaving_on_tcp_and_ws(
             single_resp = client.wait_response(req_id=41, timeout=5.0)
             assert isinstance(single_resp, dict) and single_resp["id"] == 41
             assert "result" in single_resp
+
+        # M1: TCP call_raw(bytes) single, batch, and large line route by ID; WS keeps Binary
+        single_bytes = (
+            b'{"jsonrpc":"2.0","id":23,"method":"get_tip_block_number","params":[]}\n'
+        )
+        resp_23 = tcp_client.call_raw(single_bytes, timeout=5.0)
+        assert isinstance(resp_23, dict) and resp_23["id"] == 23 and "result" in resp_23
+
+        batch_bytes = (
+            b'[{"jsonrpc":"2.0","id":24,"method":"get_tip_block_number","params":[]},'
+            b'{"jsonrpc":"2.0","id":25,"method":"get_blockchain_info","params":[]}]\n'
+        )
+        resp_batch = tcp_client.call_raw(batch_bytes, timeout=5.0)
+        assert isinstance(resp_batch, list) and {item["id"] for item in resp_batch} == {
+            24,
+            25,
+        }
+
+        padded_prefix = (
+            b'{"jsonrpc":"2.0","id":26,"method":"get_tip_block_number","params":[]'
+        )
+        large_bytes = padded_prefix + b" " * 131_072 + b"}\n"
+        resp_26 = tcp_client.call_raw(large_bytes, timeout=5.0)
+        assert isinstance(resp_26, dict) and resp_26["id"] == 26 and "result" in resp_26
+
+        # WS must NOT treat bytes as JSON text (keeps Binary frame semantics)
+        # pylint: disable=protected-access
+        assert ws_client._peek_structured_payload(single_bytes) is single_bytes
 
 
 def test_real_ckb_custom_node_spec_modules_notify_and_cleanup():
