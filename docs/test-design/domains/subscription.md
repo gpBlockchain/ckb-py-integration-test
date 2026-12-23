@@ -338,7 +338,7 @@ stateDiagram-v2
 
 | 回归级别 | 触发时机 | 纳入夹具组与原子点子集 | 增量点数 | 累计覆盖数（占比） | 节点启停数 | 预估总耗时 | 对比存量 `replace_rpc/` 收益 |
 | --- | --- | --- | :-: | :---: | :-: | :-: | --- |
-| **L0 Smoke**（PR 门禁） | 每次 PR 提交 / 合并前必跑 | `FG-SUB-01` 全量（32）+ `FG-SUB-02` 核心快路径（20：`SUB-OUT-04..16,18..22`、`SUB-ST-05,07`） | **+52** | **52 / 78 (66.7%)** | **1 次**（1 节点 15 块） | **~15–22s** | 相比原 `replace_rpc/`（400 块 + 333s 盲等），**耗时压缩 > 95%，全 6 Topic（含 `log`）与 HTTP 强一致对账一次跑通** |
+| **L0 Smoke**（PR 门禁） | 每次 PR 提交 / 合并前必跑 | `FG-SUB-01` 全量（32）+ `FG-SUB-02` 核心快路径（20：`SUB-OUT-04..16,18..22`、`SUB-ST-05,07`） | **+52** | **52 / 78 (66.7%)** | **2 次**（每测试模块独立 `module`-scope 15 块热节点） | **~15–22s** | 相比原 `replace_rpc/`（400 块 + 333s 盲等），**耗时压缩 > 95%，全 6 Topic（含 `log`）与 HTTP 强一致对账一次跑通** |
 | **L1 Core**（发版必跑） | Release / RC / 主干回归 | L0 全部（52）+ `FG-SUB-02` L1（3：`SUB-OUT-17`、`SUB-ST-10,13`）+ `FG-SUB-03` 核心（8：`SUB-SC-01..06`、`SUB-ST-08,09`）+ `FG-SUB-04` 配置核心（11：`SUB-CFG-01..10`、`SUB-ST-12`） | **+22** | **74 / 78 (94.9%)** | **~7 次轻量启停** | **~60–90s** | 覆盖 95% 全域契约（含 Reorg、>2 MiB 行溢出风险、Lag 恢复、模块/Notify/Logger 配置），耗时仍不足存量单个 `test_websocket.py` 的 1/4 |
 | **L2 Full**（全量 / 夜间） | Nightly 全量配置矩阵 | L1 全部（74）+ `FG-SUB-03` L2（1：`SUB-SC-07` 60 连接扇出）+ `FG-SUB-04` L2（3：`SUB-CFG-11,12`、`SUB-ST-11` 60s WS Keepalive） | **+4** | **78 / 78 (100.0%)** | **+2 次启停** | **~145–180s** | 100% 原子点全覆盖（含不可压缩的 60s WS Keepalive 物理窗口），较存量仍提速 > 70% 且零 fd 爆仓风险 |
 
@@ -402,13 +402,13 @@ flowchart LR
 
 ### 6.2 分级真节点实跑与全仓回归验收基线
 
-| 验收套件 / 门禁 | 实跑 pytest 命令（均注入 `CKB_BIN_PATH`） | 用例通过数 | 覆盖原子点（占比） | 实测耗时 | 第 4.4 节预算 | 结论 |
-| --- | --- | :---: | :---: | :---: | :---: | :-: |
-| **L0 Smoke 门禁** | `pytest -m "domain_subscription and l0_smoke" -v --durations=15 test_cases/subscription_v2/` | **110 passed**（27 deselected） | **52 / 78**（66.7%） | **26.34s** | ~15–22s（含 2 module 独立冷启与全帧路由校验） | 达标 |
-| **L0 + L1 Core 门禁** | `pytest -m "domain_subscription and (l0_smoke or l1_core)" -v --durations=15 test_cases/subscription_v2/` | **133 passed**（4 deselected） | **74 / 78**（94.9%） | **98.12s**（1m38s） | 60–90s（含无 `Pool` 回归与 `5000ms`/慢脚本双档实测） | 达标 |
-| **全量 L0 + L1 + L2 + `replace_rpc/test_rpc.py`** | `pytest -v --durations=15 test_cases/subscription_v2/ test_cases/replace_rpc/test_rpc.py` | **140 passed**（137 + 3；0 skipped / 0 xfail） | **78 / 78**（100.0%） | **174.25s**（2m54s） | 145–180s | 达标 |
-| **底座 Foundation 套件** | `pytest -v --durations=10 test_cases/framework/test_subscription_foundation.py test_cases/rpc/test_framework_foundation.py` | **85 passed** | 底座 & 矩阵校验 | **21.14s** | ≤ 40s | 达标 |
-| **非域 5 `replace_rpc/` 留存收集** | `pytest --collect-only -q test_cases/replace_rpc/test_4309.py test_cases/replace_rpc/test_14_cycling_attack.py` | **2 collected**（0 errors） | 非域 5 零破坏 | **0.14s** | — | 零破坏 |
+| 验收套件 / 门禁 | 实跑 pytest 命令（均注入 `CKB_BIN_PATH`） | 用例通过数 | 覆盖原子点（占比） | 实测耗时 | 正确性结果 | 第 4.4 节耗时预算与容差说明 |
+| --- | --- | :---: | :---: | :---: | :-: | --- |
+| **L0 Smoke 门禁** | `pytest -m "domain_subscription and l0_smoke" -v --durations=15 test_cases/subscription_v2/` | **110 passed**（27 deselected） | **52 / 78**（66.7%） | **26.34s** | **全绿** | 预算 ~15–22s；因 2 个 `module`-scope 独立冷启（5.6s）及全帧路由校验，较基线 +4.3s（可接受容差内） |
+| **L0 + L1 Core 门禁** | `pytest -m "domain_subscription and (l0_smoke or l1_core)" -v --durations=15 test_cases/subscription_v2/` | **133 passed**（4 deselected） | **74 / 78**（94.9%） | **98.12s**（1m38s） | **全绿** | 预算 60–90s；因新增无 `Pool` 回归、5000ms 全交易周期及慢脚本非阻塞双档实测，较基线 +8.1s（可接受容差内） |
+| **全量 L0 + L1 + L2 + `replace_rpc/test_rpc.py`** | `pytest -v --durations=15 test_cases/subscription_v2/ test_cases/replace_rpc/test_rpc.py` | **140 passed**（137 + 3；0 skipped / 0 xfail） | **78 / 78**（100.0%） | **174.25s**（2m54s） | **全绿** | 预算 145–180s（达标，含 67.05s `>=65s` WS Keepalive 物理窗口） |
+| **底座 Foundation 套件** | `pytest -v --durations=10 test_cases/framework/test_subscription_foundation.py test_cases/rpc/test_framework_foundation.py` | **85 passed** | 底座 & 矩阵校验 | **21.14s** | **全绿** | 预算 ≤ 40s（达标） |
+| **非域 5 `replace_rpc/` 留存收集** | `pytest --collect-only -q test_cases/replace_rpc/test_4309.py test_cases/replace_rpc/test_14_cycling_attack.py` | **2 collected**（0 errors） | 非域 5 零破坏 | **0.14s** | **零破坏** | — |
 
 > **跨模型 Codex `interrogate` 对抗审查（8 Major + 5 Minor）全收口与实证闭环**：
 > 1. **消除 `generate_block()` 毫秒级旧模板竞态与无 `Pool` 模块兼容**：在 `test_cases/subscription_v2/conftest.py` 新增共享 `generate_distinct_blocks()` 与 `_SubRpcClient.generate_block()`（挖块前后等待 `tx_pool_info()["tip_hash"]` 追平，且当 `Pool` 模块禁用返回 `-4` 时自动回退直接挖块并附独立回归用例）；

@@ -801,23 +801,33 @@ def test_new_and_proposed_transaction_oracle_dual_paths_and_window_expiry(
         )
         assert prop2["timestamp"] == orig_ts
         pair.expect_silent("proposed_transaction", timeout=0.25)
-        ws_prop_after_p2 = sum(
-            1
-            for f in pair.ws_client.all_pushes
-            if f["params"]["subscription"] == pair.ws_ids["proposed_transaction"]
+        assert (
+            sum(
+                1
+                for f in pair.ws_client.all_pushes
+                if f["params"]["subscription"] == pair.ws_ids["proposed_transaction"]
+            )
+            == ws_prop_after_p1 + 1
+            == 2
         )
-        tcp_prop_after_p2 = sum(
-            1
-            for f in pair.tcp_client.all_pushes
-            if f["params"]["subscription"] == pair.tcp_ids["proposed_transaction"]
+        assert (
+            sum(
+                1
+                for f in pair.tcp_client.all_pushes
+                if f["params"]["subscription"] == pair.tcp_ids["proposed_transaction"]
+            )
+            == tcp_prop_after_p1 + 1
+            == 2
         )
-        assert ws_prop_after_p2 == ws_prop_after_p1 + 1 == 2
-        assert tcp_prop_after_p2 == tcp_prop_after_p1 + 1 == 2
 
         # Path B: pre-proposed past closest -> enters Proposed directly (no new_transaction)
         tx_b = sub_env.make_tx(sub_env.take_utxo(), fee=6_000, data="0x3344")
         _propose_tx_past_closest(client, tx_b.tx_hash)
         pair.drain_all()
+        path_b_starts = (
+            len(pair.ws_client.all_pushes),
+            len(pair.tcp_client.all_pushes),
+        )
         assert client.send_transaction(tx_b.tx_dict, "passthrough") == tx_b.tx_hash
         assert (
             client.get_pool_tx_detail_info(tx_b.tx_hash)["entry_status"] == "proposed"
@@ -828,10 +838,28 @@ def test_new_and_proposed_transaction_oracle_dual_paths_and_window_expiry(
             "proposed_transaction",
             _pred_pool_tx_hash(tx_b.tx_hash),
         )
+        _assert_proposed_hashes_since(pair, path_b_starts, [tx_b.tx_hash])
         pair.expect_silent("new_transaction", timeout=0.3)
         pair.expect_silent("rejected_transaction", timeout=0.1)
 
     _clear_pool_and_wait(client)
+
+
+def _assert_proposed_hashes_since(
+    pair: DualSubPair, starts: Tuple[int, int], expected_hashes: List[str]
+) -> None:
+    """Assert WS & TCP `proposed_transaction` arrivals since `starts` equal `expected_hashes`."""
+    pair.expect_silent("proposed_transaction", timeout=0.25)
+    for cli, start_idx, sid in (
+        (pair.ws_client, starts[0], pair.ws_ids["proposed_transaction"]),
+        (pair.tcp_client, starts[1], pair.tcp_ids["proposed_transaction"]),
+    ):
+        actual = [
+            parse_push_payload(f, expected_sub_id=sid)["transaction"]["hash"]
+            for f in cli.all_pushes[start_idx:]
+            if f["params"]["subscription"] == sid
+        ]
+        assert actual == expected_hashes, f"Expected {expected_hashes}, got {actual}"
 
 
 def _verify_orphan_entry_silence_and_wakeup(
@@ -1329,9 +1357,15 @@ def test_log_topic_hot_update_main_logger_filtering(sub_env: SubTopicEnv) -> Non
         _clear_pool_and_wait(client)
 
 
-def _assert_no_info_logs_in_window(pair: DualSubPair, starts: Tuple[int, int]) -> None:
-    """Assert zero `info`/`debug`/`trace` entries arrived on WS or TCP `log` Topic."""
-    pair.expect_silent("log", timeout=0.35, predicate=_pred_log_level("info"))
+def _assert_only_error_logs_in_window(
+    pair: DualSubPair, starts: Tuple[int, int]
+) -> None:
+    """Assert any WS/TCP `log` push in window satisfies schema and has `level == 'error'`."""
+    pair.expect_silent(
+        "log",
+        timeout=0.35,
+        predicate=lambda f: parse_push_payload(f).get("level") != "error",
+    )
     for cli, start_idx, log_sid in (
         (pair.ws_client, starts[0], pair.ws_ids["log"]),
         (pair.tcp_client, starts[1], pair.tcp_ids["log"]),
@@ -1339,11 +1373,10 @@ def _assert_no_info_logs_in_window(pair: DualSubPair, starts: Tuple[int, int]) -
         for frame in cli.all_pushes[start_idx:]:
             if frame["params"]["subscription"] == log_sid:
                 entry = parse_push_payload(frame, expected_sub_id=log_sid)
-                assert entry["level"] not in (
-                    "info",
-                    "debug",
-                    "trace",
-                ), f"Extra logger leaked into log topic: {entry!r}"
+                assert_log_entry_schema(entry)
+                assert (
+                    entry["level"] == "error"
+                ), f"Non-error log leaked into log topic: {entry!r}"
 
 
 def _verify_extra_logger_removed(
@@ -1405,7 +1438,7 @@ def test_log_topic_extra_logger_isolation_and_output_independence(
                 interval=0.05,
                 desc=f"extra logger {extra_name}.log recorded {needle}",
             )
-            _assert_no_info_logs_in_window(pair, iso_starts)
+            _assert_only_error_logs_in_window(pair, iso_starts)
 
             # 2 & 3. to_stdout=False, to_file=False, color=False/True -> clean ANSI-free pushes
             for color_flag in (False, True):
