@@ -940,6 +940,30 @@ def test_sub_out_03_unsubscribe_return_value_and_side_effect_loop(
 # ---------------------------------------------------------------------------
 
 
+def _assert_pushes_match_topic_schemas(
+    pushes: Sequence[Dict[str, Any]],
+    sub_ids: Dict[str, str],
+) -> Dict[str, int]:
+    """Validate every push frame in `pushes` against its registered `sub_id -> topic` schema."""
+    id_to_topic = {sid: topic for topic, sid in sub_ids.items()}
+    counts: Dict[str, int] = {topic: 0 for topic in sub_ids}
+    validators: Dict[str, Callable[[Any], None]] = {
+        "new_tip_header": assert_header_view_schema,
+        "new_tip_block": assert_block_view_schema,
+        "new_transaction": assert_pool_transaction_entry_schema,
+        "proposed_transaction": assert_pool_transaction_entry_schema,
+        "rejected_transaction": assert_rejected_transaction_schema,
+        "log": assert_log_entry_schema,
+    }
+    for frame in pushes:
+        event = decode_push_frame(frame)
+        assert event.sub_id in id_to_topic, f"Unknown subscription id: {event.sub_id!r}"
+        topic = id_to_topic[event.sub_id]
+        validators[topic](event.payload)
+        counts[topic] += 1
+    return counts
+
+
 @pytest.mark.atomic_ids("SUB-ST-01")
 @pytest.mark.parametrize(
     ("transport", "account_slot"),
@@ -1023,10 +1047,17 @@ def test_sub_st_01_single_connection_six_topics_routing(
         assert_no_cross_subscription_leak(
             client.all_pushes, allowed_sub_ids=set(sub_ids.values())
         )
+        window_counts = _assert_pushes_match_topic_schemas(client.all_pushes, sub_ids)
+        assert window_counts["new_transaction"] == 2
+        assert window_counts["rejected_transaction"] == 1
+        assert window_counts["proposed_transaction"] == 1
+        assert window_counts["new_tip_header"] == window_counts["new_tip_block"] >= 1
+        assert window_counts["log"] >= 1
 
         # Unsubscribe only `new_tip_header`; verify header stops while block + log continue.
         assert client.unsubscribe(sub_ids["new_tip_header"]) is True
         client.drain_pushes()
+        post_unsub_start = len(client.all_pushes)
 
         next_hash = sub_golden_node.client.generate_block()
         _wait_decoded_push(
@@ -1040,6 +1071,12 @@ def test_sub_st_01_single_connection_six_topics_routing(
             lambda p: next_hash in p["message"],
         )
         client.expect_no_push(timeout=0.2, sub_id=sub_ids["new_tip_header"])
+        post_counts = _assert_pushes_match_topic_schemas(
+            client.all_pushes[post_unsub_start:], sub_ids
+        )
+        assert post_counts["new_tip_header"] == 0
+        assert post_counts["new_tip_block"] == 1
+        assert post_counts["log"] >= 1
 
 
 @pytest.mark.atomic_ids("SUB-ST-02")

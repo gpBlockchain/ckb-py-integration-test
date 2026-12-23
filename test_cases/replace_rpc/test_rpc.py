@@ -42,12 +42,13 @@ def test_without_header(legacy_http_node):
 
 def test_01_with_error(legacy_http_node):
     """`get_block_by_number("0")` rejects missing `0x` prefix with -32602."""
-    with pytest.raises(Exception) as exc_info:
-        legacy_http_node.getClient().get_block_by_number("0")
+    resp = legacy_http_node.getClient().call_full("get_block_by_number", ["0"])
+    assert "error" in resp
+    assert resp["error"]["code"] == -32602
     expected_error_message = (
         "Invalid parameter for `block_number`: Invalid Uint64 0: without `0x` prefix"
     )
-    assert expected_error_message in exc_info.value.args[0]
+    assert expected_error_message in resp["error"]["message"]
 
 
 def test_01_with_error_2(legacy_http_node):

@@ -18,7 +18,7 @@ from pathlib import Path
 import socket
 import stat
 import time
-from typing import Any, Callable, Dict, Iterator, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 import requests
@@ -318,26 +318,69 @@ def _assert_tx_lifecycle_pushes(
     _wait_tx_push_both(clients, "rejected_transaction", hash_a, asserter)
 
 
-def _mine_and_reconcile_blocks_both(node: SubNodeHandle, count: int) -> Tuple[str, ...]:
-    """Subscribe `new_tip_block` on WS & TCP, mine `count` blocks, and reconcile both."""
+def _reconcile_one_block_both(
+    clients: Tuple[BaseSubscriptionClient, BaseSubscriptionClient],
+    subs: Dict[str, Tuple[str, str]],
+    blk_hash: str,
+    asserter: SubscriptionAsserter,
+) -> float:
+    """Wait for `blk_hash` header+block on WS & TCP, reconcile both, and return push timestamp."""
+    ws_client, tcp_client = clients
+    ws_hdr = _wait_decoded_push(
+        ws_client, subs["hdr"][0], lambda item, h=blk_hash: item["hash"] == h
+    )
+    tcp_hdr = _wait_decoded_push(
+        tcp_client, subs["hdr"][1], lambda item, h=blk_hash: item["hash"] == h
+    )
+    ws_blk = _wait_decoded_push(
+        ws_client, subs["blk"][0], lambda item, h=blk_hash: item["header"]["hash"] == h
+    )
+    tcp_blk = _wait_decoded_push(
+        tcp_client, subs["blk"][1], lambda item, h=blk_hash: item["header"]["hash"] == h
+    )
+    received_at = time.monotonic()
+    asserter.reconcile_header(ws_hdr)
+    asserter.reconcile_header(tcp_hdr)
+    asserter.reconcile_block(ws_blk)
+    asserter.reconcile_block(tcp_blk)
+    assert ws_hdr == tcp_hdr == ws_blk["header"]
+    assert ws_blk == tcp_blk
+    return received_at
+
+
+def _mine_and_reconcile_blocks_both(
+    node: SubNodeHandle,
+    count: int,
+    max_push_latency: Optional[float] = None,
+) -> Tuple[str, ...]:
+    """Subscribe `new_tip_header`/`new_tip_block` on WS & TCP, mine, and reconcile both."""
     asserter = SubscriptionAsserter(node.client)
+    mined: List[str] = []
     with node.open_ws() as ws_client, node.open_tcp() as tcp_client:
-        ws_sub = ws_client.subscribe("new_tip_block")
-        tcp_sub = tcp_client.subscribe("new_tip_block")
-        mined = tuple(generate_distinct_blocks(node.client, count))
-        for blk_hash in mined:
-            ws_blk = _wait_decoded_push(
-                ws_client, ws_sub, lambda item, h=blk_hash: item["header"]["hash"] == h
+        subs = {
+            "hdr": (
+                ws_client.subscribe("new_tip_header"),
+                tcp_client.subscribe("new_tip_header"),
+            ),
+            "blk": (
+                ws_client.subscribe("new_tip_block"),
+                tcp_client.subscribe("new_tip_block"),
+            ),
+        }
+        for _ in range(count):
+            start_ts = time.monotonic()
+            blk_hash = generate_distinct_blocks(node.client, 1)[0]
+            received_at = _reconcile_one_block_both(
+                (ws_client, tcp_client), subs, blk_hash, asserter
             )
-            tcp_blk = _wait_decoded_push(
-                tcp_client,
-                tcp_sub,
-                lambda item, h=blk_hash: item["header"]["hash"] == h,
-            )
-            asserter.reconcile_block(ws_blk)
-            asserter.reconcile_block(tcp_blk)
-            assert ws_blk == tcp_blk
-    return mined
+            if max_push_latency is not None:
+                elapsed = received_at - start_ts
+                assert elapsed < max_push_latency, (
+                    f"Subscription push delayed by slow notify script: "
+                    f"{elapsed:.3f}s >= {max_push_latency:.3f}s"
+                )
+            mined.append(blk_hash)
+    return tuple(mined)
 
 
 def _verify_block_log_both(node: SubNodeHandle) -> Tuple[BaseSubscriptionClient, ...]:
@@ -806,7 +849,7 @@ def test_sub_cfg_08_notify_tx_timeout_bounds_and_tx_topics(
 
     node_5000 = sub_custom_node_factory(
         name="sub_cfg_08_tx_5000",
-        premine_blocks=0,
+        premine_blocks=5,
         enable_ws=True,
         enable_tcp=True,
         notify={"notify_tx_timeout": 5000},
@@ -814,8 +857,7 @@ def test_sub_cfg_08_notify_tx_timeout_bounds_and_tx_topics(
     )
     assert "notify_tx_timeout = 5000" in _read_text(Path(node_5000.ckb_toml_path))
     with node_5000.open_ws() as ws_client, node_5000.open_tcp() as tcp_client:
-        _assert_subscribe_unsubscribe_basic(node_5000, ws_client)
-        _assert_subscribe_unsubscribe_basic(node_5000, tcp_client)
+        _assert_tx_lifecycle_pushes(node_5000, ws_client, tcp_client)
 
 
 @pytest.mark.l1_core
@@ -859,21 +901,23 @@ def test_sub_cfg_09_notify_block_script_and_script_timeout(
     )
     assert len(recorded) == len(mined_hashes) and set(recorded) == set(mined_hashes)
 
-    # (2) Slow script (>100ms) logs `timed out` warning without blocking WS/TCP pushes.
+    # (2) Slow script (>1500ms timeout, sleeps 3s) logs `timed out` without blocking WS/TCP pushes.
     slow_out = tmp_path / "slow_block_hashes.txt"
     slow_script = _write_executable_script(
         tmp_path / "notify_slow.sh",
-        f'#!/bin/sh\nprintf "%s\\n" "$1" >> "{slow_out}"\nsleep 1\n',
+        f'#!/bin/sh\nprintf "%s\\n" "$1" >> "{slow_out}"\nsleep 3\n',
     )
     node_slow = sub_custom_node_factory(
         name="sub_cfg_09_script_slow",
         premine_blocks=0,
         enable_ws=True,
         enable_tcp=True,
-        notify={"script_timeout": 100, "new_block_notify_script": str(slow_script)},
+        notify={"script_timeout": 1500, "new_block_notify_script": str(slow_script)},
         wait_indexer=False,
     )
-    slow_hashes = _mine_and_reconcile_blocks_both(node_slow, count=2)
+    slow_hashes = _mine_and_reconcile_blocks_both(
+        node_slow, count=2, max_push_latency=0.8
+    )
     wait_until(
         lambda: slow_hashes[0] in _read_text(slow_out),
         timeout=10.0,
@@ -887,6 +931,25 @@ def test_sub_cfg_09_notify_block_script_and_script_timeout(
         interval=0.05,
         desc="CKB logged script_timeout warning",
     )
+
+
+@pytest.mark.l1_core
+def test_sub_rpc_client_generate_block_without_pool_module(
+    sub_custom_node_factory: Callable[..., SubNodeHandle],
+) -> None:
+    """Regression (Major 1): `_SubRpcClient.generate_block` succeeds when `Pool` is disabled."""
+    no_pool_modules = tuple(mod for mod in DEFAULT_SUB_MODULES if mod != "Pool")
+    node = sub_custom_node_factory(
+        name="sub_no_pool_gen_block",
+        premine_blocks=0,
+        modules=no_pool_modules,
+        enable_ws=True,
+        enable_tcp=False,
+        wait_indexer=False,
+    )
+    assert_jsonrpc_error(node.client.call_full("tx_pool_info", []), -4)
+    blk_hash = node.client.generate_block()
+    assert node.client.get_tip_header()["hash"] == blk_hash
 
 
 # ---------------------------------------------------------------------------
@@ -1112,7 +1175,7 @@ def test_sub_st_11_ws_keepalive_ping_idle_close_vs_tcp_long_idle(
 
     Source truth (`rpc/src/server.rs:103-108,166-171`; `jsonrpc-utils 0.6.0/src/stream.rs:31-36`):
     WS enables `keep_alive=true` (Ping every 19s with payload `b"ping"`, idle timeout 60s without
-    inbound Text/Pong), whereas TCP sets `keep_alive=false`. All 3 connections share one ~63s
+    inbound Text/Pong), whereas TCP sets `keep_alive=false`. All 3 connections share one >=65s
     deadline-driven observation window with zero blind sleep calls.
     """
     node = sub_custom_node_factory(
@@ -1140,9 +1203,12 @@ def test_sub_st_11_ws_keepalive_ping_idle_close_vs_tcp_long_idle(
 
         _assert_ws_no_pong_closes_near_60s(ws_no_pong, start_mono)
 
-        remaining_idle = 62.5 - (time.monotonic() - start_mono)
+        remaining_idle = 65.5 - (time.monotonic() - start_mono)
         if remaining_idle > 0:
             ws_keepalive.expect_no_push(timeout=remaining_idle, sub_id=ws_alive_sub)
+        assert (
+            time.monotonic() - start_mono >= 65.0
+        ), "Expected >=65s continuous idle window before liveness block"
 
         alive_pings = [f for f in ws_keepalive.control_frames if f.kind == "ping"]
         assert (

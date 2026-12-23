@@ -476,12 +476,25 @@ class _SubRpcClient(RPCClient):
         return generate_distinct_blocks(self, 1)[0]
 
 
+def _is_rpc_module_disabled(resp: Dict[str, Any]) -> bool:
+    """Return True when a JSON-RPC response reports `-4` (`RPCModuleIsDisabled`)."""
+    err = resp.get("error")
+    return isinstance(err, dict) and err.get("code") == -4
+
+
 def generate_distinct_blocks(
     client: RPCClient,
     count: int = 1,
     timeout: float = 10.0,
 ) -> List[str]:
-    """Mine `count` strictly sequential tip blocks without stale-template duplicates."""
+    """Mine `count` strictly sequential tip blocks without stale-template duplicates.
+
+    When the `Pool` RPC module is disabled (`-4 RPCModuleIsDisabled`), falls back to
+    calling `generate_block` directly without requiring `tx_pool_info`.
+    """
+    if _is_rpc_module_disabled(client.call_full("tx_pool_info", [])):
+        return [client.call("generate_block", [], verbose=False) for _ in range(count)]
+
     tip_header = client.call("get_tip_header", [None], verbose=False)
     target_height = int(tip_header["number"], 16)
     tip_hash = tip_header["hash"]

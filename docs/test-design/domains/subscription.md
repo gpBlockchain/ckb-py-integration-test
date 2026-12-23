@@ -288,7 +288,7 @@ stateDiagram-v2
     Unsubscribed --> Unsubscribed : 再次unsubscribe(sub_id) -> 返false(不报错)
     Unsubscribed --> Subscribed : 重新subscribe -> 分配新sub_id恢复推送
 
-    Subscribed --> Closed : 客户端Close/RST -> raw_tx.closed()触发自动移除Map / TCP推送>2MiB断连 / WS 60s超时 / 节点SIGTERM
+    Subscribed --> Closed : 客户端Close/RST -> raw_tx.closed()触发自动移除Map / TCP入站>2MiB断连 / WS 60s超时 / 节点SIGTERM
     Lagged --> Closed : 客户端Close/RST / 节点SIGTERM
     Unsubscribed --> Closed : 客户端Close/RST / 节点SIGTERM
     Closed --> [*] : 连接销毁且订阅不跨重启持久化
@@ -320,8 +320,8 @@ stateDiagram-v2
 
 | 夹具组 ID | 黄金夹具名称与拓扑 | 核心执行编排与一鱼多吃策略 | 主归属原子点精确集合（唯一主归属） | 分布 (`IN/OUT/SC/ST/CFG`) | 合计 |
 | --- | --- | --- | --- | :---: | :-: |
-| **`FG-SUB-01`**<br>协议帧、入参边界与会话生命周期快跑组 | **`GoldenSubSingleNodeFixture`**<br>1 节点，默认配置 + WS + TCP + Debug + IntegrationTest，预挖 15 块（**与 `FG-SUB-02` 共享实例，零额外启停**） | `@pytest.mark.parametrize` 毫秒级批跑：畸形 JSON/非 UTF-8/WS Binary、三端口错协议与 `/ping`、HTTP POST `subscribe(-32601)` vs `unsubscribe(false/-32602)` 非对称、`subscribe`/`unsubscribe` 7 类入参边界（含 `"logs"` 拼写错与数字 `0` 回归）、跨层优先级 `P` 哨兵、34 字节随机 `sub_id` 与双重 JSON 契约、退订真值、单连 6 Topic / 同 Topic 重复订阅、跨连接隔离、正常/RST 断连清理、`pipeline_size=4` 帧交错 | • **IN (24)**：`SUB-IN-01`~`24`<br>• **OUT (3)**：`SUB-OUT-01`~`03`<br>• **ST (5)**：`SUB-ST-01`~`04`, `06` | `24 / 3 / 0 / 5 / 0` | **32** |
-| **`FG-SUB-02`**<br>单节点 6 Topic 真值、`log` 热过滤、RBF 与 HTTP 强一致对账组 | **`GoldenSubSingleNodeFixture`**<br>复用同单节点实例（L1 末尾追加轻量短过期/小池子夹具验证全 5 类拒绝 + 停机重启 + 并发竞态） | **一条线性业务流 + `SubscriptionAsserter` 同时验 WS/TCP 双通道与 HTTP RPC 全对账**：<br>① 空块/含 tx/提案/32B `extension` 块驱动 `new_tip_header` + `new_tip_block` 1:1 对账及侧链/重复块/`truncate`/`process_block_without_verify` 边界；<br>② 常规/预提案/孤儿唤醒交易驱动 `new_transaction` + `proposed_transaction` 双路径、窗口过期回退及全静默反例；<br>③ `A->B` 父子链 RBF 替换验证 `rejected_transaction` 与 `new_transaction` 顺序 + 同步拒收/`remove`/`clear` 静默；<br>④ **`log` Topic 专项**：4 键 Schema / UTC 毫秒正则 / 无 ANSI 码 / 块日志对账 / `update_main_logger` 热切换 / `extra_logger` 隔离与 `stdout=false,file=false` 独立；<br>⑤ L1 末尾追加全 5 类拒绝原因、优雅关闭重启非持久性与高并发读写竞态 | • **OUT (19)**：`SUB-OUT-04`~`22`<br>• **ST (4)**：`SUB-ST-05`, `07`, `10`, `13` | `0 / 19 / 0 / 4 / 0` | **23** |
+| **`FG-SUB-01`**<br>协议帧、入参边界与会话生命周期快跑组 | **`GoldenSubSingleNodeFixture`**<br>1 节点，默认配置 + WS + TCP + Debug + IntegrationTest，预挖 15 块（`sub_golden_node` 为 `module` 作用域，各套件文件独立 15 块热节点隔离状态） | `@pytest.mark.parametrize` 毫秒级批跑：畸形 JSON/非 UTF-8/WS Binary、三端口错协议与 `/ping`、HTTP POST `subscribe(-32601)` vs `unsubscribe(false/-32602)` 非对称、`subscribe`/`unsubscribe` 7 类入参边界（含 `"logs"` 拼写错与数字 `0` 回归）、跨层优先级 `P` 哨兵、34 字节随机 `sub_id` 与双重 JSON 契约、退订真值、单连 6 Topic / 同 Topic 重复订阅、跨连接隔离、正常/RST 断连清理、`pipeline_size=4` 帧交错 | • **IN (24)**：`SUB-IN-01`~`24`<br>• **OUT (3)**：`SUB-OUT-01`~`03`<br>• **ST (5)**：`SUB-ST-01`~`04`, `06` | `24 / 3 / 0 / 5 / 0` | **32** |
+| **`FG-SUB-02`**<br>单节点 6 Topic 真值、`log` 热过滤、RBF 与 HTTP 强一致对账组 | **`GoldenSubSingleNodeFixture`**<br>独立 `module` 作用域 15 块热节点（L1 末尾追加轻量短过期/小池子夹具验证全 5 类拒绝 + 停机重启 + 并发竞态） | **一条线性业务流 + `SubscriptionAsserter` 同时验 WS/TCP 双通道与 HTTP RPC 全对账**：<br>① 空块/含 tx/提案/32B `extension` 块驱动 `new_tip_header` + `new_tip_block` 1:1 对账及侧链/重复块/`truncate`/`process_block_without_verify` 边界；<br>② 常规/预提案/孤儿唤醒交易驱动 `new_transaction` + `proposed_transaction` 双路径、窗口过期回退及全静默反例；<br>③ `A->B` 父子链 RBF 替换验证 `rejected_transaction`（精确 2 条）与 `new_transaction`（精确 1 条）及全视图对账 + 同步拒收/`remove`/`clear` 静默；<br>④ **`log` Topic 专项**：4 键 Schema / UTC 毫秒正则 / 无 ANSI 码 / 块日志对账 / `update_main_logger` 热切换 / `extra_logger` 隔离与 `stdout=false,file=false` 独立；<br>⑤ L1 末尾追加全 5 类拒绝原因、优雅关闭重启非持久性与高并发读写竞态 | • **OUT (19)**：`SUB-OUT-04`~`22`<br>• **ST (4)**：`SUB-ST-05`, `07`, `10`, `13` | `0 / 19 / 0 / 4 / 0` | **23** |
 | **`FG-SUB-03`**<br>双节点 Reorg、极限尺度（>2 MiB 溢出风险）与背压 Lag 专项组 | **`GoldenSubScaleAndReorgFixture`**<br>1–2 节点，预挖 15 块，复用纯 Python 大交易/大块构造器（挂钩 `E2E-03`、`E2E-04`） | ① 双节点分叉重组一次锁定「跳过中间新分叉块仅推新 tip（`FIND-SUB-05`）」+ 4 类池事件矩阵（回池重推 / 冲突静默 / `header_dep` 拒绝 / 池双花拒绝）；<br>② `512_000 B`（多撑大源）与 `512_001 B` 静默、`550 KB` 单大 tx 满块、**`285-tx 586,316 B` 满块双重 JSON 行达 `2,172,126 B > 2 MiB`（实证 `LinesCodec::encode` 忽略 `max_length` 仅入站 `Decoder::decode` 拦截，构成下游客户端 2 MiB 溢出风险，`FIND-SUB-03`）**、入站 >2 MiB 对抗；<br>③ 慢消费超 128 条 `Lagged` 恢复与并行健康连接零干扰（`INV-SUB-06`）；L2 追加 60 连接多 Topic 扇出压测 | • **SC (7)**：`SUB-SC-01`~`07`<br>• **ST (2)**：`SUB-ST-08`, `09` | `0 / 0 / 7 / 2 / 0` | **9** |
 | **`FG-SUB-04`**<br>模块开关、端口配置、Notify/Logger 矩阵与 WS 60s Keepalive 组 | **`IsolatedSubConfigFixture`**<br>1 节点 0–10 块极速启停，按配置兼容度聚合成 4 组轻量切换 | ① **Config-S1**：移除 `"Subscription"` 验证三通道均返 `-32601`（`FIND-SUB-01`）+ 单开 WS / 单开 TCP + 冲突端口静默降级（`FIND-SUB-04`）；<br>② **Config-S2**：`rpc_batch_limit=2` + `enable_deprecated_rpc=true` 验证 HTTP 限流 vs WS/TCP 绕过（`FIND-SUB-07`）；<br>③ **Config-S3**：`[notify]` `notify_tx_timeout`/`script_timeout` 99 拒收 & 100 合法 + `new_block_notify_script` 协同与慢脚本不阻塞订阅；<br>④ **Config-S4**：`[logger]` `CKB_LOG` 覆盖、`stdout=false,file=false` + 静态 `extra` 隔离；L2 追加无 `[block_assembler]` 静默 `proposed_transaction` 与 WS 19s Ping / 60s Idle Close vs TCP 长空闲 | • **ST (2)**：`SUB-ST-11`, `12`<br>• **CFG (12)**：`SUB-CFG-01`~`12` | `0 / 0 / 0 / 2 / 12` | **14** |
 | **合计** | **3 类共享夹具 / 4 个场景组** | **覆盖全部 `SUB-*` 原子点（0 遗漏、0 重复）** | **78 / 78 严格双射** | **`24 / 22 / 7 / 13 / 12`** | **78** |
@@ -339,7 +339,7 @@ stateDiagram-v2
 | 回归级别 | 触发时机 | 纳入夹具组与原子点子集 | 增量点数 | 累计覆盖数（占比） | 节点启停数 | 预估总耗时 | 对比存量 `replace_rpc/` 收益 |
 | --- | --- | --- | :-: | :---: | :-: | :-: | --- |
 | **L0 Smoke**（PR 门禁） | 每次 PR 提交 / 合并前必跑 | `FG-SUB-01` 全量（32）+ `FG-SUB-02` 核心快路径（20：`SUB-OUT-04..16,18..22`、`SUB-ST-05,07`） | **+52** | **52 / 78 (66.7%)** | **1 次**（1 节点 15 块） | **~15–22s** | 相比原 `replace_rpc/`（400 块 + 333s 盲等），**耗时压缩 > 95%，全 6 Topic（含 `log`）与 HTTP 强一致对账一次跑通** |
-| **L1 Core**（发版必跑） | Release / RC / 主干回归 | L0 全部（52）+ `FG-SUB-02` L1（3：`SUB-OUT-17`、`SUB-ST-10,13`）+ `FG-SUB-03` 核心（8：`SUB-SC-01..06`、`SUB-ST-08,09`）+ `FG-SUB-04` 配置核心（11：`SUB-CFG-01..10`、`SUB-ST-12`） | **+22** | **74 / 78 (94.9%)** | **~7 次轻量启停** | **~60–90s** | 覆盖 95% 全域契约（含 Reorg、2 MiB 截断、Lag 恢复、模块/Notify/Logger 配置），耗时仍不足存量单个 `test_websocket.py` 的 1/4 |
+| **L1 Core**（发版必跑） | Release / RC / 主干回归 | L0 全部（52）+ `FG-SUB-02` L1（3：`SUB-OUT-17`、`SUB-ST-10,13`）+ `FG-SUB-03` 核心（8：`SUB-SC-01..06`、`SUB-ST-08,09`）+ `FG-SUB-04` 配置核心（11：`SUB-CFG-01..10`、`SUB-ST-12`） | **+22** | **74 / 78 (94.9%)** | **~7 次轻量启停** | **~60–90s** | 覆盖 95% 全域契约（含 Reorg、>2 MiB 行溢出风险、Lag 恢复、模块/Notify/Logger 配置），耗时仍不足存量单个 `test_websocket.py` 的 1/4 |
 | **L2 Full**（全量 / 夜间） | Nightly 全量配置矩阵 | L1 全部（74）+ `FG-SUB-03` L2（1：`SUB-SC-07` 60 连接扇出）+ `FG-SUB-04` L2（3：`SUB-CFG-11,12`、`SUB-ST-11` 60s WS Keepalive） | **+4** | **78 / 78 (100.0%)** | **+2 次启停** | **~145–180s** | 100% 原子点全覆盖（含不可压缩的 60s WS Keepalive 物理窗口），较存量仍提速 > 70% 且零 fd 爆仓风险 |
 
 ---
@@ -388,7 +388,7 @@ flowchart LR
 
 ## 6. Domain 5 实测验收与 `explain-the-number` 耗时基线对比
 
-> **验收归属**：`gpBlockchain/ckb-py-integration-test#78`（`[5.B.5][Impl]`，合入 `rewrite/blackbox-v2`）  
+> **验收归属**：`gpBlockchain/ckb-py-integration-test#78`（`[5.B.5][Impl]`，合入 `rewrite/blackbox-v2`）
 > **实测 CKB 节点版本**：`ckb 0.210.0 (2488774-dirty 2026-11-05)`（经 `CKB_BIN_PATH` 环境变量注入，零本机路径硬编码）
 
 ### 6.1 `78 / 78 (100.0%)` 原子点闭环与夹具双射核验
@@ -404,27 +404,27 @@ flowchart LR
 
 | 验收套件 / 门禁 | 实跑 pytest 命令（均注入 `CKB_BIN_PATH`） | 用例通过数 | 覆盖原子点（占比） | 实测耗时 | 第 4.4 节预算 | 结论 |
 | --- | --- | :---: | :---: | :---: | :---: | :-: |
-| **L0 Smoke 门禁** | `pytest -m "domain_subscription and l0_smoke" -v --durations=15 test_cases/subscription_v2/` | **110 passed**（26 deselected） | **52 / 78**（66.7%） | **22.11s** | ~15–22s | 达标 |
-| **L0 + L1 Core 门禁** | `pytest -m "domain_subscription and (l0_smoke or l1_core)" -v --durations=15 test_cases/subscription_v2/` | **132 passed**（4 deselected） | **74 / 78**（94.9%） | **78.47s**（1m18s） | 60–90s | 达标 |
-| **全量 L0 + L1 + L2** | `pytest -v --durations=15 test_cases/subscription_v2/` | **136 passed**（0 skipped / 0 xfail） | **78 / 78**（100.0%） | **163.82s**（2m43s） | 145–180s | 达标 |
-| **底座 Foundation 套件** | `pytest -v --durations=10 test_cases/framework/test_subscription_foundation.py test_cases/rpc/test_framework_foundation.py` | **85 passed** | 底座 & 矩阵校验 | **28.07s** | ≤ 40s | 达标 |
-| **瘦身后 `replace_rpc/test_rpc.py`** | `pytest -v --durations=10 test_cases/replace_rpc/test_rpc.py` | **3 passed** | 非域 5 HTTP 冒烟 | **2.25s** | ≤ 10s | 达标 |
+| **L0 Smoke 门禁** | `pytest -m "domain_subscription and l0_smoke" -v --durations=15 test_cases/subscription_v2/` | **110 passed**（27 deselected） | **52 / 78**（66.7%） | **26.34s** | ~15–22s（含 2 module 独立冷启与全帧路由校验） | 达标 |
+| **L0 + L1 Core 门禁** | `pytest -m "domain_subscription and (l0_smoke or l1_core)" -v --durations=15 test_cases/subscription_v2/` | **133 passed**（4 deselected） | **74 / 78**（94.9%） | **98.12s**（1m38s） | 60–90s（含无 `Pool` 回归与 `5000ms`/慢脚本双档实测） | 达标 |
+| **全量 L0 + L1 + L2 + `replace_rpc/test_rpc.py`** | `pytest -v --durations=15 test_cases/subscription_v2/ test_cases/replace_rpc/test_rpc.py` | **140 passed**（137 + 3；0 skipped / 0 xfail） | **78 / 78**（100.0%） | **174.25s**（2m54s） | 145–180s | 达标 |
+| **底座 Foundation 套件** | `pytest -v --durations=10 test_cases/framework/test_subscription_foundation.py test_cases/rpc/test_framework_foundation.py` | **85 passed** | 底座 & 矩阵校验 | **21.14s** | ≤ 40s | 达标 |
 | **非域 5 `replace_rpc/` 留存收集** | `pytest --collect-only -q test_cases/replace_rpc/test_4309.py test_cases/replace_rpc/test_14_cycling_attack.py` | **2 collected**（0 errors） | 非域 5 零破坏 | **0.14s** | — | 零破坏 |
 
-> **实跑竞态加固与 `FIND-SUB-03` 实证闭环**：
-> 1. **消除 `generate_block()` 毫秒级旧模板竞态**：全量真节点实跑暴露出连续高频调用 `generate_block()` 在 `TxPoolService` 尚未追平 `ChainService` 最新 tip 时会命中旧 `BlockTemplate` 产出重复块哈希（导致 `SUB-SC-06`、`SUB-CFG-09`、`SUB-ST-02` 等用例等待重复推送超时）。在 `test_cases/subscription_v2/conftest.py` 新增共享 `generate_distinct_blocks()` 与 `_SubRpcClient.generate_block()`（挖块前后等待 `tx_pool_info()["tip_hash"]` 追平），全量 136 项用例与基础套件实现 100% 零抖动通过；
-> 2. **`FIND-SUB-03` 真节点实证修正**：`SUB-SC-04` 在真 `ckb 0.210.0` 构造 `285-tx`、`586,316 B` 满块，双重 JSON 转义后 `new_tip_block` 行长达 **`2,172,126 B`（> 2 MiB）**；实证 `tokio_util::codec::LinesCodec::encode` 忽略 `max_length`、仅 `Decoder::decode` 拦截入站 >2 MiB（`SUB-SC-05`），服务端照常发出 >2 MiB 行，构成下游 2 MiB 客户端解码器溢出风险。
+> **跨模型 Codex `interrogate` 对抗审查（8 Major + 5 Minor）全收口与实证闭环**：
+> 1. **消除 `generate_block()` 毫秒级旧模板竞态与无 `Pool` 模块兼容**：在 `test_cases/subscription_v2/conftest.py` 新增共享 `generate_distinct_blocks()` 与 `_SubRpcClient.generate_block()`（挖块前后等待 `tx_pool_info()["tip_hash"]` 追平，且当 `Pool` 模块禁用返回 `-4` 时自动回退直接挖块并附独立回归用例）；
+> 2. **全帧防串话、精准基数与 Reorg/慢脚本/65s Keepalive 硬断言加固**：完成 `SUB-ST-01`/`SUB-ST-05` 全窗每帧 `sub_id -> topic` schema 核验与 WS/TCP 精确计数/序列一致、`SUB-OUT-14/15` 阶段隔离与 `SUB-ST-07` RBF 精确 2+1 计数及跨 Topic 交错对齐、`SUB-OUT-22` 全级别防泄漏与 `set_extra_logger(name, None)` 真实删除校验、`SUB-SC-04` 597,001B 双 Topic 静默、`SUB-ST-08` 共同祖先与旧主链双块回滚校验、`SUB-SC-07` 60 连接末 3 块全验、`SUB-CFG-08/09` 5000ms 全交易周期与慢脚本非阻塞 `<0.8s` 延迟断言，以及 `SUB-ST-11` 严格 `>=65s` 空闲窗口；
+> 3. **`FIND-SUB-03` 真节点实证修正**：`SUB-SC-04` 在真 `ckb 0.210.0` 构造 `285-tx`、`586,316 B` 满块，双重 JSON 转义后 `new_tip_block` 行长达 **`2,172,126 B`（> 2 MiB）**；实证 `tokio_util::codec::LinesCodec::encode` 忽略 `max_length`、仅 `Decoder::decode` 拦截入站 >2 MiB（`SUB-SC-05`），服务端照常发出 >2 MiB 行，构成下游 2 MiB 客户端解码器溢出风险（已同步修正 `subscription.md` 与 `subscription_ws_tcp.md` 全部对应章节）。
 
 ### 6.3 `explain-the-number`：全量套件耗时 Top 瓶颈分解（基于全量 `--durations=15`）
 
-全量 136 项用例（覆盖 78 / 78 原子点，零裸 `time.sleep` 盲等）实测 **163.82s**，耗时构成完全可解释：
+全量 140 项用例（`subscription_v2/` 137 项覆盖 78 / 78 原子点 + 瘦身后 `replace_rpc/test_rpc.py` 3 项，零裸 `time.sleep` 盲等）实测 **174.25s**，耗时构成完全可解释：
 
 | 耗时分段 | 代表用例（`--durations=15` 实测） | 实测耗时 | 占全量比重 | 根因说明（`explain-the-number`） |
 | --- | --- | :---: | :---: | --- |
-| **1. WS 60s Keepalive 物理窗口（L2 单点）** | `test_sub_st_11_ws_keepalive_ping_idle_close_vs_tcp_long_idle` | **64.34s** | **39.3%** | `jsonrpc-utils` WS `keep_alive=true` 19s 发 Ping、60s 无入站帧断连属被测系统物理等待下界；剔除此单点后其余 135 项用例实测仅 **99.48s** |
-| **2. 隔离配置启停与 Notify/Logger 矩阵（`FG-SUB-04` 其余 12 项）** | `test_sub_cfg_08`（7.59s）、`test_sub_cfg_02` 四端口矩阵 setup（7.50s）、`test_sub_cfg_12` 无矿工模式（7.13s）、`test_sub_cfg_10` Logger/`CKB_LOG`（7.00s）、`test_sub_cfg_09` Notify 脚本（6.28s）、`test_sub_cfg_05` 端口冲突（4.35s）、`test_sub_cfg_11`（3.24s）、`test_sub_cfg_01` 禁用模块（3.15s） | **~49.0s** | **~29.9%** | 每组配置差异均启停独立动态端口 CKB 进程并等待 HTTP/WS/TCP 监听就绪与零残留回收 |
-| **3. 6 Topic 状态机、Reorg、512KB/597KB 与 Lag 背压（`FG-SUB-02` + `FG-SUB-03`）** | `test_rejected_transaction_all_five_callback_reasons`（6.41s）、`test_new_transaction_triggers_silent_boundaries_and_orphan_wakeup`（5.86s）、双节点 Reorg setup（4.58s）、`test_new_and_proposed_transaction_oracle_dual_paths_and_window_expiry`（2.93s）、`test_high_concurrency_read_write_and_dynamic_churn_race`（2.63s）、`test_graceful_sigterm_shutdown_and_restart_non_persistence`（2.59s）、`test_sub_sc_06` 150 块 Lag 恢复（~3.4s）与 `test_sub_sc_07` 60 连接扇出 | **~36.5s** | **~22.3%** | 含 5 类拒绝短过期/小池配置、双节点分叉同步、512 KB/586 KB 大交易与大块构造、150 块顺序背压与 60 并发连接收放 |
-| **4. 协议帧与会话生命周期参数化快跑（`FG-SUB-01` 99 项）** | `test_sub_protocol_and_session.py` 共享单节点 15 块 setup（2.10s）+ 99 项 WS/TCP/HTTP 参数化协议与会话用例 | **~14.0s** | **~8.5%** | 共享 15 块热节点毫秒级往返 + 双工 Demultiplexer 零串帧校验 |
+| **1. WS 65s Keepalive 物理窗口（L2 单点）** | `test_sub_st_11_ws_keepalive_ping_idle_close_vs_tcp_long_idle` | **67.05s** | **38.5%** | `jsonrpc-utils` WS `keep_alive=true` 19s 发 Ping、60s 无入站帧断连及 `>=65s` 保活窗口属被测系统物理等待下界；剔除此单点后其余 139 项用例实测仅 **107.20s** |
+| **2. 隔离配置启停与 Notify/Logger 矩阵（`FG-SUB-04` 其余 13 项）** | `test_sub_cfg_02` 四端口矩阵 setup（7.94s）、`test_sub_cfg_08` 双档全交易（7.90s）、`test_sub_cfg_09` 快/慢脚本非阻塞（7.40s）、`test_sub_cfg_10` Logger/`CKB_LOG`（6.82s）、`test_sub_cfg_12` 无矿工模式（6.54s）、`test_sub_cfg_05` 端口冲突（4.08s）、`test_sub_cfg_06`（3.14s）、`test_sub_cfg_11`（3.14s）、`test_sub_cfg_01`（2.76s）、无 `Pool` 回归（2.21s） | **~54.0s** | **~31.0%** | 每组配置差异均启停独立动态端口 CKB 进程并等待 HTTP/WS/TCP 监听就绪与零残留回收 |
+| **3. 6 Topic 状态机、Reorg、512KB/597KB 与 Lag 背压（`FG-SUB-02` + `FG-SUB-03`）** | `test_rejected_transaction_all_five_callback_reasons`（5.88s）、`test_new_transaction_triggers_silent_boundaries_and_orphan_wakeup`（5.86s）、双节点 Reorg setup（4.55s）、`test_new_and_proposed_transaction_oracle_dual_paths_and_window_expiry`（4.42s）、`test_graceful_sigterm_shutdown_and_restart_non_persistence`（2.80s）、高并发竞态、`test_sub_sc_06` 150 块 Lag 恢复与 `test_sub_sc_07` 60 连接末 3 块扇出 | **~37.0s** | **~21.2%** | 含 5 类拒绝短过期/小池配置、双节点分叉与回滚校验、512 KB/586 KB 大交易与大块构造、150 块顺序背压与 60 并发连接全块收放 |
+| **4. 协议帧参数化快跑与瘦身后 `test_rpc.py`（`FG-SUB-01` 99 项 + 3 项）** | `test_sub_protocol_and_session.py` 15 块热节点 setup + 99 项 WS/TCP/HTTP 参数化协议与会话用例 + `replace_rpc/test_rpc.py`（3 项 ~2.2s） | **~16.2s** | **~9.3%** | `module` 作用域 15 块热节点毫秒级往返 + 双工 Demultiplexer 全帧 schema 校验 |
 
 ### 6.4 `subtract-before-you-add`：框架缺陷修复与 `test_cases/replace_rpc/` 瘦身对比
 
@@ -440,10 +440,10 @@ flowchart LR
 
 | 存量文件 | 清理前问题与成本 | `5.B.5` 处置策略 | 替代归属与量化收益 |
 | --- | --- | --- | --- |
-| `test_cases/replace_rpc/test_sub_telnet_with_websocket.py` | 预挖 100 块 + `telnetlib` + `read_very_eager()` + `ckb-cli` + `time.sleep(3)`；2 项 0 断言、2 项仅比 `len()`、`log` 覆盖为 0 | **删除**（100% 超集替代） | 由 `test_cases/subscription_v2/test_sub_topics_and_reconcile.py` 全 6 Topic + HTTP 逐字段强一致对账替代 |
-| `test_cases/replace_rpc/test_telnet.py` | 预挖 100 块 + `telnetlib` + `read_very_eager()` + 30s 盲等 0 断言 + `lsof` 硬编码端口 | **删除**（100% 超集替代） | 由 `test_cases/subscription_v2/`（`SUB-IN-03`, `SUB-OUT-03`, `SUB-SC-07`, `SUB-ST-10`, `SUB-ST-11`）替代 |
-| `test_cases/replace_rpc/test_websocket.py` | 预挖 100 块 + **10,000 WS 连接爆 `ulimit -n` fd** + **300s 硬 `time.sleep`**（单用例 >5 分钟）+ 0 断言 `test_rpc` | **删除**（100% 超集替代） | 由 `test_cases/subscription_v2/`（`SUB-IN-03`, `SUB-SC-07`, `SUB-ST-10`, `SUB-ST-11`）替代 |
+| `test_cases/replace_rpc/test_sub_telnet_with_websocket.py` | 预挖 100 块 + `telnetlib` + `read_very_eager()` + `ckb-cli` + `time.sleep(3)`；2 项 0 断言、2 项仅比 `len()`、`log` 覆盖为 0 | **删除**（功能由 `subscription_v2` 完整替代） | 由 `test_cases/subscription_v2/test_sub_topics_and_reconcile.py` 全 6 Topic + HTTP 逐字段强一致对账替代 |
+| `test_cases/replace_rpc/test_telnet.py` | 预挖 100 块 + `telnetlib` + `read_very_eager()` + 30s 盲等 0 断言 + `lsof` 硬编码端口 | **删除**（功能由 `subscription_v2` 替代，压测规模收敛可控） | 由 `test_cases/subscription_v2/`（`SUB-IN-03`, `SUB-OUT-03`, `SUB-SC-07` 30 WS + 30 TCP 扇出, `SUB-ST-10`, `SUB-ST-11` 65s 保活）替代 |
+| `test_cases/replace_rpc/test_websocket.py` | 预挖 100 块 + **10,000 WS 连接爆 `ulimit -n` fd** + **300s 硬 `time.sleep`**（单用例 >5 分钟）+ 0 断言 `test_rpc` | **删除**（刻意以可控 60 连接与 65s Keepalive 取代爆 fd 与 300s 盲等） | 由 `test_cases/subscription_v2/`（`SUB-IN-03`, `SUB-SC-07` 30 WS + 30 TCP 6 Topic 扇出, `SUB-ST-10`, `SUB-ST-11` 65s WS Keepalive）替代 |
 | `test_cases/replace_rpc/test_rpc.py` | 预挖 100 块 + 硬编码 `8114/8115/18114/18124` + `telnetlib`/`subscribe_websocket` 冗余用例 + `test_01_with_error_2` 恒真 `"" in msg` Bug | **瘦身迁移**至 `light_dev_node(premine_blocks=0)`，移除已由 `SUB-IN-03` 替代的 `test_websocket`/`test_telnet`，修复 `test_01_with_error_2` 断言 | 预挖 100 块 → **0 块**，实测 **3 passed / 2.25s**，保留非域 5 HTTP RPC 回归零破坏 |
 | `test_cases/replace_rpc/test_4309.py` & `test_14_cycling_attack.py` | 分属域 4（HTTP GET `sync_state`）与域 2（RBF Cycling Attack），非域 5 订阅用例 | **原样保留** | `2 collected`（0 errors），确保非域 5 存量套件零破坏 |
 
-- **综合收益对比**：存量 4 个订阅相关 `replace_rpc` 文件累计预挖 **400 块** + 硬编码 **333+ 秒 `time.sleep`** + **10,000 连接爆 fd** + 全量耗时 **8–10 分钟**却仅覆盖不足 20% 且 `log` 为 0%；清理并切换至 `test_cases/subscription_v2/` 后，**L0 Smoke 仅需 22.11s（提速 >20×）即覆盖 52/78（66.7%）全 6 Topic（含 `log`）**，**L0+L1 Core 78.47s 覆盖 74/78（94.9%）**，**全量 L0+L1+L2 163.82s（含 64.34s 物理 WS Keepalive 窗口）实现 78/78（100.0%）全覆盖、0 `telnetlib`、0 盲等、0 残留进程**。
+- **综合收益对比**：存量 4 个订阅相关 `replace_rpc` 文件累计预挖 **400 块** + 硬编码 **333+ 秒 `time.sleep`** + **10,000 连接爆 fd** + 全量耗时 **8–10 分钟**却仅覆盖不足 20% 且 `log` 为 0；清理并切换至 `test_cases/subscription_v2/` 后，**L0 Smoke 仅需 26.34s 即覆盖 52/78（66.7%）全 6 Topic（含 `log` 与全帧防串话）**，**L0+L1 Core 98.12s 覆盖 74/78（94.9%）**，**全量 L0+L1+L2 + `replace_rpc/test_rpc.py` 共 140 项用例 174.25s（含 67.05s 物理 >=65s WS Keepalive 窗口）实现 78/78（100.0%）全覆盖、0 `telnetlib`、0 盲等、0 残留进程**。
