@@ -8,14 +8,19 @@ Zero third-party dependencies (Python 3 stdlib only). Checks:
    - extracts atomic test point IDs (`<ABBR>-(IN|OUT|SC|ST|CFG)-<NN>`, supporting
      multi-layer markdown such as `` `ID` ``, `**ID**`, ``**`ID`**``),
    - validates cross-interface invariants (`INV-<DOMAIN>-<NN>`),
-   - detects malformed ID formats (e.g. `GT-IN-1`), duplicate definitions,
-     dangling cross-references, and declared-total vs actual-count mismatches.
+   - detects malformed ID formats (e.g. `GT-IN-1`) in table first cells,
+     headings, and list bullets,
+   - detects duplicate definitions, dangling cross-references, and both
+     per-section count and whole-document total mismatches (even when markdown
+     bold wraps the unit, e.g. `共 **999 个** 原子测试点`).
 3. `test_cases/**/*.py`: extracts ONLY explicit, structured coverage annotations:
-   - `@pytest.mark.atomic_ids("GT-IN-01", ...)` (parsed via `ast`), or
+   - `@pytest.mark.atomic_ids("GT-IN-01", ...)` decorators on functions,
+     async functions, or classes (parsed via `ast` `decorator_list` only,
+     ignoring arbitrary `.atomic_ids(...)` method calls), or
    - `# atomic-ids: GT-IN-01, GT-IN-02` (parsed via `tokenize` on real comments).
-   Plain string constants or legacy comments are never counted as coverage or
-   dangling references; dangling explicit annotations are always checked even
-   when zero IDs are defined.
+   Plain string constants, arbitrary calls, or legacy comments are never counted
+   as coverage or dangling references; dangling explicit annotations are always
+   checked even when zero IDs are defined.
 
 Exit code:
 - 0: clean (or warnings only when `--strict` is not enabled)
@@ -51,17 +56,20 @@ INVARIANT_ID_LOOSE = re.compile(r"^INV-[A-Za-z0-9]+-[A-Za-z0-9]+$", re.IGNORECAS
 
 TABLE_FIRST_CELL_PATTERN = re.compile(r"^\s*\|\s*([^|]+?)\s*\|")
 HEADING_OR_BULLET_PREFIX = re.compile(r"^\s*(?:#{1,6}\s+|[-*]\s+)(.+)$")
+HEADING_LINE_PATTERN = re.compile(r"^\s*#{1,6}\s+")
 COMMENT_ANNOTATION_PATTERN = re.compile(r"^#\s*atomic-ids\s*:\s*(.+)$", re.IGNORECASE)
 
-DECLARED_TOTAL_PATTERNS = (
-    re.compile(r"共\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?\s*个\s*原子测试点"),
-    re.compile(r"(?:汇总|总计|合计)[^\n]*?共\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?\s*个"),
-    re.compile(
-        r"^\s*\|?\s*(?:\*\*|`)?(?:合计|总计)(?:\*\*|`)?\s*\|"
-        r"(?:[^|\n]*\|)*\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?\s*\|?\s*$"
-    ),
-    re.compile(r"(?:合计|总计)\s*[：:]\s*[\d\s+]+\=\s*(?:\*\*|`)?(\d+)(?:\*\*|`)?"),
+SECTION_RANGE_COUNT_PATTERN = re.compile(
+    rf"共\s*(\d+)\s*个\s*原子测试点\s*[（(]\s*"
+    rf"([A-Z][A-Z0-9]{{1,7}}-{ATOMIC_CATEGORIES})-\d{{2,3}}\s*[~～-]\s*"
+    rf"([A-Z][A-Z0-9]{{1,7}}-{ATOMIC_CATEGORIES})-\d{{2,3}}"
 )
+DOC_TOTAL_SUMMARY_PATTERNS = (
+    re.compile(r"(?:汇总|总计|合计|全文|全部)[^\n]*?共\s*(\d+)\s*个"),
+    re.compile(r"^\s*\|?\s*(?:合计|总计)\s*\|(?:[^|\n]*\|)*\s*(\d+)\s*\|?\s*$"),
+    re.compile(r"(?:合计|总计)\s*[：:]\s*[\d\s+]+\=\s*(\d+)"),
+)
+BARE_ATOMIC_COUNT_PATTERN = re.compile(r"共\s*(\d+)\s*个\s*原子测试点")
 
 
 @dataclass
@@ -101,6 +109,11 @@ def _strip_md_decorations(text: str) -> str:
     return cleaned
 
 
+def _strip_inline_md(line: str) -> str:
+    """Strip inline markdown formatting tokens (`**`, `__`, `` ` ``) from a line."""
+    return line.replace("**", "").replace("__", "").replace("`", "")
+
+
 def validate_decisions_tsv(tsv_path: Path, report: ValidationReport) -> None:
     """Validate that `decisions.tsv` is a well-formed 6-column TSV."""
     if not tsv_path.is_file():
@@ -133,59 +146,50 @@ def validate_decisions_tsv(tsv_path: Path, report: ValidationReport) -> None:
             report.errors.append(f"{tsv_path}:{lineno}: empty 'ts' (column 1)")
 
 
-def _extract_leading_candidate(line: str) -> Tuple[str, bool]:
-    """Return `(candidate_token, is_table_cell)` for a definition line."""
+def _extract_leading_candidate(line: str) -> str:
+    """Return the normalized leading ID candidate for a table/heading/bullet line."""
     table_match = TABLE_FIRST_CELL_PATTERN.match(line)
     if table_match:
-        return _strip_md_decorations(table_match.group(1)), True
+        return _strip_md_decorations(table_match.group(1))
 
     hb_match = HEADING_OR_BULLET_PREFIX.match(line)
     if hb_match:
         body = hb_match.group(1).strip()
         token = re.split(r"[\s:：|\u2014]+", body, maxsplit=1)[0]
-        return _strip_md_decorations(token), False
+        return _strip_md_decorations(token)
 
-    return "", False
+    return ""
 
 
 def _collect_methodology_invariants(root: Path, report: ValidationReport) -> None:
-    """Collect canonical `INV-*` invariant IDs declared in methodology/domain docs."""
-    design_root = root / "docs" / "test-design"
-    methodology = design_root / "methodology.md"
+    """Collect canonical `INV-*` invariant IDs declared in methodology docs."""
+    methodology = root / "docs" / "test-design" / "methodology.md"
     if methodology.is_file():
         text = methodology.read_text(encoding="utf-8")
         for match in INVARIANT_ID_SEARCH.finditer(text):
             report.defined_invariants.add(match.group(1))
 
 
-def _match_declared_total(line: str) -> Optional[int]:
-    for pattern in DECLARED_TOTAL_PATTERNS:
-        total_match = pattern.search(line)
-        if total_match:
-            return int(total_match.group(1))
-    return None
-
-
 def _record_design_line(
     line: str,
     loc: str,
-    doc_defined_ids: Set[str],
+    section_ids: Set[str],
     report: ValidationReport,
-) -> None:
+) -> Optional[str]:
     defined_on_line: Set[str] = set()
-    candidate, is_table_cell = _extract_leading_candidate(line)
+    defined_atomic: Optional[str] = None
+    candidate = _extract_leading_candidate(line)
 
     if candidate:
         if ATOMIC_ID_EXACT.match(candidate):
             report.defined_ids[candidate].append(loc)
-            doc_defined_ids.add(candidate)
+            section_ids.add(candidate)
             defined_on_line.add(candidate)
+            defined_atomic = candidate
         elif INVARIANT_ID_EXACT.match(candidate):
             report.defined_invariants.add(candidate)
             defined_on_line.add(candidate)
-        elif is_table_cell and (
-            ATOMIC_ID_LOOSE.match(candidate) or INVARIANT_ID_LOOSE.match(candidate)
-        ):
+        elif ATOMIC_ID_LOOSE.match(candidate) or INVARIANT_ID_LOOSE.match(candidate):
             report.errors.append(f"Invalid atomic ID format '{candidate}' at {loc}")
 
     for match in ATOMIC_ID_SEARCH.finditer(line):
@@ -198,13 +202,70 @@ def _record_design_line(
         if inv_id not in defined_on_line:
             report.doc_inv_refs[inv_id].append(loc)
 
+    return defined_atomic
+
+
+def _extract_count_claim(line: str) -> Optional[Tuple[str, int, str]]:
+    """Classify a count declaration as `range`, `total`, or `bare`.
+
+    Returns `(kind, declared_count, prefix)` or `None`.
+    """
+    plain = _strip_inline_md(line)
+    range_match = SECTION_RANGE_COUNT_PATTERN.search(plain)
+    if range_match and range_match.group(2) == range_match.group(3):
+        return ("range", int(range_match.group(1)), f"{range_match.group(2)}-")
+
+    for pattern in DOC_TOTAL_SUMMARY_PATTERNS:
+        total_match = pattern.search(plain)
+        if total_match:
+            return ("total", int(total_match.group(1)), "")
+
+    bare_match = BARE_ATOMIC_COUNT_PATTERN.search(plain)
+    if bare_match:
+        return ("bare", int(bare_match.group(1)), "")
+
+    return None
+
+
+def _validate_doc_counts(
+    doc_defined_ids: Set[str],
+    section_defs: Dict[int, Set[str]],
+    claims: List[Tuple[str, int, str, int, str]],
+    report: ValidationReport,
+) -> None:
+    actual_total = len(doc_defined_ids)
+    for kind, declared, prefix, sec_idx, loc in claims:
+        if kind == "range":
+            actual_range = sum(1 for item in doc_defined_ids if item.startswith(prefix))
+            if declared != actual_range:
+                report.errors.append(
+                    f"Declared section count ({declared}) for '{prefix}*' does not "
+                    f"match actual defined count ({actual_range}) at {loc}"
+                )
+        elif kind == "total":
+            if declared != actual_total:
+                report.errors.append(
+                    f"Declared atomic ID total ({declared}) does not match actual "
+                    f"defined count ({actual_total}) at {loc}"
+                )
+        else:
+            sec_count = len(section_defs.get(sec_idx, set()))
+            expected = sec_count if 0 < sec_count < actual_total else actual_total
+            if declared != expected:
+                report.errors.append(
+                    f"Declared atomic ID count ({declared}) does not match actual "
+                    f"defined count ({expected}) at {loc}"
+                )
+
 
 def _scan_design_file(md_path: Path, root: Path, report: ValidationReport) -> None:
     rel_path = md_path.relative_to(root).as_posix()
     report.design_files_scanned += 1
     in_code_fence = False
+    section_idx = 0
     doc_defined_ids: Set[str] = set()
-    declared_totals: List[Tuple[int, str]] = []
+    section_defs: Dict[int, Set[str]] = defaultdict(set)
+    claims: List[Tuple[str, int, str, int, str]] = []
 
     for lineno, line in enumerate(
         md_path.read_text(encoding="utf-8").splitlines(), start=1
@@ -215,19 +276,19 @@ def _scan_design_file(md_path: Path, root: Path, report: ValidationReport) -> No
         if in_code_fence:
             continue
 
-        loc = f"{rel_path}:{lineno}"
-        _record_design_line(line, loc, doc_defined_ids, report)
-        declared = _match_declared_total(line)
-        if declared is not None:
-            declared_totals.append((declared, loc))
+        if HEADING_LINE_PATTERN.match(line):
+            section_idx += 1
 
-    actual_count = len(doc_defined_ids)
-    for declared, loc in declared_totals:
-        if declared != actual_count:
-            report.errors.append(
-                f"Declared atomic ID total ({declared}) does not match actual "
-                f"defined count ({actual_count}) at {loc}"
-            )
+        loc = f"{rel_path}:{lineno}"
+        defined = _record_design_line(line, loc, section_defs[section_idx], report)
+        if defined is not None:
+            doc_defined_ids.add(defined)
+
+        claim = _extract_count_claim(line)
+        if claim is not None:
+            claims.append((claim[0], claim[1], claim[2], section_idx, loc))
+
+    _validate_doc_counts(doc_defined_ids, section_defs, claims, report)
 
 
 def scan_design_docs(root: Path, report: ValidationReport) -> None:
@@ -263,26 +324,69 @@ def scan_design_docs(root: Path, report: ValidationReport) -> None:
             )
 
 
+def _collect_pytest_aliases(tree: ast.AST) -> Tuple[Set[str], Set[str]]:
+    """Collect local aliases imported for `pytest` and `pytest.mark`."""
+    pytest_aliases: Set[str] = set()
+    mark_aliases: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pytest":
+                    pytest_aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+            for alias in node.names:
+                if alias.name == "mark":
+                    mark_aliases.add(alias.asname or alias.name)
+    return pytest_aliases, mark_aliases
+
+
+def _is_pytest_atomic_ids_call(
+    node: ast.AST,
+    pytest_aliases: Set[str],
+    mark_aliases: Set[str],
+) -> bool:
+    """Return True only for `pytest.mark.atomic_ids(...)` or `mark.atomic_ids(...)`."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if not (isinstance(func, ast.Attribute) and func.attr == "atomic_ids"):
+        return False
+    owner = func.value
+    if isinstance(owner, ast.Name) and owner.id in mark_aliases:
+        return True
+    if (
+        isinstance(owner, ast.Attribute)
+        and owner.attr == "mark"
+        and isinstance(owner.value, ast.Name)
+        and owner.value.id in pytest_aliases
+    ):
+        return True
+    return False
+
+
 def _extract_marker_atomic_ids(source: str) -> Iterable[Tuple[str, int]]:
-    """Parse `@pytest.mark.atomic_ids(...)` arguments via Python AST."""
+    """Parse `@pytest.mark.atomic_ids(...)` decorators on functions and classes only."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return []
 
+    pytest_aliases, mark_aliases = _collect_pytest_aliases(tree)
+    if not (pytest_aliases or mark_aliases):
+        return []
+
     found: List[Tuple[str, int]] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
-        func = node.func
-        is_atomic_marker = (
-            isinstance(func, ast.Attribute) and func.attr == "atomic_ids"
-        ) or (isinstance(func, ast.Name) and func.id == "atomic_ids")
-        if not is_atomic_marker:
-            continue
-        for arg in node.args:
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                found.append((arg.value.strip(), getattr(arg, "lineno", node.lineno)))
+        for decorator in node.decorator_list:
+            if not _is_pytest_atomic_ids_call(decorator, pytest_aliases, mark_aliases):
+                continue
+            for arg in decorator.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    found.append(
+                        (arg.value.strip(), getattr(arg, "lineno", decorator.lineno))
+                    )
     return found
 
 

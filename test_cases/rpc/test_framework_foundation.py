@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 from unittest.mock import Mock
+import warnings
 
 import pytest
 
@@ -265,7 +266,7 @@ def test_matrix_script_runs_cleanly_on_repo():
     assert "errors (" not in proc.stdout
 
 
-def test_matrix_script_positive_and_all_negative_classes(tmp_path):
+def test_matrix_script_positive_and_annotation_rules(tmp_path):
     design_dir = tmp_path / "docs" / "test-design"
     rpc_dir = design_dir / "rpc"
     tests_dir = tmp_path / "test_cases"
@@ -282,7 +283,7 @@ def test_matrix_script_positive_and_all_negative_classes(tmp_path):
     assert "Dangling atomic ID 'GT-IN-99'" in zero_def_proc.stdout
     (tests_dir / "test_zero_defs.py").unlink()
 
-    # Positive: valid 6-col TSV + multi-layer markdown `**`INV-CHAIN-01`**` + explicit annotations
+    # Positive-1: valid 6-col TSV + nested markdown `**`INV-CHAIN-01`**` + explicit annotations
     (design_dir / "decisions.tsv").write_text(
         "ts\tphase\tdecision\twhy\tevidence\tresult\n"
         "2026-12-23T00:00:00Z\tphase-0\tuse call_full\tkeep errors\tPR#21\tadopted\n",
@@ -310,49 +311,88 @@ def test_matrix_script_positive_and_all_negative_classes(tmp_path):
     assert ok_proc.returncode == 0, ok_proc.stdout
     assert "2/2 (100.0%)" in ok_proc.stdout
 
-    # Neg-2: Plain constant `EXAMPLE = "GT-IN-01"` MUST NOT count as coverage (0/2)
+    # Neg-2: Plain constant & arbitrary .atomic_ids() call MUST NOT count as coverage (0/2)
     (tests_dir / "test_sample.py").write_text(
-        'EXAMPLE = "GT-IN-01"\nOTHER = "GT-IN-02"\ndef test_plain(): pass\n',
+        'EXAMPLE = "GT-IN-01"\n'
+        "class Tags:\n"
+        "    def atomic_ids(self, *args): return args\n"
+        'FAKE_CALL = Tags().atomic_ids("GT-IN-01", "GT-IN-02")\n'
+        "def test_plain(): pass\n",
         encoding="utf-8",
     )
     plain_proc = _run_matrix(tmp_path, strict=True)
     assert plain_proc.returncode == 0, plain_proc.stdout
     assert "0/2 (0.0%)" in plain_proc.stdout
 
-    # Neg-3: Malformed ID format in table first column (`GT-IN-1`) -> exit 1
-    (rpc_dir / "sample.md").write_text(
+    # Positive-2: `from pytest import mark` decorator on class + function counts
+    (tests_dir / "test_sample.py").write_text(
+        "from pytest import mark\n"
+        "@mark.atomic_ids('GT-IN-01')\n"
+        "class TestGroup:\n"
+        "    @mark.atomic_ids('GT-IN-02')\n"
+        "    def test_one(self): pass\n",
+        encoding="utf-8",
+    )
+    alias_proc = _run_matrix(tmp_path, strict=True)
+    assert alias_proc.returncode == 0, alias_proc.stdout
+    assert "2/2 (100.0%)" in alias_proc.stdout
+
+
+def test_matrix_script_rejects_format_count_tsv_and_duplicate_defects(tmp_path):
+    design_dir = tmp_path / "docs" / "test-design"
+    rpc_dir = design_dir / "rpc"
+    tests_dir = tmp_path / "test_cases"
+    rpc_dir.mkdir(parents=True)
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "test_sample.py").write_text(
+        "def test_noop(): pass\n", encoding="utf-8"
+    )
+
+    # Malformed ID format in table cell, heading, and bullet -> exit 1
+    for bad_md in (
         "| ID | Desc |\n| --- | --- |\n| `GT-IN-1` | bad digits |\n",
-        encoding="utf-8",
-    )
-    bad_fmt_proc = _run_matrix(tmp_path, strict=True)
-    assert bad_fmt_proc.returncode == 1
-    assert "Invalid atomic ID format 'GT-IN-1'" in bad_fmt_proc.stdout
+        "### GT-IN-1\nMalformed heading ID\n",
+        "- **`GT-IN-1`**: malformed bullet ID\n",
+    ):
+        (rpc_dir / "sample.md").write_text(bad_md, encoding="utf-8")
+        bad_fmt = _run_matrix(tmp_path, strict=True)
+        assert bad_fmt.returncode == 1, bad_fmt.stdout
+        assert "Invalid atomic ID format 'GT-IN-1'" in bad_fmt.stdout
 
-    # Neg-4a: Declared total mismatch (`共 999 个原子测试点`) -> exit 1
+    # Declared totals with bold unit & table total mismatches -> exit 1
+    for bad_total_md in (
+        "| ID | Desc |\n| --- | --- |\n| `GT-IN-01` | a |\n共 **999 个** 原子测试点\n",
+        "| ID | Desc |\n| --- | --- |\n| `GT-IN-01` | a |\n| 合计 | **999** |\n",
+    ):
+        (rpc_dir / "sample.md").write_text(bad_total_md, encoding="utf-8")
+        bad_total = _run_matrix(tmp_path, strict=True)
+        assert bad_total.returncode == 1, bad_total.stdout
+        assert "999" in bad_total.stdout
+
+    # Section subtotal vs whole-doc total separation
     (rpc_dir / "sample.md").write_text(
-        "| ID | Desc |\n"
-        "| --- | --- |\n"
-        "| `GT-IN-01` | only one |\n"
-        "**覆盖率统计汇总（共 999 个原子测试点）**：\n",
+        "## 2. Inputs\n"
+        "> 共 **2 个** 原子测试点（`GT-IN-01` ~ `GT-IN-02`）。\n"
+        "| `GT-IN-01` | a |\n| `GT-IN-02` | b |\n"
+        "## 3. Outputs\n"
+        "> 共 **1 个** 原子测试点（`GT-OUT-01` ~ `GT-OUT-01`）。\n"
+        "| `GT-OUT-01` | c |\n"
+        "**覆盖率统计汇总（共 3 个原子测试点）**：\n",
         encoding="utf-8",
     )
-    bad_total_a = _run_matrix(tmp_path, strict=True)
-    assert bad_total_a.returncode == 1
-    assert "Declared atomic ID total (999)" in bad_total_a.stdout
+    assert _run_matrix(tmp_path, strict=True).returncode == 0
 
-    # Neg-4b: Declared table total mismatch (`| 合计 | **999** |`) -> exit 1
     (rpc_dir / "sample.md").write_text(
-        "| ID | Desc |\n"
-        "| --- | --- |\n"
-        "| `GT-IN-01` | only one |\n"
-        "| 合计 | **999** |\n",
+        "## 2. Inputs\n"
+        "> 共 **99 个** 原子测试点（`GT-IN-01` ~ `GT-IN-02`）。\n"
+        "| `GT-IN-01` | a |\n| `GT-IN-02` | b |\n",
         encoding="utf-8",
     )
-    bad_total_b = _run_matrix(tmp_path, strict=True)
-    assert bad_total_b.returncode == 1
-    assert "Declared atomic ID total (999)" in bad_total_b.stdout
+    sec_bad = _run_matrix(tmp_path, strict=True)
+    assert sec_bad.returncode == 1
+    assert "Declared section count (99)" in sec_bad.stdout
 
-    # Neg-5: Malformed decisions.tsv (5 cols) -> exit 1
+    # Malformed decisions.tsv (5 cols) -> exit 1
     (rpc_dir / "sample.md").write_text(
         "| ID | Desc |\n| --- | --- |\n| `GT-IN-01` | only one |\n",
         encoding="utf-8",
@@ -366,15 +406,14 @@ def test_matrix_script_positive_and_all_negative_classes(tmp_path):
     assert bad_tsv.returncode == 1
     assert "expected 6 columns" in bad_tsv.stdout
 
-    # Neg-6: Duplicate definition + dangling explicit annotation -> exit 1
+    # Duplicate definition + dangling explicit annotation -> exit 1
     (design_dir / "decisions.tsv").write_text(
         "ts\tphase\tdecision\twhy\tevidence\tresult\n"
         "2026-12-23T00:00:00Z\tphase-0\tok\tok\tok\tadopted\n",
         encoding="utf-8",
     )
     (rpc_dir / "sample.md").write_text(
-        "| ID | Desc |\n"
-        "| --- | --- |\n"
+        "| ID | Desc |\n| --- | --- |\n"
         "| `GT-IN-01` | first |\n"
         "| `GT-IN-01` | duplicate |\n",
         encoding="utf-8",
@@ -420,10 +459,13 @@ def test_light_fixture_archive_error_does_not_mask_original_exception(monkeypatc
     tmp_dir.mkdir(parents=True, exist_ok=True)
     (tmp_dir / "node.log").write_text("dummy log", encoding="utf-8")
 
-    monkeypatch.setattr(
-        "framework.light_fixture.LightDevNode.start",
-        lambda self, keep_logs_on_error=False: self.node,
-    )
+    def _fake_start(self, keep_logs_on_error=False):
+        del keep_logs_on_error
+        # pylint: disable=protected-access
+        self._owns_node_dir = True
+        return self.node
+
+    monkeypatch.setattr("framework.light_fixture.LightDevNode.start", _fake_start)
     monkeypatch.setattr(
         "framework.light_fixture.LightDevNode.__init__",
         lambda self, options=None: self.__dict__.update(managed.__dict__),
@@ -434,10 +476,12 @@ def test_light_fixture_archive_error_does_not_mask_original_exception(monkeypatc
 
     monkeypatch.setattr("framework.light_fixture.backup_node_logs", _raise_permission)
 
-    with pytest.warns(RuntimeWarning, match="Failed to archive light dev node logs"):
-        with pytest.raises(ValueError, match="original_test_error"):
+    # Even under `-W error::RuntimeWarning`, original AssertionError must survive verbatim
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        with pytest.raises(AssertionError, match="original_assertion_error"):
             with light_dev_node(keep_logs_on_error=True):
-                raise ValueError("original_test_error")
+                raise AssertionError("original_assertion_error")
 
     assert not tmp_dir.exists(), "Temp dir must be cleaned even when archiving fails"
 
@@ -555,20 +599,27 @@ def test_real_node_boundary_invalid_h256_sample(foundation_node, case_id, bad_ha
 def test_real_node_port_contention_refuses_foreign_node(foundation_node):
     occupied_rpc_port = int(foundation_node.rpcUrl.rsplit(":", 1)[1])
     tip_before = foundation_node.getClient().get_tip_block_number()
+    running_dir = Path(foundation_node.ckb_dir)
 
+    # Use the EXACT SAME fixture name as `foundation_node` to verify zero dir collision/deletion
     contender = LightDevNode(
         LightNodeOptions(
-            name="port_contender",
+            name="foundation_smoke",
             rpc_port=occupied_rpc_port,
             premine_blocks=20,
             wait_indexer=False,
         )
     )
+    assert contender.node is not None
+    assert contender.node.ckb_dir != foundation_node.ckb_dir
+
     with pytest.raises(PortInUseError):
         contender.start()
 
-    assert contender.node is not None
     assert not os.path.exists(contender.node.ckb_dir)
+    assert running_dir.is_dir(), "Contender must never delete running node's directory"
+    assert (running_dir / "node.log").is_file()
+    assert (running_dir / "ckb.toml").is_file()
     assert foundation_node.getClient().get_tip_block_number() == tip_before
 
     # Even if pre-check is bypassed and child exits 101, wait_rpc_ready refuses foreign RPC
@@ -577,6 +628,38 @@ def test_real_node_port_contention_refuses_foreign_node(foundation_node):
     with pytest.raises(ChildProcessExitedError) as exc_info:
         wait_rpc_ready(foundation_node, timeout=2.0, process=exited_proc)
     assert exc_info.value.returncode == 101
+
+
+def test_real_node_warn_log_level_and_keyboard_interrupt_cleanup(monkeypatch):
+    # 1. Legitimate `ckb_logger_filter = "warn"` suppresses INFO logs; node must still start
+    warn_opts = LightNodeOptions(
+        name="warn_logger",
+        premine_blocks=0,
+        wait_indexer=False,
+        ckb_config_overrides={"ckb_logger_filter": "warn"},
+    )
+    with light_dev_node(options=warn_opts, keep_logs_on_error=False) as node:
+        tip = assert_jsonrpc_result(
+            node.getClient().call_full("get_tip_block_number", [])
+        )
+        assert int(tip, 16) == 0
+
+    # 2. KeyboardInterrupt during direct start() cleans up spawned process, log fd, and tmp dir
+    managed = LightDevNode(
+        LightNodeOptions(name="sigint_cleanup", premine_blocks=1, wait_indexer=False)
+    )
+
+    def _interrupt(_node, _height):
+        raise KeyboardInterrupt("simulated SIGINT")
+
+    monkeypatch.setattr("framework.light_fixture.make_tip_height_number", _interrupt)
+
+    with pytest.raises(KeyboardInterrupt, match="simulated SIGINT"):
+        managed.start()
+
+    assert managed.node is not None
+    assert managed.node.ckb_pid == -1
+    assert not os.path.exists(managed.node.ckb_dir)
 
 
 def test_real_node_rpc_listen_override_and_direct_start_cleanup(monkeypatch):
