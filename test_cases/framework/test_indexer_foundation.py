@@ -10,6 +10,7 @@ Verifies:
 
 from contextlib import ExitStack
 from copy import deepcopy
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -736,7 +737,8 @@ def test_unit_b2_grouped_desc_and_m2_duplicate_group_regressions() -> None:
             check_transactions=False,
         )
 
-    # R2 B1: both null tips with non-empty cells must fail INV-IDX-05
+    # R2/R3 B1: both null tips with non-empty cells, malformed capacity, undeclared
+    # FIND-IDX-01, or mismatched block_hash must all fail INV-IDX-05
     r_rpc.get_indexer_tip.return_value = None
     rich_rpc.get_indexer_tip.return_value = None
     rich_rpc.get_cells.side_effect = lambda _k, _o, _l, cur: (
@@ -747,6 +749,63 @@ def test_unit_b2_grouped_desc_and_m2_duplicate_group_regressions() -> None:
     r_rpc.get_cells_capacity.return_value = None
     rich_rpc.get_cells_capacity.return_value = None
     with pytest.raises(AssertionError, match="unindexed null tips must yield empty"):
+        IndexerAsserter(r_rpc, "indexer").assert_inv_idx_05_dual_backend_parity(
+            IndexerAsserter(rich_rpc, "rich_indexer"),
+            IndexerQuerySpec(exact_key),
+            check_transactions=False,
+        )
+
+
+def test_unit_r3_null_tips_capacity_schema_and_parity() -> None:
+    """R3 B1: null-tip INV-IDX-05 still enforces full capacity schema & FIND-IDX-01."""
+    exact_key = {
+        "script": make_script(_CODE_A, "type", "0xaa"),
+        "script_type": "lock",
+        "script_search_mode": "exact",
+    }
+    r_rpc, rich_rpc = Mock(), Mock()
+    r_rpc.get_indexer_tip.return_value = None
+    rich_rpc.get_indexer_tip.return_value = None
+    r_rpc.get_cells.side_effect = lambda _k, _o, _l, _c: {
+        "objects": [],
+        "last_cursor": "0x",
+    }
+    rich_rpc.get_cells.side_effect = lambda _k, _o, _l, _c: {
+        "objects": [],
+        "last_cursor": "0x",
+    }
+    for bad_cap in (
+        {"capacity": "0x0"},
+        {"capacity": "0x0\n", "block_hash": _BLK_H0, "block_number": "0x0"},
+    ):
+        r_rpc.get_cells_capacity.return_value = bad_cap
+        rich_rpc.get_cells_capacity.return_value = None
+        with pytest.raises(AssertionError):
+            IndexerAsserter(r_rpc, "indexer").assert_inv_idx_05_dual_backend_parity(
+                IndexerAsserter(rich_rpc, "rich_indexer"),
+                IndexerQuerySpec(exact_key),
+                allowed_divergences=("FIND-IDX-01",),
+                check_transactions=False,
+            )
+    cap_zero_b0 = {"capacity": "0x0", "block_hash": _BLK_H0, "block_number": "0x0"}
+    cap_zero_b1 = {"capacity": "0x0", "block_hash": _BLK_H1, "block_number": "0x0"}
+    r_rpc.get_cells_capacity.return_value = cap_zero_b0
+    rich_rpc.get_cells_capacity.return_value = None
+    with pytest.raises(AssertionError, match="FIND-IDX-01"):
+        IndexerAsserter(r_rpc, "indexer").assert_inv_idx_05_dual_backend_parity(
+            IndexerAsserter(rich_rpc, "rich_indexer"),
+            IndexerQuerySpec(exact_key),
+            check_transactions=False,
+        )
+    IndexerAsserter(r_rpc, "indexer").assert_inv_idx_05_dual_backend_parity(
+        IndexerAsserter(rich_rpc, "rich_indexer"),
+        IndexerQuerySpec(exact_key),
+        allowed_divergences=("FIND-IDX-01",),
+        check_transactions=False,
+    )
+    r_rpc.get_cells_capacity.return_value = cap_zero_b0
+    rich_rpc.get_cells_capacity.return_value = cap_zero_b1
+    with pytest.raises(AssertionError, match="capacity mismatch"):
         IndexerAsserter(r_rpc, "indexer").assert_inv_idx_05_dual_backend_parity(
             IndexerAsserter(rich_rpc, "rich_indexer"),
             IndexerQuerySpec(exact_key),
@@ -841,12 +900,12 @@ def test_unit_r2_b3_script_validation_double_spend_and_tip_hash() -> None:
     assert callable(seed_all_ff_boundary_cells)
 
 
-def test_unit_sqlite_conflict_and_restart_base_exception(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # M5: same-process, case-alias, and cross-process SQLite path conflicts must fail fast
+def test_unit_sqlite_lock_handoff_and_cross_process_conflict(tmp_path: Path) -> None:
+    """M5: same-path, case-alias (if FS is CI), A->B handoff (no unlink race), & flock."""
     shared_db = str(tmp_path / "shared_rich.db")
     alias_db = str(tmp_path / "SHARED_RICH.DB")
+    conflict_re = r"already in use|locked by another active process"
+
     node_a = IndexerLightNode(
         IndexerNodeSpec(
             backend="rich_indexer", name="conflict_a", rich_indexer_store=shared_db
@@ -856,36 +915,49 @@ def test_unit_sqlite_conflict_and_restart_base_exception(
         IndexerNodeSpec(
             backend="rich_indexer",
             name="conflict_b",
-            extra_rich_indexer={"store": alias_db},
+            extra_rich_indexer={"store": shared_db},
         )
     )
     try:
+        # Unconditional exact same-path conflict
         node_a._claim_sqlite_path(  # pylint: disable=protected-access
             shared_db, node_a.node.ckb_dir
         )
-        with pytest.raises(ValueError, match="already in use"):
+        with pytest.raises(ValueError, match=conflict_re):
             node_b._claim_sqlite_path(  # pylint: disable=protected-access
-                alias_db, node_b.node.ckb_dir
+                shared_db, node_b.node.ckb_dir
             )
+        # Case-alias conflict when filesystem is case-insensitive
+        probe_lo = tmp_path / "case_probe.tmp"
+        probe_hi = tmp_path / "CASE_PROBE.TMP"
+        probe_lo.touch()
+        if probe_hi.exists() and os.path.samefile(probe_lo, probe_hi):
+            with pytest.raises(ValueError, match=conflict_re):
+                node_b._claim_sqlite_path(  # pylint: disable=protected-access
+                    alias_db, node_b.node.ckb_dir
+                )
+        # Re-claim by same owner (restart_in_place) is allowed
         node_a._claim_sqlite_path(  # pylint: disable=protected-access
             shared_db, node_a.node.ckb_dir
         )
     finally:
         node_a.stop(clean=True)
         node_b.stop(clean=True)
-    assert not Path(f"{shared_db}.orca_lock").exists()
 
-    # Cross-process flock contention
+    # R3 M5: lock file inode is preserved after A releases; B takes it and C is rejected
     lock_file = f"{shared_db}.orca_lock"
+    assert Path(lock_file).exists()
+    inode_after_a = os.stat(lock_file).st_ino
     holder_code = (
-        "import fcntl, os, sys, time; "
+        "import fcntl, os, sys; "
         f"fd = os.open({lock_file!r}, os.O_CREAT | os.O_RDWR, 0o600); "
         "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); "
         "print('LOCKED', flush=True); "
-        "time.sleep(30)"
+        "sys.stdin.read()"
     )
     holder = subprocess.Popen(  # pylint: disable=consider-using-with
         [sys.executable, "-c", holder_code],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -898,16 +970,17 @@ def test_unit_sqlite_conflict_and_restart_base_exception(
         assert (
             holder.stdout is not None and holder.stdout.readline().strip() == "LOCKED"
         )
-        with pytest.raises(ValueError, match="locked by another active process"):
+        assert os.stat(lock_file).st_ino == inode_after_a
+        with pytest.raises(ValueError, match=conflict_re):
             node_c._claim_sqlite_path(  # pylint: disable=protected-access
                 shared_db, node_c.node.ckb_dir
             )
     finally:
-        holder.terminate()
+        if holder.stdin is not None:
+            holder.stdin.close()
         holder.wait(timeout=5)
         node_c.stop(clean=True)
 
-    # After external holder exits, claiming succeeds cleanly
     node_ok = IndexerLightNode(
         IndexerNodeSpec(
             backend="rich_indexer", name="conflict_ok", rich_indexer_store=shared_db
@@ -920,6 +993,10 @@ def test_unit_sqlite_conflict_and_restart_base_exception(
     finally:
         node_ok.stop(clean=True)
 
+
+def test_unit_restart_in_place_base_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # m1: restart_in_place & _launch_child clean up launched child on BaseException
     node_d = IndexerLightNode(IndexerNodeSpec(backend="indexer", name="restart_fail"))
     fake_proc = Mock()

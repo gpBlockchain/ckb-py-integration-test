@@ -3,7 +3,7 @@
 Wraps `framework.light_fixture.LightDevNode` without modifying shared framework
 files to support 3 isolated lightweight startup modes (`indexer`, `rich_indexer`,
 and `none`), guarantees per-node SQLite isolation, uses condition polling
-(`wait_until`) with zero bare `time.sleep`, and guarantees zero-leak teardown.
+(`wait_until`) with zero bare sleep calls, and guarantees zero-leak teardown.
 """
 
 from contextlib import ExitStack, contextmanager
@@ -177,7 +177,6 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
         self.sqlite_store_path: Optional[str] = None
         self._claimed_sqlite_path: Optional[str] = None
         self._sqlite_lock_fd: Optional[int] = None
-        self._sqlite_lock_file: Optional[str] = None
         options = LightNodeOptions(
             name=self.spec.name,
             premine_blocks=self.spec.premine_blocks,
@@ -275,7 +274,6 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
             _ACTIVE_SQLITE_PATHS[norm_key] = owner
             self._claimed_sqlite_path = norm_key
             self._sqlite_lock_fd = lock_fd
-            self._sqlite_lock_file = lock_path
         return real_path
 
     def _release_sqlite_path_unlocked(self) -> None:
@@ -296,12 +294,6 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
             except OSError:
                 pass
             self._sqlite_lock_fd = None
-        if self._sqlite_lock_file is not None:
-            try:
-                os.unlink(self._sqlite_lock_file)
-            except OSError:
-                pass
-            self._sqlite_lock_file = None
 
     def _release_sqlite_path(self) -> None:
         with _ACTIVE_SQLITE_LOCK:

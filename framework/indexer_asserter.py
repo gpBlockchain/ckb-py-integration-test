@@ -1371,15 +1371,11 @@ class IndexerAsserter:
             indexer_a.rpc.get_cells_capacity(spec.search_key),
             rich_a.rpc.get_cells_capacity(spec.search_key),
         )
-        if tips[0] is None and tips[1] is None:
+        tips_are_null = tips[0] is None and tips[1] is None
+        if tips_are_null:
             assert (
                 not cells_idx and not cells_rich
             ), "INV-IDX-05 unindexed null tips must yield empty cells"
-            for cap_val in caps:
-                assert cap_val is None or (
-                    isinstance(cap_val, dict) and cap_val.get("capacity") == "0x0"
-                ), f"INV-IDX-05 unindexed null tip must yield null/0x0 capacity: {cap_val!r}"
-            return True
         self._assert_capacity_anchor(cells_idx, caps[0], tips[0], is_rich=False)
         self._assert_capacity_anchor(cells_rich, caps[1], tips[1], is_rich=True)
         assert_dual_backend_parity(
@@ -1388,7 +1384,7 @@ class IndexerAsserter:
             mode="capacity",
             allowed_divergences=allowed_divergences,
         )
-        return False
+        return tips_are_null
 
     def assert_inv_idx_05_dual_backend_parity(
         self,
