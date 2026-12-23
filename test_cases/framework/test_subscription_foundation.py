@@ -957,6 +957,10 @@ def test_ws_invalid_utf8_frame_wakes_waiter_immediately_and_zero_fd_leak():
                 "utf8_decode_error",
             )
             # pylint: disable=protected-access
+            reader_thread = ws_client._reader_thread
+            assert reader_thread is not None
+            reader_thread.join(timeout=1.0)
+            assert not reader_thread.is_alive()
             assert ws_client._ws.sock is None
         finally:
             hold.set()
@@ -1083,6 +1087,10 @@ def test_ws_server_close_zero_fd_leak_across_eight_cycles():
             ws_client.close()
             ws_client.close()
             # pylint: disable=protected-access
+            reader_thread = ws_client._reader_thread
+            assert reader_thread is not None
+            reader_thread.join(timeout=1.0)
+            assert not reader_thread.is_alive()
             assert ws_client._ws.sock is None
         gc.collect()
         if fd_dir.is_dir():
