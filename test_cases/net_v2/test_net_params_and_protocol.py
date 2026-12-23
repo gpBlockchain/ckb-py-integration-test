@@ -132,13 +132,17 @@ def fixture_net_client(net_zero_block_node: CkbNode) -> Iterator[RPCClient]:
 def fixture_aux_peer_node(
     request: pytest.FixtureRequest,
 ) -> Iterator[ManagedNetNode]:
-    """Lazy module-scoped 0-block peer used only for live add/remove_node checks."""
+    """Lazy module-scoped 1-block peer (out of IBD) used for live add/remove_node checks.
+
+    Pre-mining 1 block ensures `aux_peer_node` exits IBD so `in_ibd_process`
+    does not auto-disconnect outbound sessions from `net_zero_block_node`.
+    """
     with ExitStack() as stack:
         factory = NetNodeFactory(stack=stack, request=request)
         managed = factory.create(
             NetNodeSpec(
                 name="net_params_aux_peer",
-                premine_blocks=0,
+                premine_blocks=1,
                 wait_indexer=False,
                 ckb_config_overrides={
                     "ckb_network_connect_outbound_interval_secs": 0,

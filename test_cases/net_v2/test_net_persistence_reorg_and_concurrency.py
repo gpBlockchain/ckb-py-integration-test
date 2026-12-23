@@ -25,6 +25,7 @@ from framework.helper.tx_pool_builder import (
     TxBuildParams,
     build_transfer_tx,
     discover_dev_context,
+    mine_tx_to_state,
 )
 from framework.light_fixture import assert_jsonrpc_result, wait_rpc_ready
 from framework.net_asserter import (
@@ -670,11 +671,12 @@ def test_net_st_07_three_node_linear_relay_blocks_and_tx(
     assert tx_on_c is not None
     assert tx_on_c["tx_status"]["status"] in ("pending", "proposed")
 
-    # 3. Commit relayed tx on A and verify all three converge while staying linear.
-    assert mine_blocks(node_a, 3) == 8
-    hash_8 = node_a.client.get_tip_header()["hash"]
-    wait_sync_tip(node_b, 8, expected_hash=hash_8)
-    wait_sync_tip(node_c, 8, expected_hash=hash_8)
+    # 3. Commit relayed tx on A deterministically and verify all three converge linearly.
+    mine_tx_to_state(node_a.client, tx_hash, "committed")
+    committed_tip = node_a.client.get_tip_header()
+    committed_height = int(committed_tip["number"], 16)
+    wait_sync_tip(node_b, committed_height, expected_hash=committed_tip["hash"])
+    wait_sync_tip(node_c, committed_height, expected_hash=committed_tip["hash"])
     for node in (node_a, node_b, node_c):
         committed = node.client.get_transaction(tx_hash)
         assert committed["tx_status"]["status"] == "committed"

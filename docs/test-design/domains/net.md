@@ -45,7 +45,7 @@
 | **`FIND-NET-07`** | 静默运维语义 | **P2** | `network/src/network.rs:1383-1398`；`services/outbound_peer.rs:248-255` | `remove_node` 对不存在或自身 `peer_id` 均静默返 `null`；且不清 `peer_store`/`whitelist_peers`，在 `connect_outbound_interval_secs > 0` 下可能被后台自动回连 | `NET-IN-23`, `NET-OUT-27`, `NET-CFG-08` | 在需要持久断连的测试中配 `connect_outbound_interval_secs = 0` 或采用短周期对照验证自动重连 |
 | **`FIND-NET-08`** | 隐蔽出参语义 | **P1** | `network/src/peer.rs:46-48, 115-117`；`network/src/peer_registry.rs:123-133`；`rpc/src/module/net.rs:612` | **`BlockRelayOnly` 出站连接在 `get_peers()` 报告 `is_outbound: false`**：超出 `max_outbound_peers` 的前 2 个额外出站变为 `SessionType::BlockRelayOnly`，`Peer::is_outbound()` 仅匹配 `SessionType::Outbound` 致其伪装成入站且无 Discovery 协议 | `NET-OUT-30`, `NET-CFG-04` | **固化进 `INV-NET-01` / `INV-NET-05`**：测试配额时严格区分 `disable_block_relay_only_connection = false` vs `true` |
 | **`FIND-NET-09`** | 配额隐蔽公式 | **P2** | `util/app-config/src/configs/network.rs:355-357`；`peer_registry.rs:105-122` | `max_inbound = max_peers.saturating_sub(max_outbound_peers)`；当 `max_peers <= max_outbound_peers` 时 `max_inbound == 0` 拒绝全部非白名单入站；白名单绕过所有上限，可令 `connections > max_peers` | `NET-CFG-03`, `NET-CFG-05` | 在 `FG-NET-05` 按精确公式覆盖 `max_inbound = 1`、`0` 及白名单突破 `0` 配额 |
-| **`FIND-NET-10`** | 文档示例过时 | **P2** | `network/src/network.rs:102-121, 363-377`；`rpc/src/module/net.rs:52` | `local_node_info().addresses` 每条 `score` 硬编码 `"0x1"`（非文档 `"0xff"`）；`public_addresses` 用 `is_reachable` 静默丢弃私网/回环 IP，含他人 `peer_id` 时直接 `std::process::exit(1)` | `NET-OUT-02`, `NET-SC-02`, `NET-CFG-07` | **以源码定真值**：严格断言 `score == "0x1"` 并测试公网/私网过滤与异 ID 退出 |
+| **`FIND-NET-10`** | 文档示例过时 | **P2** | `network/src/network.rs:102-121, 363-377`；`rpc/src/module/net.rs:52` | `local_node_info().addresses` 每条 `score` 硬编码 `"0x1"`（非文档 `"0xff"`）；`public_addresses` 用 `is_reachable` 静默丢弃私网/回环与 **RFC 5737 文档网段**（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`），含他人 `peer_id` 时直接 `std::process::exit(1)` | `NET-OUT-02`, `NET-SC-02`, `NET-CFG-07` | **以源码与 `0.210.0` 实证定真值**：严格断言 `score == "0x1"`，公网构造使用全局可路由单播 IPv4（如 `93.184.216.x`），验证私网/RFC 5737 过滤与异 ID `exit(1)` |
 | **`FIND-NET-11`** | 文档字段误述 | **P2** | `util/jsonrpc-types/src/net.rs:167`；`network/src/protocols/ping.rs:75`；`rpc/src/module/net.rs:626-628` | `get_peers().last_ping_duration` 文档写“距上次收到 pong 耗时”，实际源码返回 **Ping-Pong RTT（ms）**；且 `ping_peers()` 在 0 连接、队列满（buffer=2）或移除 `Ping` 协议时均静默返 `null` | `NET-OUT-08`, `NET-OUT-28`, `NET-CFG-11` | 断言 `last_ping_duration` 为合理 RTT（`< 1000ms` 本地回环），绝不假设其随时间单调增长 |
 | **`FIND-NET-12`** | **高危 Oracle 陷阱** | **P1** | `sync/src/types/mod.rs:1004-1011, 1141, 1438-1448`；`shared/src/shared.rs:382-394`；`rpc/src/module/net.rs:739-744` | **孤立本地挖块不更新 `sync_state().best_known_block_number`**：`shared_best_header` 仅在启动初始化与 P2P `insert_valid_header` 更新，本地 `generate_block`/`submit_block` 后仍保持 `"0x0"` 至重启或 P2P 同步；另 `ibd` 为单向锁存（`truncate` 不回退 `true`），`min_chain_work` 截取 `U256` 低 128 位 | `NET-OUT-18`, `NET-OUT-19`, `NET-OUT-20`, `NET-OUT-22` | **固化进 `INV-NET-04`**：严格区分孤立挖块 vs P2P 同步的 `best_known` Oracle，防止误报 |
 | **`FIND-NET-13`** | 过期滞留与 CIDR 键语义 | **P2** | `network/src/peer_store/ban_list.rs:10, 34-46, 75-83`；`util/jsonrpc-types/src/net.rs:241` | `get_banned_addresses()` 直接返回 `inner.values()` 不过滤过期条目（每 `1024` 次 `ban()` 才 `clear_expires()`）；`delete` 仅精确键删除不拆分 CIDR；`BannedAddr.address` 为 CIDR 串非文档中的 multiaddr；且 `BanList` 仅每小时或优雅关机 `Drop` 写盘（`SIGKILL` 丢失内存增量） | `NET-OUT-10`, `NET-OUT-14`, `NET-OUT-15`, `NET-SC-01`, `NET-ST-01`, `NET-ST-02` | **固化进 `INV-NET-06`**：显式检验过期可见但放行、第 1024 次自动清除、以及优雅重启 vs `SIGKILL` 差异 |
@@ -371,3 +371,69 @@ flowchart LR
 3. **代码规范与零盲等**：全部新增代码通过 `.pylintrc`（`max-args=5`、`max-line-length=100`），全部端口动态分配，严禁裸 `time.sleep()` 盲等。
 4. **已知 CKB 缺陷显式标定**：涉及 `FIND-NET-01`（`set_ban` 双加 `now_ms`）与 `FIND-NET-02`（`got {address}`）的现状锁定用例必须标注 `@pytest.mark.known_ckb_bug("FIND-NET-XX")` 并在 docstring 注明上游修复后应翻转的目标断言。
 5. **真节点实跑证据（`prove-it-works`）**：PR 正文必须贴出真实本地 `pytest -m "domain_net and ..."` 命令、退出码、通过数、耗时与 `ckb --version` 输出（经 `CKB_BIN_PATH` 注入，严禁泄露本机绝对路径）。
+
+---
+
+## 6. Domain 4 实测验收与 `explain-the-number` 耗时基线对比
+
+> **验收归属**：`gpBlockchain/ckb-py-integration-test#96`（`[4.B.7][Impl]`，合入 `rewrite/blackbox-v2`）  
+> **实测 CKB 节点版本**：`ckb 0.210.0 (2488774-dirty 2026-11-05)`（经 `CKB_BIN_PATH` 环境变量注入，零本机路径硬编码）
+
+### 6.1 `92 / 92 (100.0%)` 原子点闭环与夹具双射核验
+
+执行 `python3 scripts/check_test_design_matrix.py --strict`（`exit 0`），结果如下：
+
+- `decisions.tsv` 结构校验通过（6 列 TAB 分隔、无空时间戳）；
+- 域 4 `NET-*` 原子点定义与覆盖精确闭合：**`92 / 92 (100.0%)`**，**`0 errors`**、**`0 warnings`**，零缺失、零重复；
+- 6 个可执行文件与第 4.2 节蓝图保持 100% 唯一主归属双射（两两交集为空）：
+  - `test_net_params_and_protocol.py`（`FG-NET-01`）：**25** 点（102 项 pytest 用例，全 L0）
+  - `test_net_lifecycle_and_sync.py`（`FG-NET-02`）：**33** 点（33 项 pytest 用例：24 L0 + 9 L1）
+  - `test_net_persistence_reorg_and_concurrency.py`（`FG-NET-03`）：**8** 点（8 项 pytest 用例，全 L1）
+  - `test_net_scale_and_limits.py`（`FG-NET-04`）：**6** 点（6 项 pytest 用例：4 L1 + 2 L2）
+  - `test_net_topology_configs.py`（`FG-NET-05`）：**9** 点（9 项 pytest 用例：5 L1 + 4 L2）
+  - `test_net_rpc_and_node_configs.py`（`FG-NET-06`）：**11** 点（9 项 pytest 用例：4 L1 覆盖 6 点 + 5 L2 覆盖 5 点）
+  - 三级分层精确对齐第 4.4 节：L0 **49 / 92**（53.3%）、L0+L1 **81 / 92**（88.0%）、全量 L0+L1+L2 **92 / 92**（100.0%）；
+- 代码规范全绿：`black --check` 全部 `test_cases/net_v2/`、`framework/net_asserter.py` 及改动 Python 文件 100% 通过；`pylint --rcfile=.pylintrc --disable=bad-plugin-value` 评分 **`10.00/10`**。
+
+### 6.2 分级真节点实跑与全仓回归验收基线
+
+| 验收套件 / 门禁 | 实跑 pytest 命令（均经 `CKB_BIN_PATH` 注入） | 用例通过数 | 覆盖原子点（占比） | 实测耗时 | 第 4.4 节初估 | 结论 |
+| --- | --- | :---: | :---: | :---: | :---: | :-: |
+| **L0 Smoke 门禁** | `pytest -m "domain_net and l0_smoke" -v --durations=15 test_cases/net_v2/` | **126 passed**（41 deselected，0 skipped） | **49 / 92**（53.3%） | **22.96s** | 15–22s | 达标 |
+| **L0 + L1 Core 门禁** | `pytest -m "domain_net and (l0_smoke or l1_core)" -v --durations=15 test_cases/net_v2/` | **156 passed**（11 deselected，0 skipped） | **81 / 92**（88.0%） | **163.47s**（2m43s） | 55–80s | 见 §6.3 透明分解 |
+| **全量 L0 + L1 + L2** | `pytest -v --durations=15 test_cases/net_v2/` | **167 passed**（0 skipped，0 xfailed） | **92 / 92**（100.0%） | **341.08s**（5m41s） | 95–135s | 100% 全绿，见 §6.3 |
+| **域 4 底座 Foundation** | `pytest -v --durations=10 test_cases/framework/test_net_foundation.py` | **17 passed**（0 skipped） | 底座 & 对账器 | **18.87s** | ≤ 25s | 达标 |
+| **轻量化后的 2 个存量 Net 文件** | `pytest -v --durations=10 test_cases/config/test_listen_address.py test_cases/replace_rpc/test_4309.py` | **2 passed**（0 skipped） | 存量多监听 & GET 405 | **4.54s** | ≤ 10s | 达标 |
+| **历史专项回归与归档存量收集** | `pytest --collect-only -q test_cases/v208/test_5277_upgrade_tentacle.py test_cases/v209/test_5168_5271_onion_liveness.py test_cases/v209/test_security_boundary_regressions.py test_cases/v210/test_5309_5314_5324_regressions.py test_cases/feature/test_alert_removal.py test_cases/ws/test_ws_port.py test_cases/issue/test_4702.py` | **41 collected**（0 errors） | 历史回归零破坏 | **0.18s** | — | 零破坏 |
+
+> **联跑捕获并当场修顺的 2 项真实多节点竞态 Flake**：
+> 1. **`NET-ST-07`（`test_net_persistence_reorg_and_concurrency.py::test_net_st_07_three_node_linear_relay_blocks_and_tx`）**：原固定调用 `mine_blocks(node_a, 3)` 在高负载下与 `block_assembler` 异步模板刷新竞态，偶发停留在 `proposed` 而未达 `committed`；已改用确定性 `mine_tx_to_state(node_a.client, tx_hash, "committed")` 再同步 B/C 至实际提交高度，彻底根治。
+> 2. **`NET-IN-23`（`test_net_params_and_protocol.py::fixture_aux_peer_node`）**：原 `aux_peer_node` 设 `premine_blocks=0` 处于 IBD，当同处 IBD 的 `net_zero_block_node` 拨号建连后，CKB `in_ibd_process`（`getheader with ibd peer`）在握手后约 10ms 主动断连出站会话，偶发早于 `connect_pair` 首次轮询；将 `aux_peer_node` 调整为 `premine_blocks=1` 使其退出 IBD 后完全消除竞态。
+
+### 6.3 `explain-the-number`：L0/L1/L2 实测耗时 Top 瓶颈与 `0.210.0` 实证细节
+
+#### （1）全量 167 项用例实测 **341.08s** 耗时构成透明分解（基于全量 `--durations=15`，零裸 `time.sleep`）
+
+| 耗时分段 | 代表用例（全量 `--durations=15` 实测） | 实测耗时 | 占全量比重 | 根因说明（`explain-the-number`） |
+| --- | --- | :---: | :---: | --- |
+| **1. L2 重型多节点集群与 520 块同步（5 项 Top 用例）** | `test_net_sc_03_hub_and_six_neighbors_cidr_batch_disconnect`（**38.45s**）、`test_net_cfg_10_discovery_local_address_and_announce_interval`（**23.36s**）、`test_net_sc_04_sync_state_512_block_time_analyzer_quantiles`（**19.23s**）、`test_proxy_onion_and_trusted_proxies_fault_tolerance`（**15.33s**）、`test_net_cfg_08_bootnodes_and_outbound_reconnect_interval`（**14.85s**） | **111.22s** | **32.6%** | 真实 **7 节点**同启 + 6 边建连/CIDR 批量断连重连、3 节点 Tentacle Discovery 真实广播周期、**520 块**真实 P2P 同步跨越 `TIME_TRACE_SIZE=512`、4 实例 Onion/Proxy 容错与 `bootnodes` 自动回连周期 |
+| **2. L1 隔离配置矩阵与协议裁剪（4 项多实例用例）** | `test_support_protocols_mandatory_ping_alert_and_relay`（**12.19s**）、`test_listen_addresses_reuse_tcp_with_ws_and_port_conflict`（**12.15s**）、`test_net_cfg_03_inbound_quota_limits` 夹具 setup（**11.53s**）、`test_ops_tuning_and_deny_unknown_fields`（**8.10s**）+ `test_sync_header_map_limits_and_invalid_memory_limit`（**8.06s**） | **52.03s** | **15.3%** | 每项用例需独立启停 2–4 个不同 `[network]` 配置的 CKB 进程（含负向启动失败退出校验与端口冲突检测），含 `lsof` PID 归属核验与优雅 `SIGTERM` 落盘 |
+| **3. L1 持久化、分叉重组、3 节点中继与满块同步** | `test_net_st_07_three_node_linear_relay_blocks_and_tx`（**9.36s**）、`test_net_st_14_sync_state_cross_domain_four_checkpoints`（**7.82s**）、`test_net_sc_06_full_597kb_block_p2p_sync_reconciliation`（**7.25s**）、`test_net_st_01` / `test_net_st_04` / `test_net_out_22`（离线 mainnet 节点冷启）等 | **~55s** | **~16.1%** | 真实优雅停机 `ban_list.db` 落盘重启、`SIGKILL` 强杀对比、双节点 12 vs 15 块分叉 Reorg、~597 KB 满块跨节点同步与离线 mainnet `min_chain_work` 实测 |
+| **4. L0 Smoke 全部 126 项 + 其余 L1/L2 轻用例** | `FG-NET-01` 102 项参数协议边界 + `FG-NET-02` 24 项 L0 双节点主状态机（L0 单独实跑仅 **22.96s**）+ 其余约 25 项配置/拓扑用例 | **~122.8s** | **~36.0%** | L0 仅启 1 对双节点 + 1 个 0 块节点（+1 块辅助对端）即以 **22.96s** 覆盖全部 10 个 Net RPC 的 49/92 点；L1/L2 较 §4.4 初估偏高系因多实例隔离启停次数（全量共启停 45+ 个独立 CKB 进程）与真实 P2P 握手/优雅退出耗时叠加所致，全程零裸 `time.sleep` |
+
+#### （2）真实 CKB `0.210.0` 实证行为补充（已全部固化进 `test_cases/net_v2/`）
+
+1. **RFC 5737 文档网段被 `is_reachable()` 过滤（`NET-SC-02`, `NET-CFG-07`）**：在 CKB `0.210.0` 实测中，`public_addresses` 的 `is_reachable()` 不仅静默过滤回环（`127.0.0.0/8`）与 RFC 1918 私网（`192.168.0.0/16`），也过滤 **RFC 5737 文档保留网段**（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）；有效公网宣告用例须使用全局可路由单播 IPv4（如 `93.184.216.x`）。另当公网 `public_addresses` 内嵌异节点 `peer_id` 时，`std::process::exit(1)` 在 `chain genesis hash` 输出后立即终止（退出码 `1`，区别于 TOML 解析失败退出码 `65`），早于异步日志落盘。
+2. **`network.path` 受 `CKBAppConfig::derive_options` 锚定于 `<data_dir>/network`（`NET-CFG-13`）**：在 CKB `0.210.0` 中，单独配置 `[network].path = "custom_net"` 可正常通过 TOML 解析，但 `CKBAppConfig::derive_options` 无条件将网络持久化目录锚定在 `<data_dir>/network`（不创建 `<ckb_dir>/custom_net`）；只有同时调整顶层 `data_dir`（如 `data_dir = "custom_data"`）才会将 `secret_key` 与 `peer_store/{addr_manager,ban_list,anchors}.db` 迁移至 `<ckb_dir>/custom_data/network/` 并跨重启持久保留 `node_id` 与 `ban_list.db`。
+3. **双 IBD 节点互连触发 `in_ibd_process` 自动断连**：两个均处 IBD（`tip=0`）的节点主动拨号后，被动方回复 `InIBD`，主动方 `ckb_sync::synchronizer::in_ibd_process` 会在约 10ms 内断开出站会话；需稳定建连的多节点夹具须保证被拨号方至少预挖 1 块退出 IBD。
+4. **Onion 端口 `0` 优雅降级（`NET-CFG-16`）**：配置 `onion.listen_on_onion = true` 且 `onion.p2p_listen_address = "127.0.0.1:0"` 时，CKB `0.210.0` 记录 `p2p_listen_address's port shouldn't be 0` 日志并保持主节点 P2P/RPC 正常运行，不崩溃退出。
+
+### 6.4 `subtract-before-you-add`：存量 Net 用例整理与留存清单
+
+| 存量文件 | 处置策略 | 整理前痛点 | 整理后状态与验证结果 |
+| --- | :---: | --- | --- |
+| `test_cases/config/test_listen_address.py` | **轻量化迁移至 `light_dev_node`** | 硬编码端口 `8118/8119/8115/8116`、重复调用 `prepare()` 两次、失败无清理且不认 `CKB_BIN_PATH` | 动态空闲端口 + 0 块 `light_dev_node` + 保持 `TestListenAddress::test_listen_address` 兼容名；实测 **`1 passed`（1.65s）**，`pylint 10.00/10` |
+| `test_cases/replace_rpc/test_4309.py` | **轻量化迁移至 `light_dev_node`** | 硬编码端口 `8114/8115`、外部 `curl` 子进程且不认 `CKB_BIN_PATH` | 动态空闲端口 + 0 块 `light_dev_node` + 纯 Python `requests.get` 断言 405；实测 **`1 passed`（2.83s）**，`pylint 10.00/10` |
+| `test_cases/ws/test_ws_port.py` | **标注归档留存（CI 由 `net_v2` 接管）** | 硬编码端口 `8114-8116`/`8225-8299`、`time.sleep(3..5)` 盲等与外部 `ckb-cli` 强依赖 | 顶部补充归档说明指向 `test_cases/net_v2/`（`NET-IN-17`/`OUT-02,05,25..27`/`ST-07`/`CFG-06`），原类与用例零破坏留存（`6 collected`） |
+| `test_cases/issue/test_4702.py` | **标注归档留存（CI 由 `net_v2` 接管）** | 预挖 **5,500 块**（单文件 > 3 分钟）、固定端口与 `exec_with_exec` 合约依赖 | 顶部补充归档说明（通用 Ban/重启持久化已由 `FG-NET-02`/`FG-NET-03` 覆盖），保留 `#4702` VM Ctrl-C 专项参考（`1 collected`） |
+| `test_cases/v208/test_5277_upgrade_tentacle.py`<br>`test_cases/v209/test_5168_5271_onion_liveness.py`<br>`test_cases/v209/test_security_boundary_regressions.py`<br>`test_cases/v210/test_5309_5314_5324_regressions.py`<br>`test_cases/feature/test_alert_removal.py` | **原样 100% 保留（零改动）** | 历史 PR 专项回归（Tentacle 升级 / 真实 Tor Onion 存活 / PR #5219 安全边界 / v210 回归 / Alert 移除双版本测试） | 全部零改动保留，`pytest --collect-only` **34 collected（0 errors）**，非域 4 套件 100% 零破坏 |

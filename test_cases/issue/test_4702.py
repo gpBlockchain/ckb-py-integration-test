@@ -1,3 +1,11 @@
+"""Legacy CKB #4702 VM Ctrl-C interruption regression (5,500-block premine, fixed ports).
+
+General `get_banned_addresses` and restart-persistence black-box coverage for
+Domain 4 (`NET`) is superseded by `test_cases/net_v2/` (`FG-NET-02` and
+`FG-NET-03`). This file is preserved intact for `#4702` VM interruption
+reference and is excluded from Domain 4 `domain_net` CI gating.
+"""
+
 import os
 import time
 from parameterized import parameterized
