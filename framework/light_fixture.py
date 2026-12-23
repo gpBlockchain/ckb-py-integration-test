@@ -2,8 +2,9 @@
 
 Wraps `CkbNode.init_dev_by_port` to launch an isolated single dev node on
 dynamically allocated free ports, pre-mine a small number of blocks (default
-15, sufficient for `cellbase_maturity`), preserve diagnostic logs on failure,
-and tear down only its own child process without touching unrelated nodes.
+15, sufficient for `cellbase_maturity`), verify child process ownership before
+probing/mining, preserve diagnostic logs on pytest or runtime failure, and
+tear down only its own child process without touching unrelated nodes.
 """
 
 from contextlib import contextmanager
@@ -15,16 +16,40 @@ import shutil
 import socket
 import subprocess
 import time
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, Optional, Tuple
+import warnings
 
 import requests
 
 from framework.helper.miner import make_tip_height_number, wait_for_indexer
+from framework.rpc import RPCClient
 from framework.test_node import CkbNode, CkbNodeConfigPath
 from framework.util import get_project_root
 
 DEFAULT_PREMINE_BLOCKS = 15
 CKB_BIN_ENV_VAR = "CKB_BIN_PATH"
+RPC_LISTEN_MARKER = "Listen HTTP RPCServer on address:"
+RPC_OVERRIDE_ALIASES = (
+    "ckb_rpc_listen_address",
+    "rpc_listen_address",
+    "listen_address",
+)
+
+
+class PortInUseError(RuntimeError):
+    """Raised when a target RPC or P2P TCP port is already occupied."""
+
+
+class ChildProcessExitedError(RuntimeError):
+    """Raised when the managed CKB child process exits before becoming ready."""
+
+    def __init__(self, returncode: int, log_tail: str):
+        self.returncode = returncode
+        self.log_tail = log_tail
+        super().__init__(
+            f"CKB child process exited prematurely with code {returncode}.\n"
+            f"node.log tail:\n{log_tail}"
+        )
 
 
 def find_free_port(host: str = "127.0.0.1") -> int:
@@ -33,6 +58,99 @@ def find_free_port(host: str = "127.0.0.1") -> int:
         sock.bind((host, 0))
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         return int(sock.getsockname()[1])
+
+
+def is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
+    """Return True if a TCP listener is already bound on `(host, port)`."""
+    connect_host = "127.0.0.1" if host in ("0.0.0.0", "") else host
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.2)
+        if sock.connect_ex((connect_host, port)) == 0:
+            return True
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind((connect_host, port))
+            return False
+    except OSError:
+        return True
+
+
+def _parse_host_port(address: str) -> Tuple[str, int]:
+    """Parse `host:port` into `(connect_host, port)`."""
+    cleaned = address.strip()
+    if cleaned.startswith("http://"):
+        cleaned = cleaned[len("http://") :]
+    elif cleaned.startswith("https://"):
+        cleaned = cleaned[len("https://") :]
+    cleaned = cleaned.rstrip("/")
+    if ":" not in cleaned:
+        raise ValueError(f"Invalid listen address (expected host:port): {address!r}")
+    host_part, port_part = cleaned.rsplit(":", 1)
+    port = int(port_part)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"Port out of range in address: {address!r}")
+    connect_host = "127.0.0.1" if host_part in ("0.0.0.0", "") else host_part
+    return connect_host, port
+
+
+def _normalize_overrides(
+    raw_overrides: Optional[Dict[str, Any]],
+    explicit_rpc_port: Optional[int],
+) -> Tuple[Dict[str, Any], Optional[Tuple[str, int]]]:
+    """Normalize `ckb_config_overrides` and resolve any RPC listen override.
+
+    Accepts `ckb_rpc_listen_address` as well as common aliases
+    (`rpc_listen_address`, `listen_address`), mapping them to the template key
+    `ckb_rpc_listen_address`. Raises `ValueError` on conflicting values or
+    conflicts with an explicitly supplied `options.rpc_port`.
+    """
+    overrides = dict(raw_overrides or {})
+    found_values = {}
+    for key in RPC_OVERRIDE_ALIASES:
+        if key in overrides and overrides[key] is not None:
+            found_values[key] = str(overrides[key]).strip()
+
+    if not found_values:
+        return overrides, None
+
+    distinct = set(found_values.values())
+    if len(distinct) > 1:
+        raise ValueError(
+            f"Conflicting RPC listen address overrides provided: {found_values!r}"
+        )
+
+    effective_addr = next(iter(distinct))
+    host, port = _parse_host_port(effective_addr)
+    if explicit_rpc_port is not None and explicit_rpc_port != port:
+        raise ValueError(
+            f"Conflicting RPC port: options.rpc_port={explicit_rpc_port} "
+            f"vs override {effective_addr!r}"
+        )
+
+    for alias in ("rpc_listen_address", "listen_address"):
+        overrides.pop(alias, None)
+    overrides["ckb_rpc_listen_address"] = effective_addr
+    return overrides, (host, port)
+
+
+def _read_log_tail(log_path: Path, max_chars: int = 2000) -> str:
+    if not log_path.is_file():
+        return "<node.log not created>"
+    text = log_path.read_text(encoding="utf-8", errors="ignore")
+    return text[-max_chars:] if len(text) > max_chars else text
+
+
+def _is_addr_in_use_log(log_text: str) -> bool:
+    lowered = log_text.lower()
+    return "addrinuse" in lowered or "address already in use" in lowered
+
+
+def _is_bind_race_error(exc: Exception) -> bool:
+    if isinstance(exc, PortInUseError):
+        return True
+    if isinstance(exc, ChildProcessExitedError):
+        return _is_addr_in_use_log(exc.log_tail)
+    return False
 
 
 def resolve_config_path(
@@ -57,21 +175,70 @@ def resolve_config_path(
     )
 
 
-def wait_rpc_ready(node: CkbNode, timeout: float = 20.0) -> int:
-    """Poll `get_tip_block_number` until the node responds or timeout elapses."""
+def _verify_node_ownership(node: CkbNode, expected_p2p_port: Optional[int]) -> bool:
+    """Confirm the answering RPC endpoint belongs to our own `ckb` instance."""
+    log_path = Path(node.ckb_dir) / "node.log"
+    if not log_path.is_file():
+        return False
+    log_text = log_path.read_text(encoding="utf-8", errors="ignore")
+    if RPC_LISTEN_MARKER not in log_text:
+        return False
+
+    modules = node.ckb_config.get("ckb_rpc_modules", [])
+    if expected_p2p_port is not None and "Net" in modules:
+        info_resp = node.getClient().call_full("local_node_info", [], timeout=1.0)
+        info = info_resp.get("result")
+        if not isinstance(info, dict):
+            return False
+        addresses = info.get("addresses", [])
+        expected_suffix = f"/tcp/{expected_p2p_port}"
+        if not any(
+            expected_suffix in str(entry.get("address", ""))
+            for entry in addresses
+            if isinstance(entry, dict)
+        ):
+            raise RuntimeError(
+                f"RPC at {node.rpcUrl} responded with unexpected P2P addresses "
+                f"{addresses!r} (expected {expected_suffix}); refusing to connect "
+                f"to a foreign CKB node."
+            )
+    return True
+
+
+def wait_rpc_ready(
+    node: CkbNode,
+    timeout: float = 20.0,
+    process: Optional[subprocess.Popen] = None,
+    expected_p2p_port: Optional[int] = None,
+) -> int:
+    """Poll `get_tip_block_number` while verifying child liveness and ownership."""
     deadline = time.monotonic() + timeout
     last_error: Optional[Exception] = None
+    log_path = Path(node.ckb_dir) / "node.log"
+
     while time.monotonic() < deadline:
+        if process is not None and process.poll() is not None:
+            raise ChildProcessExitedError(process.returncode, _read_log_tail(log_path))
+
         try:
+            if process is not None and not _verify_node_ownership(
+                node, expected_p2p_port
+            ):
+                time.sleep(0.1)
+                continue
             resp = node.getClient().call_full("get_tip_block_number", [], timeout=1.0)
             if "result" in resp:
                 return int(resp["result"], 16)
         except (requests.RequestException, ValueError, KeyError) as exc:
             last_error = exc
         time.sleep(0.1)
+
+    if process is not None and process.poll() is not None:
+        raise ChildProcessExitedError(process.returncode, _read_log_tail(log_path))
+
     raise TimeoutError(
         f"CKB node RPC {node.rpcUrl} did not become ready within {timeout}s "
-        f"(last error: {last_error})"
+        f"(last error: {last_error})\nnode.log tail:\n{_read_log_tail(log_path)}"
     )
 
 
@@ -126,6 +293,24 @@ def assert_jsonrpc_result(resp: Dict[str, Any]) -> Any:
     return resp["result"]
 
 
+def _request_has_failed(request: Any, initial_tests_failed: int) -> bool:
+    """Detect whether pytest recorded a failure during a fixture's lifetime."""
+    if request is None:
+        return False
+    session = getattr(request, "session", None)
+    if (
+        session is not None
+        and getattr(session, "testsfailed", 0) > initial_tests_failed
+    ):
+        return True
+    node = getattr(request, "node", None)
+    for phase in ("rep_setup", "rep_call", "rep_teardown"):
+        rep = getattr(node, phase, None)
+        if rep is not None and getattr(rep, "failed", False):
+            return True
+    return False
+
+
 @dataclass
 class LightNodeOptions:  # pylint: disable=too-many-instance-attributes
     """Configuration bundle for `LightDevNode` (keeps constructors <= 5 args)."""
@@ -138,41 +323,83 @@ class LightNodeOptions:  # pylint: disable=too-many-instance-attributes
     wait_indexer: bool = True
     ready_timeout: float = 20.0
     config_path: Optional[CkbNodeConfigPath] = None
+    max_bind_retries: int = 3
 
 
-class LightDevNode:
-    """Managed single dev node with isolated ports, fast boot, and safe teardown."""
+class LightDevNode:  # pylint: disable=too-many-instance-attributes
+    """Managed single dev node with isolated ports, ownership check, and safe teardown."""
 
     def __init__(self, options: Optional[LightNodeOptions] = None):
         self.options = options or LightNodeOptions()
-        self.rpc_port = self.options.rpc_port or find_free_port()
-        self.p2p_port = self.options.p2p_port or find_free_port()
-        while self.p2p_port == self.rpc_port:
-            self.p2p_port = find_free_port()
-
+        self._overrides, self._rpc_override = _normalize_overrides(
+            self.options.ckb_config_overrides,
+            self.options.rpc_port,
+        )
+        self._dynamic_ports = (
+            self.options.rpc_port is None
+            and self.options.p2p_port is None
+            and self._rpc_override is None
+        )
         self.config_path = resolve_config_path(self.options.config_path)
+        self.rpc_host = "127.0.0.1"
+        self.rpc_port = 0
+        self.p2p_port = 0
+        self.node: Optional[CkbNode] = None
+        self._process: Optional[subprocess.Popen] = None
+        self._log_file = None
+        self._init_node_instance()
+
+    def _init_node_instance(self) -> None:
+        if self._rpc_override is not None:
+            self.rpc_host, self.rpc_port = self._rpc_override
+        else:
+            self.rpc_host = "127.0.0.1"
+            self.rpc_port = self.options.rpc_port or find_free_port(self.rpc_host)
+
+        self.p2p_port = self.options.p2p_port or find_free_port("127.0.0.1")
+        while self.p2p_port == self.rpc_port:
+            if self.options.p2p_port is not None:
+                raise ValueError(
+                    f"RPC port and P2P port cannot be identical ({self.rpc_port})"
+                )
+            self.p2p_port = find_free_port("127.0.0.1")
+
         dec_dir = f"light_dev/{self.options.name}_{self.rpc_port}"
-        self.node = CkbNode.init_dev_by_port(
+        node = CkbNode.init_dev_by_port(
             self.config_path,
             dec_dir,
             self.rpc_port,
             self.p2p_port,
         )
-        self._process: Optional[subprocess.Popen] = None
-        self._log_file = None
+        if self._rpc_override is not None:
+            node.rpcUrl = f"http://{self.rpc_host}:{self.rpc_port}"
+            node.client = RPCClient(node.rpcUrl)
+        self.node = node
 
     @property
-    def client(self):
+    def client(self) -> RPCClient:
+        assert self.node is not None
         return self.node.getClient()
 
     @property
     def rpc_url(self) -> str:
+        assert self.node is not None
         return self.node.rpcUrl
 
-    def start(self) -> CkbNode:
-        """Prepare config, start `./ckb run --indexer`, wait ready, and premine."""
-        overrides = dict(self.options.ckb_config_overrides or {})
-        self.node.prepare(other_ckb_config=overrides)
+    def _assert_ports_available(self) -> None:
+        if is_port_in_use(self.rpc_port, self.rpc_host):
+            raise PortInUseError(
+                f"Target RPC port {self.rpc_host}:{self.rpc_port} is already in use"
+            )
+        if is_port_in_use(self.p2p_port, "127.0.0.1"):
+            raise PortInUseError(
+                f"Target P2P port 127.0.0.1:{self.p2p_port} is already in use"
+            )
+
+    def _start_once(self) -> CkbNode:
+        assert self.node is not None
+        self._assert_ports_available()
+        self.node.prepare(other_ckb_config=dict(self._overrides))
 
         log_path = Path(self.node.ckb_dir) / "node.log"
         # pylint: disable=consider-using-with
@@ -185,7 +412,12 @@ class LightDevNode:
         )
         self.node.ckb_pid = self._process.pid
 
-        wait_rpc_ready(self.node, timeout=self.options.ready_timeout)
+        wait_rpc_ready(
+            self.node,
+            timeout=self.options.ready_timeout,
+            process=self._process,
+            expected_p2p_port=self.p2p_port,
+        )
         if self.options.premine_blocks > 0:
             make_tip_height_number(self.node, self.options.premine_blocks)
         if self.options.wait_indexer:
@@ -196,30 +428,78 @@ class LightDevNode:
             )
         return self.node
 
-    def stop(self, save_logs: bool = False, clean: bool = True) -> Optional[Path]:
-        """Stop only this node's process, optionally archive logs, and clean tmp."""
-        self.node.stop_miner()
-        if self._process is not None:
-            if self._process.poll() is None:
-                self._process.terminate()
-                try:
-                    self._process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    self._process.kill()
-                    self._process.wait(timeout=5)
-            self._process = None
-        self.node.ckb_pid = -1
+    def start(self, keep_logs_on_error: bool = False) -> CkbNode:
+        """Prepare config, launch CKB, verify ownership, and premine safely.
 
-        if self._log_file is not None:
+        On any failure, cleans up the spawned process, log file handle, and
+        temporary directory before re-raising. Retries with fresh ports up to
+        `options.max_bind_retries` times only when ports were allocated
+        dynamically and a port-bind race occurred.
+        """
+        attempts = max(1, self.options.max_bind_retries) if self._dynamic_ports else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._start_once()
+            except Exception as exc:
+                can_retry = (
+                    self._dynamic_ports
+                    and _is_bind_race_error(exc)
+                    and attempt < attempts
+                )
+                self.stop(
+                    save_logs=keep_logs_on_error and not can_retry,
+                    clean=True,
+                )
+                if can_retry:
+                    self._init_node_instance()
+                    continue
+                raise
+        raise RuntimeError("Failed to start LightDevNode after bind retries")
+
+    def _terminate_process(self) -> None:
+        if self._process is None:
+            return
+        if self._process.poll() is None:
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+                self._process.wait(timeout=5)
+        self._process = None
+
+    def _close_log_file(self) -> None:
+        if self._log_file is None:
+            return
+        try:
             self._log_file.close()
+        finally:
             self._log_file = None
 
-        backup_dir: Optional[Path] = None
-        if save_logs:
-            backup_dir = backup_node_logs(self.node, self.options.name)
+    def stop(self, save_logs: bool = False, clean: bool = True) -> Optional[Path]:
+        """Stop only this node's process, resiliently archive logs, and clean tmp."""
+        if self.node is not None:
+            self.node.stop_miner()
+        self._terminate_process()
+        if self.node is not None:
+            self.node.ckb_pid = -1
+        self._close_log_file()
 
-        if clean and os.path.exists(self.node.ckb_dir):
-            shutil.rmtree(self.node.ckb_dir, ignore_errors=True)
+        backup_dir: Optional[Path] = None
+        try:
+            if save_logs and self.node is not None and os.path.isdir(self.node.ckb_dir):
+                try:
+                    backup_dir = backup_node_logs(self.node, self.options.name)
+                except OSError as exc:
+                    warnings.warn(
+                        f"Failed to archive light dev node logs for {self.options.name}: {exc}",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
+        finally:
+            if clean and self.node is not None and os.path.exists(self.node.ckb_dir):
+                shutil.rmtree(self.node.ckb_dir, ignore_errors=True)
+
         return backup_dir
 
 
@@ -227,14 +507,28 @@ class LightDevNode:
 def light_dev_node(
     options: Optional[LightNodeOptions] = None,
     keep_logs_on_error: bool = True,
+    request: Any = None,
 ) -> Iterator[CkbNode]:
-    """Context manager that yields a pre-mined `CkbNode` and guarantees cleanup."""
+    """Context manager that yields a pre-mined `CkbNode` and guarantees cleanup.
+
+    Pass pytest's `request` fixture when used inside a `yield` fixture so real
+    test assertion failures also trigger automatic log archiving into
+    `report/light_dev_failures/`.
+    """
     managed = LightDevNode(options=options)
+    initial_failed = (
+        getattr(getattr(request, "session", None), "testsfailed", 0)
+        if request is not None
+        else 0
+    )
     failed = False
     try:
-        yield managed.start()
+        yield managed.start(keep_logs_on_error=keep_logs_on_error)
     except Exception:
         failed = True
         raise
     finally:
-        managed.stop(save_logs=failed and keep_logs_on_error, clean=True)
+        should_save = keep_logs_on_error and (
+            failed or _request_has_failed(request, initial_failed)
+        )
+        managed.stop(save_logs=should_save, clean=True)

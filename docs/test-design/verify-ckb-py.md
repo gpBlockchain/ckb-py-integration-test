@@ -27,21 +27,26 @@ Choose **either** the standard repository `download/` layout **or** an environme
 
 ### 1.2 Launch an Isolated Dev Node & Readiness Criteria
 
-Use `framework/light_fixture.py` (`light_dev_node` / `LightDevNode`) instead of hardcoding ports `8114`/`8115` or waiting for 1100 blocks:
+Use `framework/light_fixture.py` (`light_dev_node` / `LightDevNode`) instead of hardcoding ports `8114`/`8115` or waiting for 1100 blocks. When used inside a pytest `yield` fixture, pass pytest's `request` fixture so real test assertion failures trigger automatic log archiving:
 
 ```python
+import pytest
 from framework.light_fixture import LightNodeOptions, light_dev_node
 
-with light_dev_node(LightNodeOptions(name="smoke", premine_blocks=15)) as node:
-    client = node.getClient()
-    tip_resp = client.call_full("get_tip_block_number", [])
+
+@pytest.fixture(scope="module")
+def dev_node(request):
+    options = LightNodeOptions(name="smoke", premine_blocks=15)
+    with light_dev_node(options=options, keep_logs_on_error=True, request=request) as node:
+        yield node
 ```
 
-**Readiness criteria** enforced automatically by `LightDevNode.start()`:
-1. Isolated workspace created under `tmp/light_dev/<name>_<rpc_port>/` with dynamically allocated free `rpc_port` and `p2p_port`.
-2. `./ckb run --indexer --skip-spec-check` responds to `get_tip_block_number` within `ready_timeout` (default `20s`).
-3. Chain tip reaches `premine_blocks` (default `15`, satisfying dev `cellbase_maturity`).
-4. Indexer tip (`get_indexer_tip`) catches up to `premine_blocks` when `wait_indexer=True`.
+**Readiness & safety guarantees** enforced automatically by `LightDevNode.start()`:
+1. Isolated workspace created under `tmp/light_dev/<name>_<rpc_port>/` with dynamically allocated free `rpc_port` and `p2p_port` (retrying up to `max_bind_retries=3` on dynamic-port bind races; explicit port conflicts fail immediately with `PortInUseError`).
+2. `ckb_config_overrides` RPC listen overrides (`ckb_rpc_listen_address`, or aliases `rpc_listen_address` / `listen_address`) synchronize `rpc_url`, client endpoint, and port checks automatically (conflicting overrides raise `ValueError`).
+3. Child liveness (`proc.poll() is None`) and node ownership (`Listen HTTP RPCServer on address:` in our own `node.log`, plus P2P port match in `local_node_info` when `Net` RPC is enabled) are verified before any RPC probe or mining runs—preventing accidental connection to a foreign node.
+4. Any exception during `start()` immediately terminates the child process, closes log handles, and cleans `tmp/light_dev/...` before re-raising.
+5. Chain tip reaches `premine_blocks` (default `15`, satisfying dev `cellbase_maturity`) and indexer tip (`get_indexer_tip`) catches up when `wait_indexer=True`.
 
 ---
 
@@ -84,9 +89,17 @@ python3 scripts/check_test_design_matrix.py --strict
 
 ## 3. Drive
 
-All test tiers are registered in `pytest.ini` so marker filters run with zero unknown-marker warnings:
+All test tiers and coverage markers are registered in `pytest.ini` so marker filters run with zero unknown-marker warnings.
 
-### 3.1 By Tier Marker (`L0` / `L1` / `L2` / `foundation`)
+### 3.1 Explicit Atomic Test Point Coverage Annotations
+
+To map tests back to `docs/test-design/` atomic IDs cleanly (without counting ordinary string constants or legacy comments), annotate tests using **either**:
+- Pytest marker: `@pytest.mark.atomic_ids("GT-IN-01", "GT-IN-02")`
+- Structured Python comment: `# atomic-ids: GT-IN-01, GT-IN-02`
+
+`scripts/check_test_design_matrix.py --strict` parses only these explicit annotations (via `ast` and `tokenize`) and validates them against `docs/test-design/{rpc,domains}/*.md` even when 0 IDs are defined.
+
+### 3.2 By Tier Marker (`L0` / `L1` / `L2` / `foundation`)
 
 ```bash
 # L0 fast smoke suite (PR & local sanity)
@@ -102,7 +115,7 @@ python3 -m pytest -m l1_core -v --durations=10
 python3 -m pytest -m l2_full -v --durations=10
 ```
 
-### 3.2 By Domain Marker
+### 3.3 By Domain Marker
 
 ```bash
 python3 -m pytest -m domain_chain -v --durations=10
@@ -112,7 +125,7 @@ python3 -m pytest -m domain_p2p -v --durations=10
 python3 -m pytest -m domain_subscription -v --durations=10
 ```
 
-### 3.3 Targeted File / Parametrized Case Execution
+### 3.4 Targeted File / Parametrized Case Execution
 
 ```bash
 # Run a single file without HTML report overhead during rapid iteration
@@ -122,7 +135,7 @@ python3 -m pytest -o addopts="" -v test_cases/rpc/test_framework_foundation.py
 python3 -m pytest -v -k "call_raw or invalid_h256" test_cases/rpc/test_framework_foundation.py
 ```
 
-### 3.4 Code Quality & Design Matrix Gates
+### 3.5 Code Quality & Design Matrix Gates
 
 ```bash
 black --check framework/ scripts/ test_cases/rpc/test_framework_foundation.py
@@ -136,10 +149,11 @@ python3 scripts/check_test_design_matrix.py --strict
 
 ### 4.1 Failure Logs & Artifacts
 
-- **Lightweight fixture failure backup**: When a test using `light_dev_node(..., keep_logs_on_error=True)` fails, `node.log`, `ckb.toml`, `ckb-miner.toml`, and `dev.toml` are archived automatically to:
+- **Lightweight fixture failure backup**: `test_cases/conftest.py` records per-item/session test failure status in `pytest_runtest_makereport`, and `light_dev_node(..., keep_logs_on_error=True, request=request)` monitors both raised exceptions and `request.session.testsfailed`. When any test using the fixture fails, `node.log`, `ckb.toml`, `ckb-miner.toml`, and `dev.toml` are archived automatically to:
   ```text
   report/light_dev_failures/<name>_<YYYYMMDD_HHMMSS>/
   ```
+- **Resilient teardown**: Archiving errors (e.g., read-only or blocked `report/` directory) emit a `RuntimeWarning` and **never** mask the original test exception or skip cleaning `tmp/light_dev/...`.
 - **Pytest HTML report**: Generated by default at `report/report.html` (via `pytest.ini` `addopts`).
 - **Timing breakdown**: Always pass `--durations=10` when capturing PR verification output so fixture setup/teardown and test execution times are explicitly visible (`explain-the-number`).
 
@@ -149,7 +163,7 @@ Every PR touching `framework/`, `scripts/`, or `test_cases/` should include:
 1. Exact CKB binary version (`ckb --version`).
 2. `black --check` pass output on all modified/added Python files.
 3. `pylint` (0 errors, respecting `.pylintrc` `max-line-length=100`, `max-args=5`) pass output.
-4. `python3 scripts/check_test_design_matrix.py --strict` output.
+4. `python3 scripts/check_test_design_matrix.py --strict` output (exit `0`).
 5. `pytest -v --durations=10 ...` pass output with exact wall-clock runtime.
 6. Clean `git status` (no binaries, no `tmp/`, no `report/`, no `.DS_Store` or `._*` files).
 
@@ -157,7 +171,7 @@ Every PR touching `framework/`, `scripts/`, or `test_cases/` should include:
 
 ## 5. Cleanup
 
-`LightDevNode.stop()` terminates **only** its own spawned PID (`SIGTERM`, then `SIGKILL` after 10s) and removes only its own `tmp/light_dev/<name>_<rpc_port>/` directory while preserving `report/`.
+`LightDevNode.stop()` terminates **only** its own spawned PID (`SIGTERM`, then `SIGKILL` after 10s), closes log file handles, and removes only its own `tmp/light_dev/<name>_<rpc_port>/` directory while preserving `report/`.
 
 If an interrupted run leaves an orphan test node behind, clean up **surgically** (never run blanket `pkill ckb`, which could terminate unrelated nodes):
 

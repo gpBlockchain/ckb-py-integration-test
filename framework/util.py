@@ -3,7 +3,7 @@ import subprocess
 import time
 import json
 import toml
-import os, re
+import os
 import struct
 
 import hashlib
