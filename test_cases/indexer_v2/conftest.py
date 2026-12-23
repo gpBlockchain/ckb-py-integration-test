@@ -11,10 +11,13 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 import os
 from pathlib import Path
 import subprocess
+import threading
+import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 import uuid
 
 import pytest
+import requests
 import toml
 
 from framework.helper.indexer_builder import (
@@ -39,6 +42,9 @@ from framework.test_node import CkbNode
 
 VALID_INDEXER_MODES = frozenset(("indexer", "rich_indexer", "none"))
 VALID_ENABLE_VIA = frozenset(("cli", "modules"))
+
+_ACTIVE_SQLITE_LOCK = threading.Lock()
+_ACTIVE_SQLITE_PATHS: Dict[str, int] = {}
 
 __all__ = [
     "IndexerNodeSpec",
@@ -97,30 +103,48 @@ class IndexerGoldenPair:  # pylint: disable=too-many-instance-attributes
         return (("indexer", self.indexer_node), ("rich_indexer", self.rich_node))
 
 
+def _single_shot_rpc(rpc: Any, method: str, params: List[Any], timeout: float) -> Any:
+    """Perform a single non-retrying JSON-RPC call bounded by `timeout`."""
+    if hasattr(rpc, "call_full"):
+        resp = rpc.call_full(method, params, timeout=timeout)
+        if not isinstance(resp, dict) or "error" in resp:
+            return None
+        return resp.get("result")
+    return getattr(rpc, method)(*params)
+
+
 def wait_for_indexer_tip(
     rpc: Any,
     target_number: int,
     target_hash: Optional[str] = None,
     timeout: float = 15.0,
 ) -> Dict[str, Any]:
-    """Poll `get_indexer_tip` until it reaches `(target_number, target_hash)`."""
+    """Poll `get_indexer_tip` with deadline-bounded single-shot HTTP calls."""
     expected_hash = target_hash.lower() if target_hash is not None else None
     matched: Dict[str, Any] = {}
+    deadline = time.monotonic() + timeout
 
     def _ready() -> bool:
-        tip = rpc.get_indexer_tip()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        try:
+            tip = _single_shot_rpc(
+                rpc, "get_indexer_tip", [], min(1.0, max(0.05, remaining))
+            )
+        except requests.RequestException:
+            return False
         if not isinstance(tip, dict):
             return False
         num = int(tip["block_number"], 16)
-        if expected_hash is not None:
-            if num == target_number and tip["block_hash"].lower() == expected_hash:
-                matched["tip"] = tip
-                return True
-            return False
-        if num >= target_number:
+        is_match = (
+            (num == target_number and tip["block_hash"].lower() == expected_hash)
+            if expected_hash is not None
+            else (num >= target_number)
+        )
+        if is_match:
             matched["tip"] = tip
-            return True
-        return False
+        return is_match
 
     wait_until(
         _ready,
@@ -151,6 +175,7 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
         self.ws_port: Optional[int] = None
         self.tcp_port: Optional[int] = None
         self.sqlite_store_path: Optional[str] = None
+        self._claimed_sqlite_path: Optional[str] = None
         options = LightNodeOptions(
             name=self.spec.name,
             premine_blocks=self.spec.premine_blocks,
@@ -211,6 +236,36 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
             section["rich_indexer"] = rich_cfg
         return section
 
+    def _claim_sqlite_path(self, raw_path: str, ckb_dir: str) -> str:
+        resolved = Path(raw_path)
+        if not resolved.is_absolute():
+            resolved = Path(ckb_dir) / resolved
+        canonical = os.path.realpath(str(resolved))
+        owner = id(self)
+        with _ACTIVE_SQLITE_LOCK:
+            existing_owner = _ACTIVE_SQLITE_PATHS.get(canonical)
+            if existing_owner is not None and existing_owner != owner:
+                raise ValueError(
+                    "SQLite rich_indexer store path is already in use by another "
+                    f"active node: {canonical}"
+                )
+            if self._claimed_sqlite_path and self._claimed_sqlite_path != canonical:
+                if _ACTIVE_SQLITE_PATHS.get(self._claimed_sqlite_path) == owner:
+                    del _ACTIVE_SQLITE_PATHS[self._claimed_sqlite_path]
+            _ACTIVE_SQLITE_PATHS[canonical] = owner
+            self._claimed_sqlite_path = canonical
+        return canonical
+
+    def _release_sqlite_path(self) -> None:
+        owner = id(self)
+        with _ACTIVE_SQLITE_LOCK:
+            if (
+                self._claimed_sqlite_path is not None
+                and _ACTIVE_SQLITE_PATHS.get(self._claimed_sqlite_path) == owner
+            ):
+                del _ACTIVE_SQLITE_PATHS[self._claimed_sqlite_path]
+            self._claimed_sqlite_path = None
+
     def _patch_ckb_toml(self) -> None:
         assert self.node is not None
         config = toml.load(self.node.ckb_toml_path)
@@ -250,6 +305,16 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
             existing = config.get("indexer_v2", {})
             existing.update(idx_section)
             config["indexer_v2"] = existing
+            rich_cfg = existing.get("rich_indexer")
+            if (
+                isinstance(rich_cfg, dict)
+                and rich_cfg.get("db_type", "sqlite") == "sqlite"
+                and "store" in rich_cfg
+            ):
+                canonical = self._claim_sqlite_path(
+                    str(rich_cfg["store"]), self.node.ckb_dir
+                )
+                self.sqlite_store_path = canonical
 
         Path(self.node.ckb_toml_path).write_text(toml.dumps(config), encoding="utf-8")
 
@@ -303,28 +368,40 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
             )
         return self.node
 
+    def stop(self, save_logs: bool = False, clean: bool = True) -> Optional[Path]:
+        """Stop child process and release claimed SQLite path on full teardown."""
+        try:
+            return super().stop(save_logs=save_logs, clean=clean)
+        finally:
+            if clean:
+                self._release_sqlite_path()
+
     def restart_in_place(self, wait_indexer: Optional[bool] = None) -> CkbNode:
         """Stop process cleanly without deleting `ckb_dir`, then relaunch and wait."""
         assert self.node is not None
         self.stop(save_logs=False, clean=False)
         self._launch_child()
-        wait_rpc_ready(
-            self.node,
-            timeout=self.options.ready_timeout,
-            process=self._process,
-            expected_p2p_port=self.p2p_port,
-        )
-        should_wait = (
-            self.options.wait_indexer if wait_indexer is None else wait_indexer
-        )
-        if should_wait:
-            tip_header = self.node.getClient().get_tip_header()
-            wait_for_indexer_tip(
-                self.node.getClient(),
-                int(tip_header["number"], 16),
-                tip_header["hash"],
+        try:
+            wait_rpc_ready(
+                self.node,
                 timeout=self.options.ready_timeout,
+                process=self._process,
+                expected_p2p_port=self.p2p_port,
             )
+            should_wait = (
+                self.options.wait_indexer if wait_indexer is None else wait_indexer
+            )
+            if should_wait:
+                tip_header = self.node.getClient().get_tip_header()
+                wait_for_indexer_tip(
+                    self.node.getClient(),
+                    int(tip_header["number"], 16),
+                    tip_header["hash"],
+                    timeout=self.options.ready_timeout,
+                )
+        except BaseException:
+            self.stop(save_logs=False, clean=False)
+            raise
         return self.node
 
 
@@ -375,18 +452,29 @@ def connect_and_sync_indexer_pair(
     peer_addr = source_node.get_peer_address()
     dst_rpc.add_node(peer_id, peer_addr)
 
+    deadline = time.monotonic() + timeout
+
     def _synced() -> bool:
-        dst_header = dst_rpc.get_tip_header()
-        if (
-            int(dst_header["number"], 16) != target_height
-            or dst_header["hash"].lower() != target_hash
-        ):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return False
-        pool_info = dst_rpc.tx_pool_info()
-        if (
-            int(pool_info["tip_number"], 16) != target_height
-            or pool_info["tip_hash"].lower() != target_hash
-        ):
+        req_timeout = min(1.0, max(0.05, remaining))
+        try:
+            dst_header = _single_shot_rpc(dst_rpc, "get_tip_header", [], req_timeout)
+            if (
+                not isinstance(dst_header, dict)
+                or int(dst_header["number"], 16) != target_height
+                or dst_header["hash"].lower() != target_hash
+            ):
+                return False
+            pool_info = _single_shot_rpc(dst_rpc, "tx_pool_info", [], req_timeout)
+            if (
+                not isinstance(pool_info, dict)
+                or int(pool_info["tip_number"], 16) != target_height
+                or pool_info["tip_hash"].lower() != target_hash
+            ):
+                return False
+        except requests.RequestException:
             return False
         return True
 

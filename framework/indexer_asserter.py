@@ -10,7 +10,8 @@ Adheres strictly to `.pylintrc` (`max-args=5`, `max-line-length=100`).
 from collections import Counter
 from dataclasses import dataclass
 import re
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+import struct
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from framework.helper.indexer_builder import (
     ChainOracleState,
@@ -61,6 +62,7 @@ __all__ = [
     "ChainOracleState",
     "TxHistoryRecord",
     "IndexerQuerySpec",
+    "PaginationCheckOptions",
     "KNOWN_FIND_DIVERGENCES",
     "calc_script_raw_len",
     "match_bytes_mode",
@@ -99,6 +101,21 @@ class IndexerQuerySpec:
     order: str = "asc"
     limit: int = 100
     backend: str = "indexer"
+
+
+@dataclass(frozen=True)
+class PaginationCheckOptions:
+    """Optional strict page-level checks for `assert_pagination_complete`."""
+
+    limit: Optional[int] = None
+    backend: Optional[str] = None
+    method: Optional[str] = None
+    grouped: bool = False
+    ordered: bool = True
+
+
+def _sorted_repr(items: Iterable[Any]) -> List[str]:
+    return sorted(repr(item) for item in items)
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +260,10 @@ def assert_cells_page_schema(
     ), f"get_cells.objects must be list, got {type(obj['objects']).__name__}"
     for item in obj["objects"]:
         assert_indexer_cell_schema(item, with_data=with_data)
+    if obj["objects"]:
+        assert (
+            obj["last_cursor"] != "0x"
+        ), "Non-empty get_cells page must not return empty last_cursor '0x'"
     assert_wire_cursor(
         obj["last_cursor"],
         "get_cells.last_cursor",
@@ -296,6 +317,10 @@ def assert_transactions_page_schema(
     ), f"get_transactions.objects must be list, got {type(obj['objects']).__name__}"
     for item in obj["objects"]:
         assert_tx_entry_schema(item, grouped=grouped)
+    if obj["objects"]:
+        assert (
+            obj["last_cursor"] != "0x"
+        ), "Non-empty get_transactions page must not return empty last_cursor '0x'"
     assert_wire_cursor(
         obj["last_cursor"],
         "get_transactions.last_cursor",
@@ -407,12 +432,29 @@ def _matches_output_filters(
     return all(checks)
 
 
+def _cell_sort_key(cell: Dict[str, Any], script_type: str, backend: str) -> Any:
+    block_num = int(cell["block_number"], 16)
+    tx_idx = int(cell["tx_index"], 16)
+    out_idx = int(cell["out_point"]["index"], 16)
+    if backend == "indexer":
+        primary = (
+            cell["output"]["lock"] if script_type == "lock" else cell["output"]["type"]
+        )
+        args_bytes = bytes.fromhex(primary["args"][2:])
+        return args_bytes + struct.pack(">QII", block_num, tx_idx, out_idx)
+    return (block_num, tx_idx, out_idx)
+
+
 def oracle_query_cells(
     oracle: ChainOracleState,
     search_key: Dict[str, Any],
     apply_pool_overlay: bool = False,
+    order: str = "asc",
+    backend: str = "indexer",
 ) -> List[Dict[str, Any]]:
-    """Independently evaluate `get_cells(search_key)` against `ChainOracleState`."""
+    """Independently evaluate `get_cells(search_key, order)` against `ChainOracleState`."""
+    assert order in ("asc", "desc"), f"Unsupported order: {order!r}"
+    assert backend in VALID_BACKENDS, f"Unsupported backend: {backend!r}"
     script_type = search_key["script_type"]
     search_mode = search_key.get("script_search_mode") or "prefix"
     with_data = search_key.get("with_data", True)
@@ -438,6 +480,10 @@ def oracle_query_cells(
         if not with_data:
             projected["output_data"] = None
         matched.append(projected)
+    matched.sort(
+        key=lambda cell: _cell_sort_key(cell, script_type, backend),
+        reverse=(order == "desc"),
+    )
     return matched
 
 
@@ -478,16 +524,35 @@ def _tx_record_matches(
     )
 
 
+def _tx_record_sort_key(rec: TxHistoryRecord, script_type: str, backend: str) -> Any:
+    io_rank = 0 if rec.io_type == "input" else 1
+    if backend == "indexer":
+        primary = rec.output["lock"] if script_type == "lock" else rec.output["type"]
+        args_bytes = bytes.fromhex(primary["args"][2:])
+        return args_bytes + struct.pack(
+            ">QIIB", rec.block_number, rec.tx_index, rec.io_index, io_rank
+        )
+    return (rec.block_number, rec.tx_index, io_rank, rec.io_index)
+
+
 def oracle_query_transactions(
     oracle: ChainOracleState,
     search_key: Dict[str, Any],
     backend: str = "indexer",
+    order: str = "asc",
 ) -> List[Dict[str, Any]]:
-    """Independently evaluate `get_transactions(search_key)` against `ChainOracleState`."""
+    """Independently evaluate `get_transactions(search_key, order)` against `ChainOracleState`."""
+    assert order in ("asc", "desc"), f"Unsupported order: {order!r}"
+    assert backend in VALID_BACKENDS, f"Unsupported backend: {backend!r}"
     grouped = bool(search_key.get("group_by_transaction", False))
+    script_type = search_key["script_type"]
     matched = [
         rec for rec in oracle.tx_history if _tx_record_matches(rec, search_key, backend)
     ]
+    matched.sort(
+        key=lambda rec: _tx_record_sort_key(rec, script_type, backend),
+        reverse=(order == "desc"),
+    )
     if not grouped:
         return [
             {
@@ -503,7 +568,7 @@ def oracle_query_transactions(
     for rec in matched:
         key = (rec.tx_hash, rec.block_number, rec.tx_index)
         grouped_map.setdefault(key, []).append([rec.io_type, hex(rec.io_index)])
-    return [
+    items = [
         {
             "tx_hash": tx_hash,
             "block_number": hex(block_num),
@@ -512,6 +577,15 @@ def oracle_query_transactions(
         }
         for (tx_hash, block_num, tx_idx), cells in grouped_map.items()
     ]
+    if backend == "rich_indexer" or search_key.get("script_search_mode") == "exact":
+        items.sort(
+            key=lambda item: (
+                int(item["block_number"], 16),
+                int(item["tx_index"], 16),
+            ),
+            reverse=(order == "desc"),
+        )
+    return items
 
 
 # ---------------------------------------------------------------------------
@@ -575,6 +649,7 @@ def assert_cells_match_oracle(
     rpc_cells: Sequence[Dict[str, Any]],
     expected_cells: Sequence[Dict[str, Any]],
     with_data: bool = True,
+    ordered: bool = False,
 ) -> None:
     """Assert `rpc_cells` matches `expected_cells` field-for-field with zero dups/omissions."""
     actual_map = _index_cells_by_out_point(rpc_cells, with_data, "rpc_cells")
@@ -583,8 +658,8 @@ def assert_cells_match_oracle(
     )
     assert set(actual_map.keys()) == set(expected_map.keys()), (
         f"INV-IDX-02 out_point set mismatch: "
-        f"extra={sorted(set(actual_map) - set(expected_map))}, "
-        f"missing={sorted(set(expected_map) - set(actual_map))}"
+        f"extra={_sorted_repr(set(actual_map) - set(expected_map))}, "
+        f"missing={_sorted_repr(set(expected_map) - set(actual_map))}"
     )
     for op_key, expected_cell in expected_map.items():
         actual_cell = actual_map[op_key]
@@ -592,12 +667,20 @@ def assert_cells_match_oracle(
             f"INV-IDX-02 cell mismatch at {op_key}: "
             f"actual={actual_cell!r} != expected={expected_cell!r}"
         )
+    if ordered:
+        actual_order = [cell["out_point"] for cell in rpc_cells]
+        expected_order = [cell["out_point"] for cell in expected_cells]
+        assert actual_order == expected_order, (
+            f"INV-IDX-02 cell ordering mismatch: "
+            f"actual={actual_order!r} != expected={expected_order!r}"
+        )
 
 
 def assert_capacity_equals_sum(
     cells: Sequence[Dict[str, Any]],
     capacity_resp: Any,
     allow_null_on_empty: bool = False,
+    require_null_on_empty: bool = False,
 ) -> int:
     """Assert `get_cells_capacity` equals exact Shannon sum of `cells` (handling `FIND-IDX-01`)."""
     assert isinstance(
@@ -613,6 +696,12 @@ def assert_capacity_equals_sum(
         )
 
     if not cells:
+        if require_null_on_empty:
+            assert capacity_resp is None, (
+                "INV-IDX-02: synced RichIndexer empty match must return null "
+                f"(FIND-IDX-01), got {capacity_resp!r}"
+            )
+            return 0
         if capacity_resp is None:
             assert allow_null_on_empty, (
                 "INV-IDX-02: got null capacity on empty cells; set "
@@ -753,6 +842,15 @@ def _assert_parity_transactions(
     )
     r_multiset = _flatten_tx_multiset(r_objs, grouped=grouped)
     rich_multiset = _flatten_tx_multiset(rich_objs, grouped=grouped)
+    if grouped:
+        r_hashes = [item["tx_hash"] for item in r_objs]
+        assert len(r_hashes) == len(
+            set(r_hashes)
+        ), f"INV-IDX-05 indexer grouped=true duplicate tx_hash: {r_hashes!r}"
+        rich_hashes = [item["tx_hash"] for item in rich_objs]
+        assert len(rich_hashes) == len(
+            set(rich_hashes)
+        ), f"INV-IDX-05 rich_indexer grouped=true duplicate tx_hash: {rich_hashes!r}"
     assert r_multiset == rich_multiset, (
         f"INV-IDX-05 transactions multiset mismatch: "
         f"indexer_only={r_multiset - rich_multiset}, "
@@ -821,11 +919,20 @@ def _default_item_key(item: Any) -> Any:
 
 
 def _collect_pages_guarded(
-    fetch_page_fn: Callable[[Optional[str]], Dict[str, Any]], max_pages: int
+    fetch_page_fn: Callable[[Optional[str]], Dict[str, Any]],
+    max_pages: int,
+    opts: PaginationCheckOptions,
 ) -> List[Any]:
     collected: List[Any] = []
     seen_cursors: Set[str] = set()
     after: Optional[str] = None
+    expected_rich_len: Optional[int] = None
+    if opts.backend == "rich_indexer":
+        if opts.method == "get_cells":
+            expected_rich_len = 8
+        elif opts.method == "get_transactions":
+            expected_rich_len = 8 if opts.grouped else 12
+
     for page_num in range(1, max_pages + 1):
         page = _assert_exact_dict_keys(
             fetch_page_fn(after), PAGINATION_KEYS, f"pagination page #{page_num}"
@@ -833,7 +940,17 @@ def _collect_pages_guarded(
         objects = page["objects"]
         cursor = page["last_cursor"]
         assert isinstance(objects, list), f"page #{page_num}.objects must be list"
-        assert_wire_hex_bytes(cursor, f"page #{page_num}.last_cursor")
+        if opts.limit is not None:
+            assert len(objects) <= opts.limit, (
+                f"INV-IDX-06 page #{page_num} exceeded limit: "
+                f"len={len(objects)} > limit={opts.limit}"
+            )
+        assert_wire_cursor(
+            cursor,
+            f"page #{page_num}.last_cursor",
+            backend=opts.backend,
+            expected_rich_len=expected_rich_len,
+        )
         if not objects:
             return collected
         assert cursor != "0x", f"Non-empty page #{page_num} returned empty cursor '0x'"
@@ -852,6 +969,9 @@ def _collect_pages_guarded(
 def _index_items_unique(
     items: Sequence[Any], identity: Callable[[Any], Any], label: str
 ) -> Dict[Any, Any]:
+    assert isinstance(
+        items, (list, tuple)
+    ), f"{label}: expected list/tuple, got {type(items).__name__}"
     indexed: Dict[Any, Any] = {}
     for item in items:
         key = identity(item)
@@ -860,17 +980,29 @@ def _index_items_unique(
     return indexed
 
 
+def _assert_grouped_tx_equal(act_val: Dict[str, Any], exp_val: Dict[str, Any]) -> None:
+    assert (
+        act_val["tx_hash"] == exp_val["tx_hash"]
+        and act_val["block_number"] == exp_val["block_number"]
+        and act_val["tx_index"] == exp_val["tx_index"]
+        and Counter(tuple(cell) for cell in act_val["cells"])
+        == Counter(tuple(cell) for cell in exp_val["cells"])
+    ), f"Grouped tx mismatch: {act_val!r} != {exp_val!r}"
+
+
 def assert_pagination_complete(
     fetch_page_fn: Callable[[Optional[str]], Dict[str, Any]],
     expected_items: Sequence[Any],
     *,
     max_pages: int = 200,
     key_fn: Optional[Callable[[Any], Any]] = None,
+    page_options: Optional[PaginationCheckOptions] = None,
 ) -> List[Any]:
-    """Paginate with anti-loop guardrails and assert zero dups/omissions vs `expected_items`."""
+    """Paginate with anti-loop guardrails and assert order & zero dups/omissions."""
     assert max_pages >= 1, f"max_pages must be >= 1, got {max_pages}"
+    opts = page_options or PaginationCheckOptions()
     identity = key_fn or _default_item_key
-    collected = _collect_pages_guarded(fetch_page_fn, max_pages)
+    collected = _collect_pages_guarded(fetch_page_fn, max_pages, opts)
     actual_by_key = _index_items_unique(
         collected, identity, "INV-IDX-06 duplicate item across pages"
     )
@@ -879,19 +1011,20 @@ def assert_pagination_complete(
     )
     assert set(actual_by_key.keys()) == set(expected_by_key.keys()), (
         f"INV-IDX-06 pagination completeness mismatch: "
-        f"extra={sorted(set(actual_by_key) - set(expected_by_key))}, "
-        f"missing={sorted(set(expected_by_key) - set(actual_by_key))}"
+        f"extra={_sorted_repr(set(actual_by_key) - set(expected_by_key))}, "
+        f"missing={_sorted_repr(set(expected_by_key) - set(actual_by_key))}"
     )
+    if opts.ordered:
+        actual_keys = [identity(item) for item in collected]
+        expected_keys = [identity(item) for item in expected_items]
+        assert actual_keys == expected_keys, (
+            f"INV-IDX-06 pagination sequence order mismatch: "
+            f"actual={actual_keys!r} != expected={expected_keys!r}"
+        )
     for key, exp_val in expected_by_key.items():
         act_val = actual_by_key[key]
         if isinstance(act_val, dict) and "cells" in act_val and "cells" in exp_val:
-            assert (
-                act_val["tx_hash"] == exp_val["tx_hash"]
-                and act_val["block_number"] == exp_val["block_number"]
-                and act_val["tx_index"] == exp_val["tx_index"]
-                and Counter(tuple(cell) for cell in act_val["cells"])
-                == Counter(tuple(cell) for cell in exp_val["cells"])
-            ), f"Grouped tx mismatch at {key!r}: {act_val!r} != {exp_val!r}"
+            _assert_grouped_tx_equal(act_val, exp_val)
         else:
             assert (
                 act_val == exp_val
@@ -922,10 +1055,10 @@ class IndexerAsserter:
             self.rpc, max_height=max_height, include_tx_pool=include_tx_pool
         )
 
-    def collect_all_pages(
+    def collect_all_pages_with_cursor(
         self, method: str, spec: IndexerQuerySpec, max_pages: int = 200
-    ) -> List[Dict[str, Any]]:
-        """Paginate `get_cells` or `get_transactions` with anti-loop cursor checks."""
+    ) -> Tuple[List[Dict[str, Any]], str]:
+        """Paginate `get_cells`/`get_transactions` and return `(items, terminal_cursor)`."""
         assert method in (
             "get_cells",
             "get_transactions",
@@ -952,10 +1085,13 @@ class IndexerAsserter:
                     raw_page, grouped=grouped, backend=self.backend
                 )
             objs = page["objects"]
-            if not objs:
-                return collected
+            assert len(objs) <= spec.limit, (
+                f"{method} page #{page_num} exceeded limit: "
+                f"len={len(objs)} > limit={spec.limit}"
+            )
             cursor = page["last_cursor"]
-            assert cursor != "0x", f"{method} page #{page_num} returned empty cursor"
+            if not objs:
+                return collected, cursor
             assert (
                 cursor not in seen_cursors
             ), f"{method} cursor loop at page #{page_num}: {cursor!r}"
@@ -964,9 +1100,19 @@ class IndexerAsserter:
             after = cursor
         raise AssertionError(f"{method} pagination exceeded max_pages={max_pages}")
 
+    def collect_all_pages(
+        self, method: str, spec: IndexerQuerySpec, max_pages: int = 200
+    ) -> List[Dict[str, Any]]:
+        """Paginate `get_cells` or `get_transactions` with anti-loop cursor checks."""
+        collected, _ = self.collect_all_pages_with_cursor(
+            method, spec, max_pages=max_pages
+        )
+        return collected
+
     def assert_inv_idx_01_tip(self) -> Dict[str, Any]:
         """Verify `INV-IDX-01`: `get_indexer_tip == get_tip_header == get_block_hash`."""
         header = self.rpc.get_tip_header()
+        assert isinstance(header, dict), f"get_tip_header returned non-dict: {header!r}"
         exp_num = assert_wire_hex_uint(header.get("number"), "tip_header.number", 64)
         exp_hash = assert_wire_h256(header.get("hash"), "tip_header.hash")
         return assert_indexer_tip_synced(self.rpc, exp_num, exp_hash)
@@ -982,16 +1128,28 @@ class IndexerAsserter:
         if with_data is None:
             with_data = True
         expected_cells = oracle_query_cells(
-            oracle, spec.search_key, apply_pool_overlay=apply_pool_overlay
+            oracle,
+            spec.search_key,
+            apply_pool_overlay=apply_pool_overlay,
+            order=spec.order,
+            backend=self.backend,
         )
         rpc_cells = self.collect_all_pages("get_cells", spec)
-        assert_cells_match_oracle(rpc_cells, expected_cells, with_data=with_data)
+        strict_order = (
+            spec.search_key.get("script_search_mode") == "exact"
+            or self.backend == "rich_indexer"
+        )
+        assert_cells_match_oracle(
+            rpc_cells, expected_cells, with_data=with_data, ordered=strict_order
+        )
 
         cap_resp = self.rpc.get_cells_capacity(spec.search_key)
+        is_rich = self.backend == "rich_indexer"
         assert_capacity_equals_sum(
             expected_cells,
             cap_resp,
-            allow_null_on_empty=(self.backend == "rich_indexer"),
+            allow_null_on_empty=is_rich,
+            require_null_on_empty=is_rich,
         )
         if cap_resp is not None:
             assert int(cap_resp["block_number"], 16) == oracle.tip_number
@@ -1005,13 +1163,14 @@ class IndexerAsserter:
         check_ungrouped: bool = True,
     ) -> List[Dict[str, Any]]:
         """Verify `INV-IDX-03`: grouped & ungrouped `get_transactions` vs block history."""
+        is_exact = spec.search_key.get("script_search_mode") == "exact"
         grouped_key = {**spec.search_key, "group_by_transaction": True}
         grouped_spec = IndexerQuerySpec(
             grouped_key, spec.order, spec.limit, self.backend
         )
         grouped_rpc = self.collect_all_pages("get_transactions", grouped_spec)
         grouped_exp = oracle_query_transactions(
-            oracle, grouped_key, backend=self.backend
+            oracle, grouped_key, backend=self.backend, order=spec.order
         )
         assert _flatten_tx_multiset(grouped_rpc, True) == _flatten_tx_multiset(
             grouped_exp, True
@@ -1020,6 +1179,10 @@ class IndexerAsserter:
         assert len(grouped_hashes) == len(
             set(grouped_hashes)
         ), "INV-IDX-03 grouped=true returned duplicate tx_hash"
+        if is_exact or self.backend == "rich_indexer":
+            assert grouped_hashes == [
+                item["tx_hash"] for item in grouped_exp
+            ], f"INV-IDX-03 grouped tx order mismatch ({spec.order})"
 
         if check_ungrouped:
             ungrouped_key = {**spec.search_key, "group_by_transaction": False}
@@ -1030,13 +1193,27 @@ class IndexerAsserter:
             assert _flatten_tx_multiset(ungrouped_rpc, False) == _flatten_tx_multiset(
                 grouped_exp, True
             ), "INV-IDX-03 ungrouped transactions mismatch vs chain oracle"
+            if is_exact:
+                tx_positions = [
+                    (int(item["block_number"], 16), int(item["tx_index"], 16))
+                    for item in ungrouped_rpc
+                ]
+                assert tx_positions == sorted(
+                    tx_positions, reverse=(spec.order == "desc")
+                ), f"INV-IDX-03 ungrouped tx order invalid for {spec.order}"
         return grouped_rpc
 
     def assert_inv_idx_04_live_cell_cross_check(
         self, cells: Sequence[Dict[str, Any]], include_tx_pool: bool = False
     ) -> None:
         """Verify `INV-IDX-04`: every indexed cell is `"live"` in `get_live_cell`."""
-        for cell in cells:
+        assert isinstance(
+            cells, (list, tuple)
+        ), f"INV-IDX-04 cells must be list/tuple, got {type(cells).__name__}: {cells!r}"
+        for idx, cell in enumerate(cells):
+            assert isinstance(
+                cell, dict
+            ), f"INV-IDX-04 cells[{idx}] must be dict, got {type(cell).__name__}: {cell!r}"
             validated = assert_indexer_cell_schema(
                 cell, with_data=cell.get("output_data") is not None
             )
@@ -1060,11 +1237,115 @@ class IndexerAsserter:
                     and data_obj.get("content") == validated["output_data"]
                 ), f"INV-IDX-04 data mismatch for {out_point}"
 
+    def _assert_capacity_anchor(
+        self,
+        cells: Sequence[Dict[str, Any]],
+        cap_resp: Any,
+        tip: Optional[Dict[str, Any]],
+        is_rich: bool,
+    ) -> None:
+        assert_capacity_equals_sum(
+            cells,
+            cap_resp,
+            allow_null_on_empty=(is_rich or tip is None),
+            require_null_on_empty=(is_rich and tip is not None),
+        )
+        if cap_resp is not None and tip is not None:
+            assert (
+                cap_resp["block_number"] == tip["block_number"]
+                and cap_resp["block_hash"] == tip["block_hash"]
+            ), f"INV-IDX-05 capacity anchor {cap_resp!r} != tip {tip!r}"
+
+    def _assert_inv_idx_05_transactions(
+        self,
+        indexer_a: "IndexerAsserter",
+        rich_a: "IndexerAsserter",
+        spec: IndexerQuerySpec,
+        allowed_divergences: Sequence[str],
+    ) -> None:
+        grouped_spec = IndexerQuerySpec(
+            {**spec.search_key, "group_by_transaction": True},
+            spec.order,
+            spec.limit,
+            "indexer",
+        )
+        txs_idx, tx_cur_idx = indexer_a.collect_all_pages_with_cursor(
+            "get_transactions", grouped_spec
+        )
+        txs_rich, tx_cur_rich = rich_a.collect_all_pages_with_cursor(
+            "get_transactions", grouped_spec
+        )
+        assert_dual_backend_parity(
+            {"objects": txs_idx, "last_cursor": tx_cur_idx} if not txs_idx else txs_idx,
+            (
+                {"objects": txs_rich, "last_cursor": tx_cur_rich}
+                if not txs_rich
+                else txs_rich
+            ),
+            mode="transactions_grouped",
+            allowed_divergences=allowed_divergences,
+        )
+        if spec.search_key.get("script_search_mode") == "exact":
+            assert [t["tx_hash"] for t in txs_idx] == [
+                t["tx_hash"] for t in txs_rich
+            ], "INV-IDX-05 exact grouped tx order mismatch"
+
+    def _assert_inv_idx_05_cells_and_capacity(
+        self,
+        indexer_a: "IndexerAsserter",
+        rich_a: "IndexerAsserter",
+        spec: IndexerQuerySpec,
+        allowed_divergences: Sequence[str],
+    ) -> None:
+        tips = (indexer_a.rpc.get_indexer_tip(), rich_a.rpc.get_indexer_tip())
+        assert_dual_backend_parity(tips[0], tips[1], mode="tip")
+
+        cells_idx, cur_idx = indexer_a.collect_all_pages_with_cursor("get_cells", spec)
+        cells_rich, cur_rich = rich_a.collect_all_pages_with_cursor("get_cells", spec)
+        with_data = spec.search_key.get("with_data", True)
+        is_exact = spec.search_key.get("script_search_mode") == "exact"
+        cell_mode = (
+            "cells_no_data"
+            if with_data is False
+            else ("cells_ordered" if is_exact else "cells")
+        )
+        assert_dual_backend_parity(
+            (
+                {"objects": cells_idx, "last_cursor": cur_idx}
+                if not cells_idx
+                else cells_idx
+            ),
+            (
+                {"objects": cells_rich, "last_cursor": cur_rich}
+                if not cells_rich
+                else cells_rich
+            ),
+            mode=cell_mode,
+            allowed_divergences=allowed_divergences,
+        )
+        if is_exact and with_data is False and "FIND-IDX-14" not in allowed_divergences:
+            assert (
+                cells_idx == cells_rich
+            ), "INV-IDX-05 exact with_data=False order mismatch"
+
+        caps = (
+            indexer_a.rpc.get_cells_capacity(spec.search_key),
+            rich_a.rpc.get_cells_capacity(spec.search_key),
+        )
+        self._assert_capacity_anchor(cells_idx, caps[0], tips[0], is_rich=False)
+        self._assert_capacity_anchor(cells_rich, caps[1], tips[1], is_rich=True)
+        assert_dual_backend_parity(
+            caps[0],
+            caps[1],
+            mode="capacity",
+            allowed_divergences=allowed_divergences,
+        )
+
     def assert_inv_idx_05_dual_backend_parity(
         self,
         peer_asserter: "IndexerAsserter",
         spec: IndexerQuerySpec,
-        allowed_divergences: Sequence[str] = ("FIND-IDX-01",),
+        allowed_divergences: Sequence[str] = (),
         check_transactions: bool = True,
     ) -> None:
         """Verify `INV-IDX-05`: RocksDB Indexer vs RichIndexer parity at same tip."""
@@ -1074,72 +1355,94 @@ class IndexerAsserter:
             if self.backend == "indexer"
             else (peer_asserter, self)
         )
-        assert_dual_backend_parity(
-            indexer_a.rpc.get_indexer_tip(),
-            rich_a.rpc.get_indexer_tip(),
-            mode="tip",
-        )
-        with_data = spec.search_key.get("with_data", True)
-        cell_mode = "cells" if with_data is not False else "cells_no_data"
-        assert_dual_backend_parity(
-            indexer_a.collect_all_pages("get_cells", spec),
-            rich_a.collect_all_pages("get_cells", spec),
-            mode=cell_mode,
-            allowed_divergences=allowed_divergences,
-        )
-        assert_dual_backend_parity(
-            indexer_a.rpc.get_cells_capacity(spec.search_key),
-            rich_a.rpc.get_cells_capacity(spec.search_key),
-            mode="capacity",
-            allowed_divergences=allowed_divergences,
+        self._assert_inv_idx_05_cells_and_capacity(
+            indexer_a, rich_a, spec, allowed_divergences
         )
         if check_transactions:
-            grouped_spec = IndexerQuerySpec(
-                {**spec.search_key, "group_by_transaction": True},
-                spec.order,
-                spec.limit,
-                "indexer",
+            self._assert_inv_idx_05_transactions(
+                indexer_a, rich_a, spec, allowed_divergences
             )
-            assert_dual_backend_parity(
-                indexer_a.collect_all_pages("get_transactions", grouped_spec),
-                rich_a.collect_all_pages("get_transactions", grouped_spec),
-                mode="transactions_grouped",
-                allowed_divergences=allowed_divergences,
-            )
+
+    def _assert_exact_asc_desc_reversal(
+        self,
+        method: str,
+        spec: IndexerQuerySpec,
+        full_by_order: Dict[str, List[Dict[str, Any]]],
+        oracle: Optional[ChainOracleState],
+    ) -> None:
+        full_asc, full_desc = full_by_order["asc"], full_by_order["desc"]
+        if method == "get_cells":
+            asc_pos = [
+                (
+                    int(c["block_number"], 16),
+                    int(c["tx_index"], 16),
+                    int(c["out_point"]["index"], 16),
+                )
+                for c in full_asc
+            ]
+            assert asc_pos == sorted(
+                asc_pos
+            ), "INV-IDX-06 exact asc cells not ascending"
+            assert full_desc == list(
+                reversed(full_asc)
+            ), "INV-IDX-06 exact get_cells desc order != reversed(asc)"
+            if oracle is not None:
+                exp_asc = oracle_query_cells(
+                    oracle, spec.search_key, order="asc", backend=self.backend
+                )
+                assert_cells_match_oracle(
+                    full_asc,
+                    exp_asc,
+                    with_data=spec.search_key.get("with_data", True) is not False,
+                    ordered=True,
+                )
+        elif bool(spec.search_key.get("group_by_transaction", False)):
+            asc_pos = [
+                (int(t["block_number"], 16), int(t["tx_index"], 16)) for t in full_asc
+            ]
+            assert asc_pos == sorted(
+                asc_pos
+            ), "INV-IDX-06 exact asc grouped txs not ascending"
+            assert len(full_desc) == len(
+                full_asc
+            ), "INV-IDX-06 grouped asc/desc len mismatch"
+            for desc_item, asc_item in zip(full_desc, reversed(full_asc)):
+                _assert_grouped_tx_equal(desc_item, asc_item)
 
     def assert_inv_idx_06_pagination_invariants(
         self,
         method: str,
         spec: IndexerQuerySpec,
         limits: Sequence[int] = (1, 2, 5),
+        oracle: Optional[ChainOracleState] = None,
     ) -> None:
-        """Verify `INV-IDX-06`: multi-limit pagination completeness and `asc`/`desc` reversal."""
-        full_asc = self.collect_all_pages(
-            method, IndexerQuerySpec(spec.search_key, "asc", 1000, self.backend)
+        """Verify `INV-IDX-06`: multi-limit `asc`/`desc` pagination, order, & reversal."""
+        grouped = method == "get_transactions" and bool(
+            spec.search_key.get("group_by_transaction", False)
         )
-        for page_limit in limits:
-            limit_hex = hex(page_limit)
-            assert_pagination_complete(
-                lambda cur, lim=limit_hex: getattr(self.rpc, method)(
-                    spec.search_key, "asc", lim, cur
-                ),
-                full_asc,
+        full_by_order: Dict[str, List[Dict[str, Any]]] = {}
+        for order in ("asc", "desc"):
+            full_items = self.collect_all_pages(
+                method, IndexerQuerySpec(spec.search_key, order, 1000, self.backend)
             )
+            full_by_order[order] = full_items
+            for page_limit in limits:
+                limit_hex = hex(page_limit)
+                assert_pagination_complete(
+                    lambda cur, lim=limit_hex, ord_dir=order: getattr(self.rpc, method)(
+                        spec.search_key, ord_dir, lim, cur
+                    ),
+                    full_items,
+                    page_options=PaginationCheckOptions(
+                        limit=page_limit,
+                        backend=self.backend,
+                        method=method,
+                        grouped=grouped,
+                        ordered=True,
+                    ),
+                )
         if spec.search_key.get("script_search_mode") == "exact":
-            full_desc = self.collect_all_pages(
-                method, IndexerQuerySpec(spec.search_key, "desc", 1000, self.backend)
-            )
-            grouped = method == "get_transactions" and bool(
-                spec.search_key.get("group_by_transaction", False)
-            )
-            if grouped:
-                assert [item["tx_hash"] for item in full_desc] == [
-                    item["tx_hash"] for item in reversed(full_asc)
-                ], "INV-IDX-06 exact grouped desc order != reversed(asc)"
-            elif method == "get_cells":
-                assert full_desc == list(
-                    reversed(full_asc)
-                ), "INV-IDX-06 exact get_cells desc order != reversed(asc)"
+            self._assert_exact_asc_desc_reversal(method, spec, full_by_order, oracle)
 
     def assert_inv_idx_07_recovery_matches_oracle(
         self,
@@ -1148,11 +1451,16 @@ class IndexerAsserter:
     ) -> ChainOracleState:
         """Verify `INV-IDX-07`: post-reorg/restart/reset state matches Chain Oracle."""
         tip = self.assert_inv_idx_01_tip()
+        tip_num = int(tip["block_number"], 16)
         if expected_tip_number is not None:
             assert (
-                int(tip["block_number"], 16) == expected_tip_number
+                tip_num == expected_tip_number
             ), f"INV-IDX-07 tip mismatch: {tip['block_number']} != {hex(expected_tip_number)}"
-        oracle = self.build_chain_oracle(max_height=int(tip["block_number"], 16))
+        oracle = self.build_chain_oracle(max_height=tip_num)
+        assert oracle.tip_number == tip_num and oracle.tip_hash == tip["block_hash"], (
+            f"INV-IDX-07 scanned chain tip ({oracle.tip_number}, {oracle.tip_hash}) "
+            f"!= confirmed indexer tip ({tip_num}, {tip['block_hash']})"
+        )
         for spec in specs:
             cells = self.assert_inv_idx_02_cells_and_capacity(oracle, spec)
             self.assert_inv_idx_04_live_cell_cross_check(cells)

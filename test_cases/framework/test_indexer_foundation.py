@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Foundation unit, adversarial mutation, and real-CKB smoke tests for Domain 3 (3.B.0).
 
 Deliberately carries ZERO `IDX-*` atomic point annotations (reserved for 3.B.1..3.B.7).
@@ -10,6 +11,7 @@ Verifies:
 from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
+import time
 from typing import Any, Dict, List
 from unittest.mock import Mock
 
@@ -18,11 +20,14 @@ import pytest
 from framework.helper.indexer_builder import (
     build_oracle_from_blocks,
     make_script,
+    scan_chain_oracle,
+    seed_all_ff_boundary_cells,
 )
 from framework.helper.tx_pool_builder import SHANNON_PER_CKB
 from framework.indexer_asserter import (
     IndexerAsserter,
     IndexerQuerySpec,
+    PaginationCheckOptions,
     assert_capacity_equals_sum,
     assert_cells_capacity_schema,
     assert_cells_match_oracle,
@@ -45,13 +50,15 @@ from framework.indexer_asserter import (
     oracle_query_cells,
     oracle_query_transactions,
 )
-from framework.light_fixture import assert_jsonrpc_error
+from framework.light_fixture import assert_jsonrpc_error, find_free_port
+from framework.rpc import RPCClient
 from test_cases.indexer_v2.conftest import (
     IndexerGoldenPair,
     IndexerLightNode,
     IndexerNodeSpec,
     create_indexer_golden_pair,
     indexer_light_node,
+    wait_for_indexer_tip,
 )
 
 pytestmark = [pytest.mark.foundation, pytest.mark.domain_indexer]
@@ -91,7 +98,11 @@ def _make_synthetic_blocks() -> List[Dict[str, Any]]:
     type_1 = make_script(_CODE_B, "type", "0x55aa")
     ckb = SHANNON_PER_CKB
     block0 = {
-        "header": {"number": "0x0", "hash": _BLK_H0},
+        "header": {
+            "number": "0x0",
+            "hash": _BLK_H0,
+            "parent_hash": "0x" + "00" * 32,
+        },
         "transactions": [
             {
                 "hash": _TX_H0,
@@ -113,7 +124,7 @@ def _make_synthetic_blocks() -> List[Dict[str, Any]]:
         ],
     }
     block1 = {
-        "header": {"number": "0x1", "hash": _BLK_H1},
+        "header": {"number": "0x1", "hash": _BLK_H1, "parent_hash": _BLK_H0},
         "transactions": [
             {
                 "hash": "0x" + "cb" * 32,
@@ -263,6 +274,20 @@ def test_unit_schema_validators_raise_assertion_error_not_key_or_type_error() ->
     assert_transactions_page_schema(
         {"objects": [], "last_cursor": "0x" + "00" * 12}, False, "rich_indexer"
     )
+    # B2: non-empty page with empty cursor "0x" must fail schema validation
+    with pytest.raises(AssertionError):
+        assert_cells_page_schema({"objects": [cell], "last_cursor": "0x"}, True)
+    valid_tx = {
+        "tx_hash": _TX_H1,
+        "block_number": "0x1",
+        "tx_index": "0x1",
+        "io_index": "0x0",
+        "io_type": "output",
+    }
+    with pytest.raises(AssertionError):
+        assert_transactions_page_schema(
+            {"objects": [valid_tx], "last_cursor": "0x"}, False
+        )
     with pytest.raises(AssertionError):
         assert_cells_capacity_schema({"capacity": "0x0"}, allow_null=False)
     with pytest.raises(AssertionError):
@@ -432,6 +457,31 @@ def test_unit_pagination_anti_loop_and_completeness() -> None:
     with pytest.raises(AssertionError, match="duplicate"):
         assert_pagination_complete(lambda cur: dup_pages[cur], [cell_0, cell_1])
 
+    # B2: out-of-order pagination, page > limit, and wrong RichIndexer cursor length fail
+    swapped_pages = {
+        None: {"objects": [cell_1, cell_0], "last_cursor": "0x01"},
+        "0x01": {"objects": [cell_2], "last_cursor": "0x02"},
+        "0x02": {"objects": [], "last_cursor": "0x"},
+    }
+    with pytest.raises(AssertionError, match="order mismatch"):
+        assert_pagination_complete(
+            lambda cur: swapped_pages[cur], [cell_0, cell_1, cell_2]
+        )
+    with pytest.raises(AssertionError, match="exceeded limit"):
+        assert_pagination_complete(
+            lambda cur: pages[cur],
+            [cell_0, cell_1, cell_2],
+            page_options=PaginationCheckOptions(limit=1),
+        )
+    with pytest.raises(AssertionError, match="expected 8 bytes"):
+        assert_pagination_complete(
+            lambda cur: pages[cur],
+            [cell_0, cell_1, cell_2],
+            page_options=PaginationCheckOptions(
+                limit=2, backend="rich_indexer", method="get_cells"
+            ),
+        )
+
     # Max-pages overflow -> must fail!
     counter = {"n": 0}
 
@@ -441,6 +491,299 @@ def test_unit_pagination_anti_loop_and_completeness() -> None:
 
     with pytest.raises(AssertionError, match="exceeded max_pages"):
         assert_pagination_complete(_never_ending, [cell_0], max_pages=3)
+
+    # B3: mixed-type key diff must raise AssertionError (not TypeError)
+    with pytest.raises(AssertionError, match="completeness mismatch"):
+        assert_pagination_complete(
+            lambda cur: pages[cur],
+            [cell_0, cell_1],
+            key_fn=lambda item: (
+                item["out_point"]["tx_hash"]
+                if item is cell_2
+                else (item["out_point"]["tx_hash"], item["out_point"]["index"])
+            ),
+        )
+
+
+def test_unit_b1_capacity_and_m1_ordering_regressions() -> None:
+    """Adversarial regressions for B1 capacity strictness and M1 asc/desc oracle order."""
+    blocks = _make_synthetic_blocks()
+    oracle = build_oracle_from_blocks(blocks)
+    exact_key = {
+        "script": make_script(_CODE_A, "type", "0xaa"),
+        "script_type": "lock",
+        "script_search_mode": "exact",
+    }
+    asc_cells = oracle_query_cells(oracle, exact_key, order="asc", backend="indexer")
+    desc_cells = oracle_query_cells(oracle, exact_key, order="desc", backend="indexer")
+    assert len(asc_cells) == 3 and desc_cells == list(reversed(asc_cells))
+
+    flipped_rpc = Mock()
+    flipped_rpc.get_cells.side_effect = lambda _k, order, _l, cur: (
+        {"objects": [], "last_cursor": "0x"}
+        if cur is not None
+        else {
+            "objects": desc_cells if order == "asc" else asc_cells,
+            "last_cursor": "0x01",
+        }
+    )
+    flipped_rpc.get_cells_capacity.return_value = {
+        "capacity": hex(sum(int(c["output"]["capacity"], 16) for c in asc_cells)),
+        "block_hash": _BLK_H1,
+        "block_number": "0x1",
+    }
+    flipped_asserter = IndexerAsserter(flipped_rpc, backend="indexer")
+    with pytest.raises(AssertionError, match="ordering mismatch"):
+        flipped_asserter.assert_inv_idx_02_cells_and_capacity(
+            oracle, IndexerQuerySpec(exact_key, "asc", 100, "indexer")
+        )
+    with pytest.raises(AssertionError, match="exceeded limit"):
+        flipped_asserter.assert_inv_idx_06_pagination_invariants(
+            "get_cells", IndexerQuerySpec(exact_key, "asc", 100, "indexer"), limits=(1,)
+        )
+    with pytest.raises(AssertionError, match="not ascending"):
+        flipped_asserter.assert_inv_idx_06_pagination_invariants(
+            "get_cells",
+            IndexerQuerySpec(exact_key, "asc", 100, "indexer"),
+            limits=(10,),
+        )
+
+    # B1: 7 non-empty cells with tampered 0x0/null capacity MUST fail INV-IDX-05
+    seven_cells = [
+        _make_sample_cell(_TX_H1, idx, (200 + idx * 10) * SHANNON_PER_CKB)
+        for idx in range(7)
+    ]
+    tip_val = {"block_hash": _BLK_H1, "block_number": "0x1"}
+    r_rpc, rich_rpc = Mock(), Mock()
+    r_rpc.get_indexer_tip.return_value = tip_val
+    rich_rpc.get_indexer_tip.return_value = tip_val
+    r_rpc.get_cells.side_effect = lambda _k, _o, _l, cur: (
+        {"objects": [], "last_cursor": "0x"}
+        if cur is not None
+        else {"objects": seven_cells, "last_cursor": "0xaa"}
+    )
+    rich_rpc.get_cells.side_effect = lambda _k, _o, _l, cur: (
+        {"objects": [], "last_cursor": "0x"}
+        if cur is not None
+        else {"objects": seven_cells, "last_cursor": "0x" + "01" * 8}
+    )
+    r_rpc.get_cells_capacity.return_value = {
+        "capacity": "0x0",
+        "block_hash": _BLK_H1,
+        "block_number": "0x1",
+    }
+    rich_rpc.get_cells_capacity.return_value = None
+    with pytest.raises(AssertionError, match="capacity sum mismatch"):
+        IndexerAsserter(r_rpc, "indexer").assert_inv_idx_05_dual_backend_parity(
+            IndexerAsserter(rich_rpc, "rich_indexer"),
+            IndexerQuerySpec(exact_key),
+            allowed_divergences=("FIND-IDX-01",),
+            check_transactions=False,
+        )
+
+    # B1: synced RichIndexer returning 0x0 on empty cells must fail INV-IDX-02
+    empty_rich = Mock()
+    empty_rich.get_cells.return_value = {"objects": [], "last_cursor": "0x"}
+    empty_rich.get_cells_capacity.return_value = {
+        "capacity": "0x0",
+        "block_hash": _BLK_H1,
+        "block_number": "0x1",
+    }
+    empty_key = {
+        "script": make_script(_CODE_B, "type", "0xdead"),
+        "script_type": "lock",
+    }
+    with pytest.raises(AssertionError, match="must return null"):
+        IndexerAsserter(
+            empty_rich, "rich_indexer"
+        ).assert_inv_idx_02_cells_and_capacity(
+            oracle, IndexerQuerySpec(empty_key, "asc", 100, "rich_indexer")
+        )
+
+
+def test_unit_b2_grouped_desc_and_m2_duplicate_group_regressions() -> None:
+    """Adversarial regressions for B2 grouped desc IO check and M2 duplicate tx_hash."""
+    exact_key = {
+        "script": make_script(_CODE_A, "type", "0xaa"),
+        "script_type": "lock",
+        "script_search_mode": "exact",
+    }
+    g_asc = [
+        {
+            "tx_hash": _TX_H1,
+            "block_number": "0x1",
+            "tx_index": "0x1",
+            "cells": [["input", "0x0"], ["output", "0x0"]],
+        }
+    ]
+    g_desc_missing_io = [
+        {
+            "tx_hash": _TX_H1,
+            "block_number": "0x1",
+            "tx_index": "0x1",
+            "cells": [["input", "0x0"]],
+        }
+    ]
+    tx_rpc = Mock()
+    tx_rpc.get_transactions.side_effect = lambda _k, order, _l, cur: (
+        {"objects": [], "last_cursor": "0x"}
+        if cur is not None
+        else {
+            "objects": g_asc if order == "asc" else g_desc_missing_io,
+            "last_cursor": "0x01",
+        }
+    )
+    with pytest.raises(AssertionError, match="Grouped tx mismatch"):
+        IndexerAsserter(tx_rpc, "indexer").assert_inv_idx_06_pagination_invariants(
+            "get_transactions",
+            IndexerQuerySpec({**exact_key, "group_by_transaction": True}),
+            limits=(1,),
+        )
+
+    split_rich = [
+        {
+            "tx_hash": _TX_H1,
+            "block_number": "0x1",
+            "tx_index": "0x1",
+            "cells": [["input", "0x0"]],
+        },
+        {
+            "tx_hash": _TX_H1,
+            "block_number": "0x1",
+            "tx_index": "0x1",
+            "cells": [["output", "0x0"]],
+        },
+    ]
+    with pytest.raises(AssertionError, match="duplicate tx_hash"):
+        assert_dual_backend_parity(g_asc, split_rich, mode="transactions_grouped")
+
+
+def test_unit_b3_malformed_and_m3_chain_integrity_regressions() -> None:
+    """Adversarial regressions for B3 AssertionError uniformity and M3 chain checks."""
+    blocks = _make_synthetic_blocks()
+    bad_rpc = Mock()
+    bad_rpc.get_tip_header.return_value = None
+    bad_asserter = IndexerAsserter(bad_rpc, "indexer")
+    with pytest.raises(AssertionError):
+        bad_asserter.assert_inv_idx_01_tip()
+    with pytest.raises(AssertionError):
+        bad_asserter.assert_inv_idx_04_live_cell_cross_check(None)  # type: ignore[arg-type]
+    with pytest.raises(AssertionError):
+        bad_asserter.assert_inv_idx_04_live_cell_cross_check([None])  # type: ignore[list-item]
+    with pytest.raises(AssertionError):
+        scan_chain_oracle(bad_rpc)
+
+    bad_rpc.get_tip_header.return_value = {"number": "0x0", "hash": _BLK_H0}
+    bad_rpc.get_block_by_number.return_value = None
+    with pytest.raises(AssertionError):
+        scan_chain_oracle(bad_rpc)
+
+    trunc_blocks = deepcopy(blocks)
+    trunc_blocks[0]["transactions"][0]["outputs_data"].pop()
+    with pytest.raises(AssertionError, match="outputs_data len"):
+        build_oracle_from_blocks(trunc_blocks)
+
+    broken_blocks = deepcopy(blocks)
+    broken_blocks[1]["header"]["parent_hash"] = "0x" + "ff" * 32
+    with pytest.raises(AssertionError, match="Broken chain link"):
+        build_oracle_from_blocks(broken_blocks)
+
+    mismatch_rpc = Mock()
+    mismatch_rpc.get_tip_header.return_value = {
+        "number": "0x1",
+        "hash": "0x" + "ee" * 32,
+    }
+    mismatch_rpc.get_indexer_tip.return_value = {
+        "block_number": "0x1",
+        "block_hash": "0x" + "ee" * 32,
+    }
+    mismatch_rpc.get_block_hash.return_value = "0x" + "ee" * 32
+    mismatch_rpc.get_block_by_number.side_effect = lambda h: blocks[int(h, 16)]
+    with pytest.raises(AssertionError, match="scanned chain tip"):
+        IndexerAsserter(
+            mismatch_rpc, "indexer"
+        ).assert_inv_idx_07_recovery_matches_oracle(specs=())
+    assert callable(seed_all_ff_boundary_cells)
+
+
+def test_unit_sqlite_conflict_and_restart_base_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # M5: two active nodes pointing to same custom SQLite path must fail fast
+    shared_db = str(tmp_path / "shared_rich.db")
+    node_a = IndexerLightNode(
+        IndexerNodeSpec(
+            backend="rich_indexer", name="conflict_a", rich_indexer_store=shared_db
+        )
+    )
+    node_b = IndexerLightNode(
+        IndexerNodeSpec(
+            backend="rich_indexer",
+            name="conflict_b",
+            extra_rich_indexer={"store": shared_db},
+        )
+    )
+    try:
+        node_a._claim_sqlite_path(  # pylint: disable=protected-access
+            shared_db, node_a.node.ckb_dir
+        )
+        with pytest.raises(ValueError, match="already in use"):
+            node_b._claim_sqlite_path(  # pylint: disable=protected-access
+                shared_db, node_b.node.ckb_dir
+            )
+        # Re-claiming by same owner (restart_in_place) is allowed
+        node_a._claim_sqlite_path(  # pylint: disable=protected-access
+            shared_db, node_a.node.ckb_dir
+        )
+    finally:
+        node_a.stop(clean=True)
+        node_b.stop(clean=True)
+
+    # After node_a stops with clean=True, node_c can claim the released path
+    node_c = IndexerLightNode(
+        IndexerNodeSpec(
+            backend="rich_indexer", name="conflict_c", rich_indexer_store=shared_db
+        )
+    )
+    try:
+        node_c._claim_sqlite_path(  # pylint: disable=protected-access
+            shared_db, node_c.node.ckb_dir
+        )
+    finally:
+        node_c.stop(clean=True)
+
+    # m1: restart_in_place cleans up launched child on BaseException
+    node_d = IndexerLightNode(IndexerNodeSpec(backend="indexer", name="restart_fail"))
+    fake_proc = Mock()
+    fake_proc.poll.return_value = None
+    fake_proc.terminate = Mock()
+    fake_proc.wait = Mock()
+    monkeypatch.setattr(
+        node_d,
+        "_launch_child",
+        lambda: setattr(node_d, "_process", fake_proc),
+    )
+    monkeypatch.setattr(
+        "test_cases.indexer_v2.conftest.wait_rpc_ready",
+        Mock(side_effect=KeyboardInterrupt("simulated sigint")),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        node_d.restart_in_place()
+    fake_proc.terminate.assert_called_once()
+    node_d.stop(clean=True)
+
+
+def test_unit_wait_for_indexer_tip_bounded_timeout_on_dead_port() -> None:
+    # M4: stopped/dead RPC endpoint must time out near 0.2s, never block 30s
+    dead_port = find_free_port("127.0.0.1")
+    dead_rpc = RPCClient(f"http://127.0.0.1:{dead_port}")
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        wait_for_indexer_tip(dead_rpc, 1, timeout=0.2)
+    elapsed = time.monotonic() - started
+    assert (
+        elapsed < 2.0
+    ), f"wait_for_indexer_tip blocked for {elapsed:.2f}s (expected ~0.2s)"
 
 
 def test_unit_node_spec_validation_and_sqlite_isolation() -> None:
@@ -629,7 +972,26 @@ def test_real_dual_backend_history_pagination_and_divergences(
     )
     idx_asserter.assert_inv_idx_05_dual_backend_parity(rich_asserter, hist_spec)
 
-    # INV-IDX-06: multi-limit pagination & asc/desc reversal on page_lock (7 live cells)
+    # M2: empty query INV-IDX-05 requires BOTH FIND-IDX-01 and FIND-IDX-06 explicitly
+    empty_spec = IndexerQuerySpec(
+        {
+            "script": make_script("0x" + "99" * 32, "type", "0xdead"),
+            "script_type": "lock",
+        }
+    )
+    with pytest.raises(AssertionError):
+        idx_asserter.assert_inv_idx_05_dual_backend_parity(rich_asserter, empty_spec)
+    with pytest.raises(AssertionError):
+        idx_asserter.assert_inv_idx_05_dual_backend_parity(
+            rich_asserter, empty_spec, allowed_divergences=("FIND-IDX-01",)
+        )
+    idx_asserter.assert_inv_idx_05_dual_backend_parity(
+        rich_asserter,
+        empty_spec,
+        allowed_divergences=("FIND-IDX-01", "FIND-IDX-06"),
+    )
+
+    # INV-IDX-06: multi-limit asc & desc pagination + oracle order check on page_lock
     page_spec = IndexerQuerySpec(
         {
             "script": matrix.locks["page_lock"],
@@ -638,17 +1000,27 @@ def test_real_dual_backend_history_pagination_and_divergences(
         }
     )
     idx_asserter.assert_inv_idx_06_pagination_invariants(
-        "get_cells", page_spec, (1, 2, 3, 10)
+        "get_cells", page_spec, (1, 2, 3, 10), oracle=pair.oracle
     )
     rich_asserter.assert_inv_idx_06_pagination_invariants(
-        "get_cells", page_spec, (1, 2, 3, 10)
+        "get_cells", page_spec, (1, 2, 3, 10), oracle=pair.oracle
+    )
+    idx_asserter.assert_inv_idx_06_pagination_invariants(
+        "get_transactions",
+        IndexerQuerySpec({**hist_spec.search_key, "group_by_transaction": True}),
+        (1, 2),
+    )
+    rich_asserter.assert_inv_idx_06_pagination_invariants(
+        "get_transactions",
+        IndexerQuerySpec(
+            {**hist_spec.search_key, "group_by_transaction": True},
+            backend="rich_indexer",
+        ),
+        (1, 2),
     )
 
     # Explicit FIND-IDX-01 on real nodes (zero-match capacity)
-    empty_key = {
-        "script": make_script("0x" + "99" * 32, "type", "0xdead"),
-        "script_type": "lock",
-    }
+    empty_key = empty_spec.search_key
     cap_idx = pair.indexer_rpc.get_cells_capacity(empty_key)
     cap_rich = pair.rich_rpc.get_cells_capacity(empty_key)
     assert cap_idx is not None and cap_idx["capacity"] == "0x0"

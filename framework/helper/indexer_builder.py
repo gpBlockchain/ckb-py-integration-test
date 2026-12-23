@@ -6,6 +6,7 @@ Reuses transaction, Molecule, secp256k1, and block primitives from
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import struct
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -32,6 +33,9 @@ OutPointKey = Tuple[str, int]
 
 TYPE_ID_CODE_HASH = "0x00000000000000000000000000000000000000000000000000545950455f4944"
 DEFAULT_TX_FEE = 10_000
+_HEX_UINT_RE = re.compile(r"\A0x(?:0|[1-9a-f][0-9a-f]*)\Z")
+_HEX_BYTES_RE = re.compile(r"\A0x(?:[0-9a-f]{2})*\Z")
+_H256_RE = re.compile(r"\A0x[0-9a-f]{64}\Z")
 
 __all__ = [
     "OutPointKey",
@@ -46,6 +50,7 @@ __all__ = [
     "make_script",
     "deploy_always_success",
     "seed_golden_cell_matrix",
+    "seed_all_ff_boundary_cells",
     "build_oracle_from_blocks",
     "scan_chain_oracle",
     "wait_until",
@@ -501,37 +506,133 @@ def seed_golden_cell_matrix(
     )
 
 
+def seed_all_ff_boundary_cells(
+    rpc: Any,
+    matrix: GoldenCellMatrix,
+    private_key: str = ACCOUNT_PRIVATE_1,
+) -> Tuple[Tuple[MatrixCellRecord, ...], InputCell]:
+    """Optional `FIND-IDX-05` helper seeding 3B/32B/33B all-`0xff` lock-arg cells."""
+    ckb = SHANNON_PER_CKB
+    type_code = matrix.contract.type_hash
+    specs = [
+        (
+            "ff_3",
+            OutputSpec(150 * ckb, make_script(type_code, "type", "0x" + "ff" * 3)),
+        ),
+        (
+            "ff_32",
+            OutputSpec(200 * ckb, make_script(type_code, "type", "0x" + "ff" * 32)),
+        ),
+        (
+            "ff_33",
+            OutputSpec(200 * ckb, make_script(type_code, "type", "0x" + "ff" * 33)),
+        ),
+    ]
+    deps = [matrix.dev_ctx.secp256k1_dep_group, matrix.contract.cell_dep]
+    tx_dict = _build_funded_tx(matrix.change_cell, specs, deps, private_key)
+    meta = _submit_and_commit(rpc, tx_dict)
+    records = tuple(_make_records(tx_dict, [lbl for lbl, _ in specs], meta))
+    return records, make_output_cell_input(tx_dict, len(specs))
+
+
+def _assert_oracle_uint(value: Any, label: str, max_bits: int = 64) -> int:
+    assert isinstance(value, str) and _HEX_UINT_RE.fullmatch(
+        value
+    ), f"{label}: invalid hex uint: {value!r}"
+    parsed = int(value, 16)
+    assert parsed <= (1 << max_bits) - 1, f"{label}: {value!r} exceeds u{max_bits}::MAX"
+    return parsed
+
+
+def _assert_oracle_h256(value: Any, label: str) -> str:
+    assert isinstance(value, str) and _H256_RE.fullmatch(
+        value
+    ), f"{label}: invalid H256: {value!r}"
+    return value
+
+
+def _assert_oracle_hex_bytes(value: Any, label: str) -> str:
+    assert isinstance(value, str) and _HEX_BYTES_RE.fullmatch(
+        value
+    ), f"{label}: invalid hex bytes: {value!r}"
+    return value
+
+
+def _apply_tx_inputs_to_oracle(
+    inputs: List[Any],
+    tx_ctx: Tuple[str, int, int],
+    all_outputs: Dict[OutPointKey, Tuple[Dict[str, Any], str]],
+    live_cells: Dict[OutPointKey, Dict[str, Any]],
+) -> List[TxHistoryRecord]:
+    tx_hash, block_num, tx_idx = tx_ctx
+    prefix = f"block[{block_num}].transactions[{tx_idx}]"
+    events: List[TxHistoryRecord] = []
+    for in_idx, cell_input in enumerate(inputs):
+        in_lbl = f"{prefix}.inputs[{in_idx}]"
+        assert isinstance(cell_input, dict), f"{in_lbl}: must be dict"
+        prev = cell_input.get("previous_output")
+        assert isinstance(prev, dict), f"{in_lbl}.previous_output: must be dict"
+        op_key = (
+            _assert_oracle_h256(
+                prev.get("tx_hash"), f"{in_lbl}.previous_output.tx_hash"
+            ),
+            _assert_oracle_uint(
+                prev.get("index"), f"{in_lbl}.previous_output.index", 32
+            ),
+        )
+        assert (
+            op_key in all_outputs
+        ), f"{in_lbl}: unknown previous_output {op_key} spent in tx {tx_hash}"
+        live_cells.pop(op_key, None)
+        events.append(
+            TxHistoryRecord(
+                tx_hash,
+                block_num,
+                tx_idx,
+                "input",
+                in_idx,
+                all_outputs[op_key][0],
+                all_outputs[op_key][1],
+            )
+        )
+    return events
+
+
 def _apply_tx_to_oracle(
     tx_obj: Dict[str, Any],
     block_tx_pos: Tuple[int, int],
     all_outputs: Dict[OutPointKey, Tuple[Dict[str, Any], str]],
     live_cells: Dict[OutPointKey, Dict[str, Any]],
 ) -> List[TxHistoryRecord]:
-    tx_hash = tx_obj["hash"].lower()
+    prefix = f"block[{block_tx_pos[0]}].transactions[{block_tx_pos[1]}]"
+    assert isinstance(tx_obj, dict), f"{prefix}: expected dict, got {tx_obj!r}"
+    tx_hash = _assert_oracle_h256(tx_obj.get("hash"), f"{prefix}.hash")
+    inputs = tx_obj.get("inputs")
+    outputs = tx_obj.get("outputs")
+    outputs_data = tx_obj.get("outputs_data")
+    assert isinstance(inputs, list), f"{prefix}.inputs must be list: {inputs!r}"
+    assert isinstance(outputs, list), f"{prefix}.outputs must be list: {outputs!r}"
+    assert isinstance(
+        outputs_data, list
+    ), f"{prefix}.outputs_data must be list: {outputs_data!r}"
+    assert len(outputs) == len(outputs_data), (
+        f"{prefix}: outputs len ({len(outputs)}) != "
+        f"outputs_data len ({len(outputs_data)})"
+    )
+
     events: List[TxHistoryRecord] = []
     if block_tx_pos[1] > 0:
-        for in_idx, cell_input in enumerate(tx_obj["inputs"]):
-            prev = cell_input["previous_output"]
-            op_key = (prev["tx_hash"].lower(), int(prev["index"], 16))
-            if op_key not in all_outputs:
-                raise RuntimeError(
-                    f"Unknown previous_output {op_key} spent in tx {tx_hash}"
-                )
-            live_cells.pop(op_key, None)
-            events.append(
-                TxHistoryRecord(
-                    tx_hash,
-                    block_tx_pos[0],
-                    block_tx_pos[1],
-                    "input",
-                    in_idx,
-                    all_outputs[op_key][0],
-                    all_outputs[op_key][1],
-                )
+        events.extend(
+            _apply_tx_inputs_to_oracle(
+                inputs,
+                (tx_hash, block_tx_pos[0], block_tx_pos[1]),
+                all_outputs,
+                live_cells,
             )
-    for out_idx, (out, data) in enumerate(
-        zip(tx_obj["outputs"], tx_obj["outputs_data"])
-    ):
+        )
+    for out_idx, (out, data) in enumerate(zip(outputs, outputs_data)):
+        assert isinstance(out, dict), f"{prefix}.outputs[{out_idx}]: must be dict"
+        _assert_oracle_hex_bytes(data, f"{prefix}.outputs_data[{out_idx}]")
         op_key = (tx_hash, out_idx)
         all_outputs[op_key] = (out, data)
         live_cells[op_key] = {
@@ -549,21 +650,58 @@ def _apply_tx_to_oracle(
     return events
 
 
+def _validate_block_header(
+    block: Any, expected_height: int, prev_hash: Optional[str]
+) -> Tuple[int, str, List[Any]]:
+    assert isinstance(
+        block, dict
+    ), f"blocks[{expected_height}]: expected dict, got {block!r}"
+    header = block.get("header")
+    assert isinstance(
+        header, dict
+    ), f"blocks[{expected_height}].header: expected dict, got {header!r}"
+    block_num = _assert_oracle_uint(
+        header.get("number"), f"blocks[{expected_height}].header.number", 64
+    )
+    assert block_num == expected_height, (
+        f"blocks[{expected_height}].header.number mismatch: "
+        f"got {block_num}, expected {expected_height}"
+    )
+    block_hash = _assert_oracle_h256(
+        header.get("hash"), f"blocks[{expected_height}].header.hash"
+    )
+    if prev_hash is not None:
+        parent_hash = _assert_oracle_h256(
+            header.get("parent_hash"), f"blocks[{expected_height}].header.parent_hash"
+        )
+        assert parent_hash == prev_hash, (
+            f"Broken chain link at height {expected_height}: "
+            f"parent_hash={parent_hash} != prev_hash={prev_hash}"
+        )
+    txs = block.get("transactions")
+    assert isinstance(
+        txs, list
+    ), f"blocks[{expected_height}].transactions: expected list, got {txs!r}"
+    return block_num, block_hash, txs
+
+
 def build_oracle_from_blocks(
     blocks: Sequence[Dict[str, Any]],
     pool_consumed: Sequence[OutPointKey] = (),
 ) -> ChainOracleState:
     """Reconstruct complete live UTXOs and tx history purely from block dicts."""
-    if not blocks:
-        raise ValueError("blocks must not be empty")
+    assert (
+        isinstance(blocks, (list, tuple)) and len(blocks) > 0
+    ), f"blocks must be a non-empty list/tuple, got {blocks!r}"
     all_outputs: Dict[OutPointKey, Tuple[Dict[str, Any], str]] = {}
     live_cells: Dict[OutPointKey, Dict[str, Any]] = {}
     tx_history: List[TxHistoryRecord] = []
     tip_number, tip_hash = 0, ""
-    for block in blocks:
-        tip_number = int(block["header"]["number"], 16)
-        tip_hash = block["header"]["hash"].lower()
-        for tx_idx, tx_obj in enumerate(block["transactions"]):
+    prev_hash: Optional[str] = None
+    for height, block in enumerate(blocks):
+        tip_number, tip_hash, txs = _validate_block_header(block, height, prev_hash)
+        prev_hash = tip_hash
+        for tx_idx, tx_obj in enumerate(txs):
             tx_history.extend(
                 _apply_tx_to_oracle(
                     tx_obj, (tip_number, tx_idx), all_outputs, live_cells
@@ -581,16 +719,41 @@ def build_oracle_from_blocks(
 def _collect_pool_consumed_inputs(rpc: Any) -> Tuple[OutPointKey, ...]:
     """Collect all input OutPoints currently consumed by pending/proposed pool txs."""
     raw_pool = rpc.get_raw_tx_pool(False)
+    assert isinstance(
+        raw_pool, dict
+    ), f"get_raw_tx_pool(False) returned non-dict: {raw_pool!r}"
     consumed: List[OutPointKey] = []
     for bucket in ("pending", "proposed"):
-        for tx_hash in raw_pool.get(bucket, []):
+        hashes = raw_pool.get(bucket, [])
+        assert isinstance(hashes, list), f"raw_pool.{bucket} must be list: {hashes!r}"
+        for tx_hash in hashes:
             tx_resp = rpc.get_transaction(tx_hash, "0x2", False)
-            tx_obj = tx_resp.get("transaction") if isinstance(tx_resp, dict) else None
+            assert isinstance(
+                tx_resp, dict
+            ), f"get_transaction({tx_hash}) returned non-dict: {tx_resp!r}"
+            tx_obj = tx_resp.get("transaction")
             if not isinstance(tx_obj, dict):
                 continue
-            for cell_input in tx_obj.get("inputs", []):
-                prev = cell_input["previous_output"]
-                consumed.append((prev["tx_hash"].lower(), int(prev["index"], 16)))
+            inputs = tx_obj.get("inputs", [])
+            assert isinstance(inputs, list), f"pool tx {tx_hash} inputs must be list"
+            for in_idx, cell_input in enumerate(inputs):
+                assert isinstance(
+                    cell_input, dict
+                ), f"pool tx {tx_hash} inputs[{in_idx}] must be dict"
+                prev = cell_input.get("previous_output")
+                assert isinstance(
+                    prev, dict
+                ), f"pool tx {tx_hash} inputs[{in_idx}].previous_output must be dict"
+                consumed.append(
+                    (
+                        _assert_oracle_h256(
+                            prev.get("tx_hash"), f"pool_in[{in_idx}].tx_hash"
+                        ),
+                        _assert_oracle_uint(
+                            prev.get("index"), f"pool_in[{in_idx}].index", 32
+                        ),
+                    )
+                )
     return tuple(consumed)
 
 
@@ -600,14 +763,27 @@ def scan_chain_oracle(
     include_tx_pool: bool = False,
 ) -> ChainOracleState:
     """Scan blocks `0..=tip` via Chain RPC only (zero circular indexer self-proof)."""
-    target_height = (
-        int(rpc.get_tip_header()["number"], 16) if max_height is None else max_height
-    )
+    if max_height is None:
+        tip_header = rpc.get_tip_header()
+        assert isinstance(
+            tip_header, dict
+        ), f"get_tip_header returned non-dict: {tip_header!r}"
+        target_height = _assert_oracle_uint(
+            tip_header.get("number"), "tip_header.number", 64
+        )
+    else:
+        assert (
+            not isinstance(max_height, bool)
+            and isinstance(max_height, int)
+            and max_height >= 0
+        ), f"max_height must be non-negative int, got {max_height!r}"
+        target_height = max_height
     blocks: List[Dict[str, Any]] = []
     for height in range(target_height + 1):
         block = rpc.get_block_by_number(hex(height))
-        if block is None:
-            raise RuntimeError(f"get_block_by_number({hex(height)}) returned None")
+        assert isinstance(
+            block, dict
+        ), f"get_block_by_number({hex(height)}) returned invalid block: {block!r}"
         blocks.append(block)
     pool_consumed = _collect_pool_consumed_inputs(rpc) if include_tx_pool else ()
     return build_oracle_from_blocks(blocks, pool_consumed=pool_consumed)
