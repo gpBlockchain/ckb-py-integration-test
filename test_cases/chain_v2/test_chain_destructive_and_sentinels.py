@@ -2014,7 +2014,8 @@ class TestFreezerSixInOneSentinels:
         h_tx = freezer_env.tx_block_hash
         n_tx_hex = hex(freezer_env.tx_block_number)
 
-        # (a) Warm-cache FIND-CH-01: silently corrupted block with transactions == [].
+        # (a) Warm-cache FIND-CH-01: silently corrupted block with transactions == [],
+        # while unpacked header and recomputed header hash match pre-freeze block identically.
         warm_hex = assert_jsonrpc_result(freezer_env.warm_cache_v0_response)
         assert isinstance(warm_hex, str) and warm_hex.startswith("0x")
         warm_unpacked = unpack_block(bytes.fromhex(warm_hex[2:]))
@@ -2022,7 +2023,8 @@ class TestFreezerSixInOneSentinels:
             f"Expected FIND-CH-01 warm-cache empty transactions, "
             f"got {len(warm_unpacked['transactions'])} txs"
         )
-        assert warm_unpacked["header"]["number"] == n_tx_hex
+        assert warm_unpacked["header"] == freezer_env.pre_freeze_tx_block_v2["header"]
+        assert calc_header_hash(warm_unpacked["header"]) == h_tx
 
         # (b) Cold-cache FIND-CH-01: get_block(v=0) -> null; get_block_by_number(v=0) -> -201.
         cold_by_hash = client.call_full("get_block", [h_tx, "0x0", False])
@@ -2142,10 +2144,10 @@ class TestFreezerSixInOneSentinels:
         ]
 
         tip_hash = client.get_tip_header()["hash"]
-        dao_max = client.calculate_dao_maximum_withdraw(
+        dao_max_int = ChainAsserter(client).assert_inv_chain_09_dao_withdraw(
             {"tx_hash": freezer_env.dao_tx_hash, "index": "0x0"}, tip_hash
         )
-        assert assert_wire_hex_uint(dao_max, "frozen_dao_max_withdraw") > 0
+        assert dao_max_int > 0
 
         # 2. FINAL STEP: trigger FIND-CH-02 panic on get_block_economic_state(frozen).
         log_offset = len(freezer_env.sentinel.read_log())
@@ -2168,12 +2170,15 @@ class TestFreezerSixInOneSentinels:
         except requests.exceptions.RequestException:
             panicked = True
         assert panicked
+        panic_event_re = re.compile(
+            r"panicked at[^\n]*(?:target cellbase exist|\n\s*target cellbase exist)",
+            re.IGNORECASE,
+        )
         wait_until(
-            lambda: (
-                "panicked at" in freezer_env.sentinel.read_log()[log_offset:].lower()
-                and "cellbase" in freezer_env.sentinel.read_log()[log_offset:].lower()
+            lambda: bool(
+                panic_event_re.search(freezer_env.sentinel.read_log()[log_offset:])
             ),
             timeout=5.0,
             interval=0.05,
-            desc="FIND-CH-02 get_cellbase panic logged in node.log",
+            desc="FIND-CH-02 single-event get_cellbase panic logged in node.log",
         )

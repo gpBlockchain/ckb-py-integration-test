@@ -1576,7 +1576,13 @@ def _assert_side_chain_pollutes_column_epoch(
     assert rpc_b.get_tip_block_number() == 7
     assert rpc_b.get_current_epoch() == ep1_b
     polluted_ep1 = assert_epoch_view_schema(rpc_b.get_epoch_by_number("0x1"))
-    assert polluted_ep1["compact_target"] == hex(exp_ct1)
+    expected_side_ep1 = {
+        "number": "0x1",
+        "start_number": "0x4",
+        "length": hex(exp_l1),
+        "compact_target": hex(exp_ct1),
+    }
+    assert polluted_ep1 == expected_side_ep1
     assert polluted_ep1 != rpc_b.get_current_epoch()
 
 
@@ -1697,6 +1703,7 @@ def test_shorter_higher_difficulty_and_cross_epoch_reorg_dirty_epoch_index(
 class _TruncateRichState:  # pylint: disable=too-many-instance-attributes
     hash_9: str
     old_hashes: Dict[int, str]
+    old_blocks_v2: Dict[int, Dict[str, Any]]
     old_block_10_payload: Dict[str, Any]
     c_old: InputCell
     tx_spend_hash: str
@@ -1704,6 +1711,7 @@ class _TruncateRichState:  # pylint: disable=too-many-instance-attributes
     w_proof_spend: Dict[str, Any]
     dep_pre_hash: str
     dep_post_hash: str
+    expected_dao_pre_15: int
     reject_tx_hash: str
     ep1_before: Dict[str, Any]
 
@@ -1753,15 +1761,24 @@ def _stage_pool_pending_reject_orphan(
 def _warm_cache_and_collect_pre_truncate(
     rpc_b: Any, tx_spend_hash: str, dep_pre_hash: str
 ) -> Tuple[
-    Dict[int, str], Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, Any]
+    Dict[int, str],
+    Dict[int, Dict[str, Any]],
+    Dict[str, Any],
+    Dict[str, Any],
+    Dict[str, Any],
+    Dict[str, Any],
+    int,
 ]:
     old_hashes = {h: rpc_b.get_block_hash(hex(h)) for h in range(10, 21)}
+    old_blocks_v2: Dict[int, Dict[str, Any]] = {}
     for h_num, blk_h in old_hashes.items():
-        assert_block_view_schema(rpc_b.get_block(blk_h, "0x2", False), blk_h)
+        blk_v2 = assert_block_view_schema(rpc_b.get_block(blk_h, "0x2", False), blk_h)
+        assert len(blk_v2["transactions"]) >= 1
+        old_blocks_v2[h_num] = blk_v2
         assert_header_view_schema(rpc_b.get_header(blk_h, "0x1"), blk_h)
         assert_block_filter_schema(rpc_b.get_block_filter(blk_h))
         assert rpc_b.get_block_by_number(hex(h_num), "0x2", False) is not None
-    old_blk10 = _strip_block_for_submit(rpc_b.get_block(old_hashes[10], "0x2", False))
+    old_blk10 = _strip_block_for_submit(old_blocks_v2[10])
     asserter_b = ChainAsserter(rpc_b)
     spend_blk_h = rpc_b.get_transaction(tx_spend_hash)["tx_status"]["block_hash"]
     proof_spend, w_proof_spend = asserter_b.assert_inv_chain_07_merkle_proofs(
@@ -1770,11 +1787,19 @@ def _warm_cache_and_collect_pre_truncate(
     assert_economic_state_schema(
         rpc_b.get_block_economic_state(rpc_b.get_block_hash("0x1"))
     )
-    asserter_b.assert_inv_chain_09_dao_withdraw(
+    expected_dao_pre_15 = asserter_b.assert_inv_chain_09_dao_withdraw(
         {"tx_hash": dep_pre_hash, "index": "0x0"}, old_hashes[15]
     )
     ep1_before = assert_epoch_view_schema(rpc_b.get_epoch_by_number("0x1"))
-    return old_hashes, old_blk10, proof_spend, w_proof_spend, ep1_before
+    return (
+        old_hashes,
+        old_blocks_v2,
+        old_blk10,
+        proof_spend,
+        w_proof_spend,
+        ep1_before,
+        expected_dao_pre_15,
+    )
 
 
 def _stage_truncate_rich_state(node_a: CkbNode, node_b: CkbNode) -> _TruncateRichState:
@@ -1827,15 +1852,17 @@ def _stage_truncate_rich_state(node_a: CkbNode, node_b: CkbNode) -> _TruncateRic
     return _TruncateRichState(
         hash_9=hash_9,
         old_hashes=cached[0],
-        old_block_10_payload=cached[1],
+        old_blocks_v2=cached[1],
+        old_block_10_payload=cached[2],
         c_old=c_old,
         tx_spend_hash=tx_spend_h,
-        proof_spend=cached[2],
-        w_proof_spend=cached[3],
+        proof_spend=cached[3],
+        w_proof_spend=cached[4],
         dep_pre_hash=dep_pre_h,
         dep_post_hash=dep_post_h,
+        expected_dao_pre_15=cached[6],
         reject_tx_hash=reject_h,
-        ep1_before=cached[4],
+        ep1_before=cached[5],
     )
 
 
@@ -1854,7 +1881,9 @@ def _assert_post_truncate_height9(rpc_b: Any, state: _TruncateRichState) -> None
         assert rpc_b.get_header(old_h, "0x1") is None
         assert rpc_b.get_block_filter(old_h) is None
         assert rpc_b.get_block_median_time(old_h) is None
-        assert rpc_b.get_fork_block(old_h, "0x2") is not None
+        fork_blk = assert_block_view_schema(rpc_b.get_fork_block(old_h, "0x2"), old_h)
+        assert fork_blk == state.old_blocks_v2[h_num]
+        assert len(fork_blk["transactions"]) >= 1
 
     # CPD-ST-05: LiveCell resurrection/disappearance, proof/econ/DAO checks.
     assert (
@@ -1893,14 +1922,18 @@ def _assert_post_truncate_height9(rpc_b: Any, state: _TruncateRichState) -> None
         -32602,
         "invalid out_point",
     )
-    # FIND-CH-04 + FIND-CH-11 sentinel: truncated header still in DB -> calc_dao passes!
+    # FIND-CH-04 + FIND-CH-11 sentinel: truncated header still in DB -> calc_dao passes
+    # and matches the exact independent pre-truncate oracle amount (not 0x0 or stale).
     res_trunc_dao = assert_jsonrpc_result(
         rpc_b.call_full(
             "calculate_dao_maximum_withdraw",
             [{"tx_hash": state.dep_pre_hash, "index": "0x0"}, state.old_hashes[15]],
         )
     )
-    assert_wire_hex_uint(res_trunc_dao, "truncated_header_dao_withdraw")
+    actual_trunc_dao = assert_wire_hex_uint(
+        res_trunc_dao, "truncated_header_dao_withdraw"
+    )
+    assert actual_trunc_dao == state.expected_dao_pre_15 and actual_trunc_dao > 0
 
     # CES-ST-02 & CMM-OUT-18: epoch/IBD latch, partial pool reset & Indexer stall at 20.
     assert int(rpc_b.get_current_epoch()["number"], 16) == 0

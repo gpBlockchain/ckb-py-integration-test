@@ -2319,15 +2319,33 @@ def _verify_rfc0043_signal_and_oracle(client: RPCClient) -> None:
         assert (
             (ver_word & 0xE0000000) == 0 and (ver_word & (1 << 1)) != 0
         ) is expect_sig
-        mine_block_pure(
+        blk_hash = mine_block_pure(
             client, PureBlockBuildOptions(cellbase_witness_message=msg_bytes)
         )
+        blk = client.get_block(blk_hash, "0x2", False)
+        _, onchain_msg = unpack_cellbase_witness(
+            bytes.fromhex(blk["transactions"][0]["witnesses"][0][2:])
+        )
+        assert onchain_msg == msg_bytes
+        assert struct.unpack_from("<I", onchain_msg, 0)[0] == ver_word
     # Cross a full 10-epoch period with mixed versionbits messages.
     for ep_step in range(10):
         vb_msg = build_versionbits_message(signal_bits=(1,) if ep_step % 2 == 0 else ())
-        mine_block_pure(client, PureBlockBuildOptions(cellbase_witness_message=vb_msg))
+        blk_hash = mine_block_pure(
+            client, PureBlockBuildOptions(cellbase_witness_message=vb_msg)
+        )
+        blk = client.get_block(blk_hash, "0x2", False)
+        _, onchain_msg = unpack_cellbase_witness(
+            bytes.fromhex(blk["transactions"][0]["witnesses"][0][2:])
+        )
+        assert onchain_msg == vb_msg
 
+    tip_hdr = client.get_tip_header("0x1")
+    cur_ep = client.get_current_epoch()
+    assert int(tip_hdr["number"], 16) >= 13
     dep_info = assert_deployments_info_schema(client.get_deployments_info())
+    assert dep_info["hash"] == tip_hdr["hash"]
+    assert dep_info["epoch"] == cur_ep["number"]
     lc_dep = dep_info["deployments"]["light_client"]
     assert lc_dep["state"] == "active" and lc_dep["since"] == "0x0"
 

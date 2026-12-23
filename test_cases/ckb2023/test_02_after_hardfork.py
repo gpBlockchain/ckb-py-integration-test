@@ -59,7 +59,7 @@ class TestAfterHardFork(CkbTest):
         consensus_response = self.cluster.ckb_nodes[0].getClient().get_consensus()
         # current epoch <  consensus epoch .length
         assert int(
-            current_epoch_result["number"].replace("0x", "")
+            current_epoch_result["number"], 16
         ) >= get_epoch_number_by_consensus_response(consensus_response, "0048")
 
     def test_01_0048_block_version_0x(self):
