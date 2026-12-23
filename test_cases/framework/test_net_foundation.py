@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Foundation unit tests, template checks & real CKB dual-node smoke for Domain 4 (4.B.0).
 
 Covers:
@@ -16,6 +17,8 @@ Note: Deliberately does NOT carry any `NET-*` business atomic IDs (reserved for 
 from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
+import threading
+import time
 from typing import Any, Dict, List
 from unittest.mock import Mock
 
@@ -23,6 +26,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 import pytest
 import toml
 
+from framework.light_fixture import find_free_port
 from framework.net_asserter import (
     ACTIVE_PROTOCOLS,
     DEFAULT_TIME_QUANTILES,
@@ -33,6 +37,8 @@ from framework.net_asserter import (
     NULL_H256,
     SYNC_PROTOCOL_ID,
     U64_MAX,
+    NetAsserter,
+    NetSnapshot,
     QuotaSpec,
     SyncOracleSpec,
     assert_ban_double_add_formula,
@@ -54,8 +60,10 @@ from framework.net_asserter import (
     assert_sync_state_schema,
     select_dialable_p2p_address,
 )
+from framework.rpc import RPCClient
 from framework.util import get_ckb_configs, get_project_root, to_json, to_remove_str
 from test_cases.net_v2.conftest import (
+    ManagedNetNode,
     NetDualNodes,
     NetNodeFactory,
     NetNodeSpec,
@@ -67,6 +75,7 @@ from test_cases.net_v2.conftest import (
     wait_peer_count,
     wait_peer_ping_rtt,
     wait_sync_tip,
+    wait_until,
 )
 
 pytestmark = [pytest.mark.foundation, pytest.mark.domain_net]
@@ -238,6 +247,8 @@ def test_wire_validators_strict_fullmatch_and_errors():
     for bad_peer in (
         "",
         "Qm123",
+        _PEER_A[:-1],
+        "1" * 46,
         "0" * 46,
         _PEER_A + "\n",
         f" {_PEER_A}",
@@ -248,13 +259,26 @@ def test_wire_validators_strict_fullmatch_and_errors():
         with pytest.raises(AssertionError):
             assert_peer_id(bad_peer)
 
+    # Valid Identity multihash (0x00, len=4, b"test") -> "1T3V55X"
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    ident_num, ident_chars = int.from_bytes(b"\x04test", "big"), []
+    while ident_num:
+        ident_num, rem = divmod(ident_num, 58)
+        ident_chars.append(alphabet[rem])
+    identity_peer_id = "1" + "".join(reversed(ident_chars))
+    assert assert_peer_id(identity_peer_id) == identity_peer_id
+
     for bad_ma in (
         "",
         "127.0.0.1:8115",
         "/ip4/127.0.0.1/tcp/8115/",
         "/ip4/127.0.0.1/tcp/0",
         "/ip4/127.0.0.1/tcp/70000",
+        "/ip4/127.0.0.1/tcp/" + "9" * 5000,
         "/ip4/999.0.0.1/tcp/8115",
+        "/ip6/fe80::1%eth0/tcp/8115",
+        "/onion3/" + "a" * 56 + ":99999",
+        f"/ip4/127.0.0.1/tcp/8115/p2p/{_PEER_A[:-1]}",
         f"/ip4/127.0.0.1/tcp/8115/p2p/{_PEER_A}\n",
         "/unknown/123",
         "/ip4/127.0.0.1/tcp",
@@ -263,6 +287,8 @@ def test_wire_validators_strict_fullmatch_and_errors():
     ):
         with pytest.raises(AssertionError):
             assert_multiaddr(bad_ma)
+
+    assert assert_multiaddr("/onion3/" + "a" * 56 + ":8115")
 
     with pytest.raises(AssertionError):
         assert_multiaddr("/ip4/127.0.0.1/tcp/8115", require_p2p=True)
@@ -273,6 +299,8 @@ def test_wire_validators_strict_fullmatch_and_errors():
         " 192.0.2.1 ",
         "192.0.2.1/33",
         "2001:db8::1/129",
+        "fe80::1%eth0",
+        "fe80::1%eth0/128",
         "192.0.2.1/+24",
         "localhost",
         123,
@@ -336,9 +364,27 @@ def test_assert_local_node_info_positive_and_mutations():
     ]
     mutations.append(missing_sync)
 
+    wrong_proto_name = deepcopy(valid)
+    for proto in wrong_proto_name["protocols"]:
+        if int(proto["id"], 16) == SYNC_PROTOCOL_ID:
+            proto["name"] = "/ckb/not_syn"
+    mutations.append(wrong_proto_name)
+
+    empty_addrs = deepcopy(valid)
+    empty_addrs["addresses"] = []
+    mutations.append(empty_addrs)
+
+    non_str_extra_key = deepcopy(valid)
+    non_str_extra_key[123] = "non-str-key"
+    mutations.append(non_str_extra_key)
+
     for mutated in mutations:
         with pytest.raises(AssertionError):
             assert_local_node_info(mutated)
+
+    assert (
+        assert_local_node_info(empty_addrs, allow_empty_addresses=True) is empty_addrs
+    )
 
     with pytest.raises(AssertionError):
         assert_local_node_info(valid, expected_active=False)
@@ -412,6 +458,80 @@ def test_assert_peers_consistent_symmetry_and_mutations():
     half_null_peer["sync_state"]["best_known_header_hash"] = None
     with pytest.raises(AssertionError):
         assert_remote_node_schema(half_null_peer)
+
+
+def test_pair_snapshot_null_empty_addr_and_handshake_version_modes():
+    """Verify M3 double-None snapshot, M7 empty remote addresses, and N2 handshake version."""
+    info_a = _make_local_info(node_id=_PEER_A, port=18115, connections=1)
+    info_b = _make_local_info(node_id=_PEER_B, port=18116, connections=1)
+    peers_a = [_make_remote_peer(node_id=_PEER_B, is_outbound=True, port=18116)]
+    peers_b = [_make_remote_peer(node_id=_PEER_A, is_outbound=False, port=18115)]
+
+    # Empty remote addresses rejected by default, allowed with explicit opt-in (M7)
+    empty_remote_addrs = deepcopy(peers_a[0])
+    empty_remote_addrs["addresses"] = []
+    with pytest.raises(AssertionError):
+        assert_remote_node_schema(empty_remote_addrs)
+    assert assert_remote_node_schema(empty_remote_addrs, allow_empty_addresses=True)
+
+    # Steady state rejects "unknown" version; handshake opt-in allows it (N2)
+    unknown_ver_peer = deepcopy(peers_a[0])
+    unknown_ver_peer["version"] = "unknown"
+    with pytest.raises(AssertionError):
+        assert_remote_node_schema(unknown_ver_peer)
+    assert assert_remote_node_schema(unknown_ver_peer, allow_unknown_version=True)
+
+    # Explicit None pair args & double-None snapshot must fail with AssertionError (M3)
+    with pytest.raises(AssertionError):
+        assert_peers_consistent_with_local_info(
+            info_a, peers_a, peer_local_info=None, peer_peers=None
+        )
+    asserter = NetAsserter(Mock())
+    tip_hdr = {"number": "0x5", "hash": _TIP_HASH, "timestamp": "0x18e00000000"}
+    valid_snap_a = NetSnapshot(
+        local_info=info_a,
+        peers=peers_a,
+        banned=[],
+        sync_state=_make_sync_state(),
+        tip_header=tip_hdr,
+        tip_number=5,
+        blockchain_info={"is_initial_block_download": False},
+    )
+    none_snap_b: Any = NetSnapshot(
+        local_info=None,  # type: ignore[arg-type]
+        peers=None,  # type: ignore[arg-type]
+        banned=[],
+        sync_state=_make_sync_state(),
+        tip_header={},
+        tip_number=0,
+        blockchain_info=None,
+    )
+    with pytest.raises(AssertionError):
+        asserter.assert_inv_net_01_pair(valid_snap_a, none_snap_b)
+
+    unknown_snap_a = NetSnapshot(
+        local_info=info_a,
+        peers=[unknown_ver_peer],
+        banned=[],
+        sync_state=_make_sync_state(),
+        tip_header=tip_hdr,
+        tip_number=5,
+        blockchain_info={"is_initial_block_download": False},
+    )
+    valid_snap_b = NetSnapshot(
+        local_info=info_b,
+        peers=peers_b,
+        banned=[],
+        sync_state=_make_sync_state(),
+        tip_header=tip_hdr,
+        tip_number=5,
+        blockchain_info={"is_initial_block_download": False},
+    )
+    with pytest.raises(AssertionError):
+        asserter.assert_inv_net_01_pair(unknown_snap_a, valid_snap_b)
+    asserter.assert_inv_net_01_pair(
+        unknown_snap_a, valid_snap_b, allow_unknown_version=True
+    )
 
 
 def test_banned_assertions_and_double_add_formula():
@@ -512,9 +632,33 @@ def test_sync_state_consistent_and_mutations():
             rpc, isolated_st, spec=SyncOracleSpec(expect_p2p_synced=True)
         )
 
+    # Missing required blockchain_info evidence must fail with AssertionError (M5)
+    none_bc_rpc = _make_mock_rpc(tip_num=5, tip_hash=_TIP_HASH, ibd=False)
+    none_bc_rpc.get_blockchain_info.return_value = None
+    with pytest.raises(AssertionError, match="blockchain_info"):
+        assert_sync_state_consistent(none_bc_rpc, sync_st)
+    assert_sync_state_consistent(
+        none_bc_rpc, sync_st, spec=SyncOracleSpec(check_blockchain_info=False)
+    )
+    snap_missing_bc = NetSnapshot(
+        local_info=_make_local_info(),
+        peers=[],
+        banned=[],
+        sync_state=sync_st,
+        tip_header={"number": "0x5", "hash": _TIP_HASH, "timestamp": "0x18e00000000"},
+        tip_number=5,
+        blockchain_info=None,
+    )
+    asserter = NetAsserter(Mock())
+    with pytest.raises(AssertionError, match="blockchain_info"):
+        asserter.assert_inv_net_04_sync(snap_missing_bc)
+    asserter.assert_inv_net_04_sync(
+        snap_missing_bc, SyncOracleSpec(check_blockchain_info=False)
+    )
+
 
 def test_inv_net_03_05_07_helpers_and_select_dialable_p2p_address():
-    # INV-NET-03: active state & preserved peers
+    # INV-NET-03: active state & preserved peers (M5 missing peers & N1 unhashable IDs)
     info_paused = _make_local_info(node_id=_PEER_A, connections=1, active=False)
     peers = [_make_remote_peer(node_id=_PEER_B, is_outbound=True)]
     assert_network_active_state(
@@ -524,8 +668,17 @@ def test_inv_net_03_05_07_helpers_and_select_dialable_p2p_address():
         assert_network_active_state(
             info_paused, False, expected_peer_ids=[_PEER_C], peers=peers
         )
+    with pytest.raises(AssertionError, match="peers"):
+        assert_network_active_state(info_paused, False, expected_peer_ids=[_PEER_B])
+    with pytest.raises(AssertionError):
+        assert_network_active_state(
+            info_paused,
+            False,
+            expected_peer_ids=[["unhashable"]],  # type: ignore[list-item]
+            peers=peers,
+        )
 
-    # INV-NET-05: quota enforcement
+    # INV-NET-05: quota enforcement & strict BlockRelayOnly separation (M4)
     assert_quota_and_protocols(
         info_paused,
         peers,
@@ -537,8 +690,35 @@ def test_inv_net_03_05_07_helpers_and_select_dialable_p2p_address():
             peers,
             QuotaSpec(max_peers=1, max_outbound_peers=0, disable_block_relay_only=True),
         )
+    info_two_in = _make_local_info(node_id=_PEER_A, connections=2)
+    two_normal_inbound = [
+        _make_remote_peer(node_id=_PEER_B, is_outbound=False, with_discovery=True),
+        _make_remote_peer(node_id=_PEER_C, is_outbound=False, with_discovery=True),
+    ]
+    with pytest.raises(AssertionError, match="normal non-whitelist inbound"):
+        assert_quota_and_protocols(
+            info_two_in,
+            two_normal_inbound,
+            QuotaSpec(
+                max_peers=2, max_outbound_peers=1, disable_block_relay_only=False
+            ),
+        )
+    one_in_one_br = [
+        _make_remote_peer(node_id=_PEER_B, is_outbound=False, with_discovery=True),
+        _make_remote_peer(node_id=_PEER_C, is_outbound=False, with_discovery=False),
+    ]
+    assert_quota_and_protocols(
+        info_two_in,
+        one_in_one_br,
+        QuotaSpec(
+            max_peers=2,
+            max_outbound_peers=1,
+            disable_block_relay_only=False,
+            block_relay_node_ids=(_PEER_C,),
+        ),
+    )
 
-    # INV-NET-07: disabled Net error & cross-transport parity
+    # INV-NET-07: disabled Net error & strict JSON cross-transport parity (M6)
     disabled_resp = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -549,12 +729,34 @@ def test_inv_net_03_05_07_helpers_and_select_dialable_p2p_address():
     }
     assert assert_net_disabled_error(disabled_resp)["code"] == -4
     assert_cross_transport_equal(disabled_resp, deepcopy(disabled_resp))
-    with pytest.raises(AssertionError):
-        assert_net_disabled_error(
-            {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602}}
-        )
-    with pytest.raises(AssertionError):
-        assert_cross_transport_equal({"result": "0x1"}, {"result": "0x2"})
+    for bad_disabled in (
+        {"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "x"}},
+        {"jsonrpc": "2.0", "id": 1, "error": {"code": -4.0, "message": "module `Net`"}},
+        {"jsonrpc": "2.0", "id": 1, "error": {"code": True, "message": "module `Net`"}},
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": None,
+            "error": {"code": -4, "message": "module `Net`"},
+        },
+    ):
+        with pytest.raises(AssertionError):
+            assert_net_disabled_error(bad_disabled)
+    for bad_pair in (
+        ({"result": "0x1"}, {"result": "0x2"}),
+        ({"result": {"active": True}}, {"result": {"active": 1}}),
+        ({"error": {}}, {"error": {}}),
+        (
+            {"error": {"code": -4.0, "message": "m"}},
+            {"error": {"code": -4.0, "message": "m"}},
+        ),
+        (
+            {"result": None, "error": {"code": -1, "message": "m"}},
+            {"result": None, "error": {"code": -1, "message": "m"}},
+        ),
+    ):
+        with pytest.raises(AssertionError):
+            assert_cross_transport_equal(bad_pair[0], bad_pair[1])
 
     # select_dialable_p2p_address skips non-loopback addresses[0] and handles WS / fallback
     mixed_info = {
@@ -601,7 +803,76 @@ def test_inv_net_03_05_07_helpers_and_select_dialable_p2p_address():
 
 
 # ---------------------------------------------------------------------------
-# 2. Template backward-compatibility & optional variable tests (v200 & v210)
+# 2. Conftest deadline & startup-cleanup regression tests (B2, M1)
+# ---------------------------------------------------------------------------
+
+
+def test_wait_until_and_polling_enforce_strict_monotonic_deadline():
+    # Late truthy predicate after deadline must still raise TimeoutError (M1)
+    waiter = threading.Event()
+
+    def _late_true() -> bool:
+        waiter.wait(0.08)
+        return True
+
+    with pytest.raises(TimeoutError, match="after deadline"):
+        wait_until(_late_true, timeout=0.03, interval=0.01, desc="late predicate")
+
+    # Unreachable RPCClient must fail within timeout without 2s retry sleep (M1)
+    unused_port = find_free_port()
+    dead_client = RPCClient(f"http://127.0.0.1:{unused_port}")
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        wait_peer_count(dead_client, 1, timeout=0.12)
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.8, f"wait_peer_count overshot 0.12s deadline: {elapsed:.3f}s"
+
+
+@pytest.mark.parametrize(
+    "exc_cls",
+    [KeyboardInterrupt, RuntimeError],
+)
+def test_factory_cleans_up_on_interrupt_after_start(
+    monkeypatch: pytest.MonkeyPatch, exc_cls: type
+):
+    """Verify zero leak window between `managed.start()` and `ExitStack` registration (B2)."""
+    stopped_calls: List[bool] = []
+    fake_node = Mock()
+    fake_node.getClient.return_value = Mock()
+
+    class _FakeLightDevNode:
+        def __init__(self, options: Any = None) -> None:
+            self.options = options
+            self.started = False
+
+        def start(self, keep_logs_on_error: bool = False) -> Any:
+            del keep_logs_on_error
+            self.started = True
+            return fake_node
+
+        def stop(self, save_logs: bool = False, clean: bool = True) -> None:
+            del save_logs
+            stopped_calls.append(clean)
+
+    def _boom_init(self: Any, managed: Any, node: Any) -> None:
+        del self, managed, node
+        raise exc_cls("injected failure right after managed.start()")
+
+    monkeypatch.setattr("test_cases.net_v2.conftest.LightDevNode", _FakeLightDevNode)
+    monkeypatch.setattr(ManagedNetNode, "__init__", _boom_init)
+
+    with pytest.raises(exc_cls, match="injected failure"):
+        with ExitStack() as stack:
+            factory = NetNodeFactory(stack=stack)
+            factory.create(NetNodeSpec(name="leak_window_unit"))
+
+    assert stopped_calls == [
+        True
+    ], f"Expected clean stop after post-start failure: {stopped_calls}"
+
+
+# ---------------------------------------------------------------------------
+# 3. Template backward-compatibility & optional variable tests (v200 & v210)
 # ---------------------------------------------------------------------------
 
 
@@ -898,16 +1169,26 @@ def test_real_ckb_custom_factory_network_config_restart_and_alt_chain(
         ban_entry = wait_banned_contains(base_node, "127.0.0.1", timeout=15.0)
         assert "not on the same network" in ban_entry["ban_reason"]
 
-        # Verify connect_pair/disconnect_pair helpers work with ManagedNetNode
+        # Verify connect_pair/disconnect_pair helpers work with ManagedNetNode (B1):
+        # pre-mine peer_c out of IBD so base_node syncs stably instead of hitting
+        # CKB's `outbound in ibd` auto-disconnect between two 0-block nodes.
         peer_c = factory.create(
             NetNodeSpec(
                 name="net_found_chain_c",
+                premine_blocks=3,
                 ckb_config_overrides={"ckb_network_connect_outbound_interval_secs": 0},
             )
         )
+        peer_c_tip_hash = peer_c.client.get_tip_header()["hash"]
         assert base_node.client.clear_banned_addresses() is None
         connect_pair(base_node, peer_c)
+        wait_sync_tip(base_node, 3, expected_hash=peer_c_tip_hash)
+        base_node.asserter.assert_inv_net_01_pair(
+            base_node.asserter.capture(), peer_c.asserter.capture()
+        )
         disconnect_pair(base_node, peer_c)
+        wait_peer_count(base_node, 0)
+        wait_peer_count(peer_c, 0)
 
     # Confirm temp directories are completely cleaned on ExitStack exit
     assert not Path(custom.ckb_dir).exists()

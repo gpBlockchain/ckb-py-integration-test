@@ -102,11 +102,15 @@ SYNC_STATE_KEYS = frozenset(
 
 _HEX_UINT_RE = re.compile(r"\A0x(?:0|[1-9a-f][0-9a-f]*)\Z")
 _HEX_H256_RE = re.compile(r"\A0x[0-9a-f]{64}\Z")
-_PEER_ID_RE = re.compile(r"\A[1-9A-HJ-NP-Za-km-z]{24,68}\Z")
+_BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_BASE58_INDEX = {ch: idx for idx, ch in enumerate(_BASE58_ALPHABET)}
+_PEER_ID_RE = re.compile(r"\A[1-9A-HJ-NP-Za-km-z]{4,100}\Z")
 _NO_WHITESPACE_RE = re.compile(r"\A\S+\Z")
 _DECIMAL_UINT_RE = re.compile(r"\A(?:0|[1-9][0-9]*)\Z")
+_PORT_UINT_RE = re.compile(r"\A[1-9][0-9]{0,4}\Z")
 _DNS_HOST_RE = re.compile(r"\A[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\Z")
-_ONION3_RE = re.compile(r"\A[a-z2-7]{56}:[1-9][0-9]{0,4}\Z")
+_ONION3_RE = re.compile(r"\A([a-z2-7]{56}):([1-9][0-9]{0,4})\Z")
+_UNSET: Any = object()
 
 _VALUELESS_MULTIADDR_PROTOS = frozenset(
     {"ws", "wss", "tls", "quic", "quic-v1", "p2p-circuit"}
@@ -206,6 +210,7 @@ class QuotaSpec:
     max_outbound_peers: int
     disable_block_relay_only: bool = False
     whitelist_node_ids: Tuple[str, ...] = ()
+    block_relay_node_ids: Tuple[str, ...] = ()
     require_mandatory_protocols: bool = True
 
 
@@ -213,6 +218,13 @@ def _assert_bool(value: Any, field_name: str) -> bool:
     assert isinstance(
         value, bool
     ), f"{field_name}: expected bool, got {type(value).__name__}: {value!r}"
+    return value
+
+
+def _assert_strict_int(value: Any, field_name: str) -> int:
+    assert isinstance(value, int) and not isinstance(
+        value, bool
+    ), f"{field_name}: expected strict int, got {type(value).__name__}: {value!r}"
     return value
 
 
@@ -229,10 +241,19 @@ def _assert_exact_keys(obj: Any, expected: frozenset, label: str) -> Dict[str, A
     ), f"{label}: expected dict, got {type(obj).__name__}: {obj!r}"
     keys = set(obj.keys())
     assert keys == expected, (
-        f"{label}: key set mismatch; missing={sorted(expected - keys)}, "
-        f"extra={sorted(keys - expected)}"
+        f"{label}: key set mismatch; missing={sorted(expected - keys, key=repr)}, "
+        f"extra={sorted(keys - expected, key=repr)}"
     )
     return obj
+
+
+def _b58decode_strict(text: str) -> bytes:
+    num = 0
+    for char in text:
+        num = num * 58 + _BASE58_INDEX[char]
+    pad = len(text) - len(text.lstrip("1"))
+    raw = num.to_bytes((num.bit_length() + 7) // 8, "big") if num else b""
+    return b"\x00" * pad + raw
 
 
 def assert_hex_uint(value: Any, field_name: str = "uint", max_bits: int = 64) -> int:
@@ -255,15 +276,29 @@ def assert_hex_h256(value: Any, field_name: str = "h256") -> str:
 
 
 def assert_peer_id(value: Any, field_name: str = "node_id") -> str:
-    """Validate strict Base58btc Tentacle `PeerId` string."""
+    """Validate strict Base58btc Tentacle/libp2p multihash `PeerId` string."""
     assert isinstance(value, str) and _PEER_ID_RE.fullmatch(
         value
     ), f"{field_name}: invalid Base58btc PeerId: {value!r}"
+    raw = _b58decode_strict(value)
+    assert len(raw) >= 2, f"{field_name}: PeerId multihash too short: {value!r}"
+    code, digest_len = raw[0], raw[1]
+    valid_sha256 = code == 0x12 and digest_len == 32 and len(raw) == 34
+    valid_identity = (
+        code == 0x00 and 1 <= digest_len <= 42 and len(raw) == 2 + digest_len
+    )
+    assert valid_sha256 or valid_identity, (
+        f"{field_name}: invalid PeerId multihash (code={hex(code)}, "
+        f"digest_len={digest_len}, total={len(raw)}): {value!r}"
+    )
     return value
 
 
 def _validate_multiaddr_value(proto: str, val: str, field_name: str) -> Optional[str]:
     if proto in _IP_MULTIADDR_PROTOS:
+        assert (
+            "%" not in val
+        ), f"{field_name}: IPv6 zone scope '%' not allowed in {val!r}"
         try:
             if proto == "ip4":
                 ipaddress.IPv4Address(val)
@@ -275,7 +310,7 @@ def _validate_multiaddr_value(proto: str, val: str, field_name: str) -> Optional
             ) from exc
         return None
     if proto in _PORT_MULTIADDR_PROTOS:
-        assert _DECIMAL_UINT_RE.fullmatch(
+        assert _PORT_UINT_RE.fullmatch(
             val
         ), f"{field_name}: invalid {proto} port {val!r}"
         port = int(val)
@@ -289,7 +324,12 @@ def _validate_multiaddr_value(proto: str, val: str, field_name: str) -> Optional
     if proto in _PEER_MULTIADDR_PROTOS:
         return assert_peer_id(val, f"{field_name}./{proto}")
     if proto == "onion3":
-        assert _ONION3_RE.fullmatch(val), f"{field_name}: invalid onion3 value {val!r}"
+        match = _ONION3_RE.fullmatch(val)
+        assert match is not None, f"{field_name}: invalid onion3 value {val!r}"
+        onion_port = int(match.group(2))
+        assert (
+            1 <= onion_port <= 65535
+        ), f"{field_name}: onion3 port out of range: {onion_port}"
         return None
     raise AssertionError(f"{field_name}: unsupported multiaddr protocol /{proto}")
 
@@ -355,6 +395,9 @@ def assert_cidr_or_ip(
     assert isinstance(value, str) and _NO_WHITESPACE_RE.fullmatch(
         value
     ), f"{field_name}: IP/CIDR must be non-empty str without whitespace: {value!r}"
+    assert (
+        "%" not in value
+    ), f"{field_name}: IPv6 zone scope '%' is not allowed by CKB: {value!r}"
     if "/" in value:
         parts = value.split("/")
         assert len(parts) == 2, f"{field_name}: malformed CIDR {value!r}"
@@ -405,6 +448,11 @@ def _assert_local_protocols(protocols: Any) -> Dict[int, Dict[str, Any]]:
             proto_id not in by_id
         ), f"Duplicate protocol id {hex(proto_id)} in local_node_info"
         _assert_non_empty_str(proto["name"], f"{label}.name")
+        if proto_id in ACTIVE_PROTOCOLS:
+            assert proto["name"] == ACTIVE_PROTOCOLS[proto_id], (
+                f"{label}: protocol {hex(proto_id)} name mismatch: "
+                f"got {proto['name']!r}, expected {ACTIVE_PROTOCOLS[proto_id]!r}"
+            )
         versions = proto["support_versions"]
         assert (
             isinstance(versions, list) and versions
@@ -426,6 +474,7 @@ def assert_local_node_info(
     expected_active: Optional[bool] = None,
     expected_connections: Optional[int] = None,
     check_score_one: bool = True,
+    allow_empty_addresses: bool = False,
 ) -> Dict[str, Any]:
     """Validate `local_node_info` exact 6-key schema, encoding, protocols, and caps."""
     _assert_exact_keys(info, LOCAL_NODE_KEYS, "local_node_info")
@@ -448,6 +497,8 @@ def assert_local_node_info(
     assert isinstance(
         addresses, list
     ), f"local_node_info.addresses must be list, got {type(addresses).__name__}"
+    if not allow_empty_addresses:
+        assert addresses, "local_node_info.addresses must not be empty"
     assert (
         len(addresses) <= MAX_LOCAL_ADDRS
     ), f"local_node_info.addresses exceeded MAX_LOCAL_ADDRS ({MAX_LOCAL_ADDRS}): {len(addresses)}"
@@ -484,11 +535,20 @@ def _assert_peer_sync_state(sync_state: Any, label: str) -> None:
         assert_hex_uint(sync_state[count_key], f"{label}.{count_key}")
 
 
-def assert_remote_node_schema(peer: Any) -> Dict[str, Any]:
+def assert_remote_node_schema(
+    peer: Any,
+    *,
+    allow_empty_addresses: bool = False,
+    allow_unknown_version: bool = False,
+) -> Dict[str, Any]:
     """Validate a single `get_peers()` `RemoteNode` element (exact 8 keys)."""
     _assert_exact_keys(peer, REMOTE_NODE_KEYS, "remote_node")
-    _assert_non_empty_str(peer["version"], "remote_node.version")
+    version = _assert_non_empty_str(peer["version"], "remote_node.version")
     node_id = assert_peer_id(peer["node_id"], "remote_node.node_id")
+    if not allow_unknown_version:
+        assert (
+            version != "unknown"
+        ), f"remote_node[{node_id}].version must not be 'unknown' in steady state"
     _assert_bool(peer["is_outbound"], "remote_node.is_outbound")
     assert_hex_uint(peer["connected_duration"], "remote_node.connected_duration")
     if peer["last_ping_duration"] is not None:
@@ -496,6 +556,8 @@ def assert_remote_node_schema(peer: Any) -> Dict[str, Any]:
 
     addresses = peer["addresses"]
     assert isinstance(addresses, list), "remote_node.addresses must be list"
+    if not allow_empty_addresses:
+        assert addresses, f"remote_node[{node_id}].addresses must not be empty"
     seen_addrs = set()
     for idx, entry in enumerate(addresses):
         addr = _assert_node_address_entry(
@@ -530,7 +592,10 @@ def assert_remote_node_schema(peer: Any) -> Dict[str, Any]:
 
 
 def _index_peers_by_node_id(
-    local_info: Dict[str, Any], peers: Any
+    local_info: Any,
+    peers: Any,
+    *,
+    allow_unknown_version: bool = False,
 ) -> Dict[str, Dict[str, Any]]:
     assert_local_node_info(local_info)
     assert isinstance(
@@ -539,7 +604,7 @@ def _index_peers_by_node_id(
     local_id = local_info["node_id"]
     by_id: Dict[str, Dict[str, Any]] = {}
     for peer in peers:
-        assert_remote_node_schema(peer)
+        assert_remote_node_schema(peer, allow_unknown_version=allow_unknown_version)
         pid = peer["node_id"]
         assert pid != local_id, f"Self-connection detected in get_peers(): {pid}"
         assert pid not in by_id, f"Duplicate peer node_id in get_peers(): {pid}"
@@ -552,43 +617,32 @@ def _index_peers_by_node_id(
     return by_id
 
 
-def assert_peers_consistent_with_local_info(
-    local_info: Any,
-    peers: Any,
-    *,
-    peer_local_info: Any = None,
-    peer_peers: Any = None,
-    is_block_relay_only: bool = False,
+def _assert_pair_edges_consistent(
+    local_a: Dict[str, Any],
+    by_id_a: Dict[str, Dict[str, Any]],
+    local_b: Dict[str, Any],
+    by_id_b: Dict[str, Dict[str, Any]],
+    flags: Tuple[bool, bool],
 ) -> None:
-    """Verify `INV-NET-01`: `connections == len(peers)` and optional pair symmetry."""
-    by_id_a = _index_peers_by_node_id(local_info, peers)
-    if peer_local_info is None and peer_peers is None:
-        return
-    assert (
-        peer_local_info is not None and peer_peers is not None
-    ), "Both peer_local_info and peer_peers must be provided for symmetry checks"
-    by_id_b = _index_peers_by_node_id(peer_local_info, peer_peers)
-
-    id_a = local_info["node_id"]
-    id_b = peer_local_info["node_id"]
+    is_block_relay_only, allow_unknown_version = flags
+    id_a, id_b = local_a["node_id"], local_b["node_id"]
     assert (
         id_b in by_id_a
     ), f"INV-NET-01: node A ({id_a}) does not see node B ({id_b}) in peers"
     assert (
         id_a in by_id_b
     ), f"INV-NET-01: node B ({id_b}) does not see node A ({id_a}) in peers"
-    peer_ab = by_id_a[id_b]
-    peer_ba = by_id_b[id_a]
+    peer_ab, peer_ba = by_id_a[id_b], by_id_b[id_a]
 
-    if peer_ab["version"] != "unknown":
-        assert peer_ab["version"] == peer_local_info["version"], (
+    if not allow_unknown_version or peer_ab["version"] != "unknown":
+        assert peer_ab["version"] == local_b["version"], (
             f"INV-NET-01 version mismatch on A->B: "
-            f"{peer_ab['version']!r} != {peer_local_info['version']!r}"
+            f"{peer_ab['version']!r} != {local_b['version']!r}"
         )
-    if peer_ba["version"] != "unknown":
-        assert peer_ba["version"] == local_info["version"], (
+    if not allow_unknown_version or peer_ba["version"] != "unknown":
+        assert peer_ba["version"] == local_a["version"], (
             f"INV-NET-01 version mismatch on B->A: "
-            f"{peer_ba['version']!r} != {local_info['version']!r}"
+            f"{peer_ba['version']!r} != {local_a['version']!r}"
         )
 
     if is_block_relay_only:
@@ -605,6 +659,30 @@ def assert_peers_consistent_with_local_info(
             "INV-NET-01 direction symmetry broken: expected opposite is_outbound flags, "
             f"got A->B={peer_ab['is_outbound']!r}, B->A={peer_ba['is_outbound']!r}"
         )
+
+
+def assert_peers_consistent_with_local_info(
+    local_info: Any,
+    peers: Any,
+    *,
+    peer_local_info: Any = _UNSET,
+    peer_peers: Any = _UNSET,
+    is_block_relay_only: bool = False,
+) -> None:
+    """Verify `INV-NET-01`: `connections == len(peers)` and optional pair symmetry."""
+    by_id_a = _index_peers_by_node_id(local_info, peers)
+    if peer_local_info is _UNSET and peer_peers is _UNSET:
+        return
+    assert (
+        peer_local_info is not _UNSET and peer_peers is not _UNSET
+    ), "Both peer_local_info and peer_peers must be provided for symmetry checks"
+    assert (
+        peer_local_info is not None and peer_peers is not None
+    ), "peer_local_info and peer_peers must not be None for symmetry checks"
+    by_id_b = _index_peers_by_node_id(peer_local_info, peer_peers)
+    _assert_pair_edges_consistent(
+        local_info, by_id_a, peer_local_info, by_id_b, (is_block_relay_only, False)
+    )
 
 
 def assert_banned_addr_schema(entry: Any) -> Dict[str, Any]:
@@ -780,10 +858,13 @@ def _reconcile_sync_state_values(
         quantiles[0] <= quantiles[1] <= quantiles[2]
     ), f"INV-NET-04: quantile order violated: {quantiles}"
 
-    if bc_info is not None:
+    if spec.check_blockchain_info:
+        assert (
+            bc_info is not None
+        ), "INV-NET-04: blockchain_info is required when check_blockchain_info=True"
         assert (
             isinstance(bc_info, dict) and "is_initial_block_download" in bc_info
-        ), f"get_blockchain_info() malformed: {bc_info!r}"
+        ), f"get_blockchain_info() malformed (missing is_initial_block_download): {bc_info!r}"
         bc_ibd = _assert_bool(
             bc_info["is_initial_block_download"],
             "blockchain_info.is_initial_block_download",
@@ -899,6 +980,9 @@ def assert_sync_state_consistent(
     """Reconcile `sync_state` against `get_tip_header`, `get_tip_block_number`, & `blockchain`."""
     assert_sync_state_schema(sync_state)
     effective_spec = spec or SyncOracleSpec()
+    assert hasattr(
+        rpc, "get_tip_header"
+    ), f"INV-NET-04: rpc object missing get_tip_header: {rpc!r}"
     tip_info = _parse_tip_header(rpc.get_tip_header())
     if hasattr(rpc, "get_tip_block_number"):
         rpc_tip_num = _parse_tip_number_from_rpc(rpc.get_tip_block_number())
@@ -906,13 +990,33 @@ def assert_sync_state_consistent(
             f"INV-NET-04: get_tip_block_number ({rpc_tip_num}) != "
             f"get_tip_header.number ({tip_info[0]})"
         )
-    bc_info = (
-        rpc.get_blockchain_info() if effective_spec.check_blockchain_info else None
-    )
+    bc_info = None
+    if effective_spec.check_blockchain_info:
+        assert hasattr(
+            rpc, "get_blockchain_info"
+        ), f"INV-NET-04: rpc object missing get_blockchain_info: {rpc!r}"
+        bc_info = rpc.get_blockchain_info()
     _reconcile_sync_state_values(sync_state, tip_info, bc_info, effective_spec)
     if peers is not None:
         _reconcile_peers_with_sync_state(peers, sync_state, effective_spec)
     return sync_state
+
+
+def _validate_peer_id_iterable(raw_ids: Any, field_name: str) -> List[str]:
+    assert not isinstance(
+        raw_ids, (str, bytes)
+    ), f"{field_name} must be an iterable of peer IDs, not {type(raw_ids).__name__}"
+    try:
+        items = list(raw_ids)
+    except TypeError as exc:
+        raise AssertionError(f"{field_name} must be iterable: {raw_ids!r}") from exc
+    validated: List[str] = []
+    for idx, item in enumerate(items):
+        assert (
+            isinstance(item, str) and item
+        ), f"{field_name}[{idx}] must be non-empty str, got {item!r}"
+        validated.append(item)
+    return validated
 
 
 def assert_network_active_state(
@@ -924,14 +1028,24 @@ def assert_network_active_state(
 ) -> None:
     """Verify `INV-NET-03` active flag and optionally preserved peer connections."""
     assert_local_node_info(local_info, expected_active=expected_active)
-    if peers is not None:
+    if expected_peer_ids is not None:
+        assert (
+            peers is not None
+        ), "INV-NET-03: peers must be provided when expected_peer_ids is specified"
+        expected_set = set(
+            _validate_peer_id_iterable(expected_peer_ids, "expected_peer_ids")
+        )
         by_id = _index_peers_by_node_id(local_info, peers)
-        if expected_peer_ids is not None:
-            expected_set = set(expected_peer_ids)
-            assert expected_set.issubset(by_id.keys()), (
-                f"INV-NET-03: expected preserved peers {sorted(expected_set)}, "
-                f"got {sorted(by_id.keys())}"
-            )
+        assert expected_set.issubset(by_id.keys()), (
+            f"INV-NET-03: expected preserved peers {sorted(expected_set)}, "
+            f"got {sorted(by_id.keys())}"
+        )
+    elif peers is not None:
+        _index_peers_by_node_id(local_info, peers)
+
+
+def _peer_has_discovery(peer: Dict[str, Any]) -> bool:
+    return any(int(p["id"], 16) == DISCOVERY_PROTOCOL_ID for p in peer["protocols"])
 
 
 def assert_quota_and_protocols(
@@ -940,7 +1054,14 @@ def assert_quota_and_protocols(
     """Verify `INV-NET-05`: non-whitelist inbound/outbound quotas & mandatory protocols."""
     assert_local_node_info(local_info)
     by_id = _index_peers_by_node_id(local_info, peers)
-    wl_ids = set(quota_spec.whitelist_node_ids)
+    wl_ids = set(
+        _validate_peer_id_iterable(quota_spec.whitelist_node_ids, "whitelist_node_ids")
+    )
+    br_ids = set(
+        _validate_peer_id_iterable(
+            quota_spec.block_relay_node_ids, "block_relay_node_ids"
+        )
+    )
     non_wl_peers = [peer for pid, peer in by_id.items() if pid not in wl_ids]
 
     outbound_peers = [p for p in non_wl_peers if p["is_outbound"]]
@@ -950,9 +1071,34 @@ def assert_quota_and_protocols(
         0 if quota_spec.disable_block_relay_only else MAX_OUTBOUND_BLOCK_RELAY
     )
 
+    local_has_discovery = any(
+        int(p["id"], 16) == DISCOVERY_PROTOCOL_ID for p in local_info["protocols"]
+    )
+    for pid in br_ids & set(by_id):
+        assert (
+            not quota_spec.disable_block_relay_only
+        ), f"INV-NET-05: BlockRelayOnly peer {pid} present while disabled"
+        assert (
+            by_id[pid]["is_outbound"] is False
+        ), f"INV-NET-05: BlockRelayOnly peer {pid} must report is_outbound=False"
+        assert not _peer_has_discovery(
+            by_id[pid]
+        ), f"INV-NET-05: BlockRelayOnly peer {pid} must not negotiate Discovery"
+
+    normal_inbound = [
+        p
+        for p in non_outbound_peers
+        if p["node_id"] not in br_ids
+        and (_peer_has_discovery(p) or not local_has_discovery)
+    ]
+
     assert len(outbound_peers) <= quota_spec.max_outbound_peers, (
         f"INV-NET-05: non-whitelist outbound peers ({len(outbound_peers)}) > "
         f"max_outbound_peers ({quota_spec.max_outbound_peers})"
+    )
+    assert len(normal_inbound) <= max_inbound, (
+        f"INV-NET-05: normal non-whitelist inbound peers ({len(normal_inbound)}) > "
+        f"max_inbound ({max_inbound})"
     )
     assert len(non_wl_peers) <= quota_spec.max_peers + extra_block_relay, (
         f"INV-NET-05: non-whitelist total peers ({len(non_wl_peers)}) > "
@@ -964,48 +1110,80 @@ def assert_quota_and_protocols(
     )
 
 
+def _validate_jsonrpc_response(resp: Any, label: str) -> Tuple[str, Any]:
+    assert isinstance(
+        resp, dict
+    ), f"{label}: JSON-RPC response must be dict, got {type(resp).__name__}: {resp!r}"
+    has_result = "result" in resp
+    has_error = "error" in resp
+    assert (
+        has_result != has_error
+    ), f"{label}: response must have exactly one of 'result' or 'error': {resp!r}"
+    if has_error:
+        err = resp["error"]
+        assert isinstance(
+            err, dict
+        ), f"{label}: JSON-RPC error must be dict, got {type(err).__name__}: {err!r}"
+        assert (
+            "code" in err and "message" in err
+        ), f"{label}: JSON-RPC error missing code/message: {err!r}"
+        _assert_strict_int(err["code"], f"{label}.error.code")
+        assert isinstance(
+            err["message"], str
+        ), f"{label}: error.message must be str: {err!r}"
+        return ("error", err)
+    return ("result", resp["result"])
+
+
+def _json_strict_equal(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        if set(left.keys()) != set(right.keys()):
+            return False
+        return all(_json_strict_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        if len(left) != len(right):
+            return False
+        return all(_json_strict_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def assert_net_disabled_error(resp: Any) -> Dict[str, Any]:
     """Verify `INV-NET-07`: disabled `Net` RPC module fails with `-4 RPCModuleIsDisabled`."""
-    assert isinstance(resp, dict), f"JSON-RPC response must be dict: {resp!r}"
+    kind, payload = _validate_jsonrpc_response(resp, "net_disabled")
+    assert kind == "error", f"INV-NET-07: expected JSON-RPC error response: {resp!r}"
+    assert payload["code"] == -4, f"INV-NET-07: expected code -4, got {payload!r}"
     assert (
-        "error" in resp and "result" not in resp
-    ), f"Expected JSON-RPC error response: {resp!r}"
-    err = resp["error"]
-    assert isinstance(err, dict), f"JSON-RPC error must be dict: {err!r}"
-    assert err.get("code") == -4, f"INV-NET-07: expected code -4, got {err!r}"
-    msg = err.get("message")
-    assert (
-        isinstance(msg, str) and "module `Net`" in msg
-    ), f"INV-NET-07: expected Net disabled message, got {err!r}"
-    return err
+        "module `Net`" in payload["message"]
+    ), f"INV-NET-07: expected Net disabled message, got {payload!r}"
+    return payload
 
 
 def assert_cross_transport_equal(
     http_resp: Any, other_resp: Any, *, label: str = "transport"
 ) -> None:
-    """Verify `INV-NET-07`: HTTP vs WS/TCP JSON-RPC result or error parity."""
-    assert isinstance(http_resp, dict) and isinstance(
-        other_resp, dict
-    ), f"{label}: responses must be dicts"
-    if "error" in http_resp:
+    """Verify `INV-NET-07`: HTTP vs WS/TCP JSON-RPC result or error parity (strict JSON types)."""
+    kind_a, val_a = _validate_jsonrpc_response(http_resp, f"{label}.http")
+    kind_b, val_b = _validate_jsonrpc_response(other_resp, f"{label}.other")
+    assert kind_a == kind_b, (
+        f"{label}: response kind mismatch ({kind_a} vs {kind_b}); "
+        f"http={http_resp!r}, other={other_resp!r}"
+    )
+    if kind_a == "error":
         assert (
-            "error" in other_resp and "result" not in other_resp
-        ), f"{label}: expected error parity; http={http_resp!r}, other={other_resp!r}"
-        err_a, err_b = http_resp["error"], other_resp["error"]
-        assert isinstance(err_a, dict) and isinstance(err_b, dict)
-        assert err_a.get("code") == err_b.get(
-            "code"
-        ), f"{label}: error code mismatch {err_a!r} vs {err_b!r}"
-        assert err_a.get("message") == err_b.get(
-            "message"
-        ), f"{label}: error message mismatch {err_a!r} vs {err_b!r}"
+            val_a["code"] == val_b["code"]
+        ), f"{label}: error code mismatch {val_a!r} vs {val_b!r}"
+        assert (
+            val_a["message"] == val_b["message"]
+        ), f"{label}: error message mismatch {val_a!r} vs {val_b!r}"
+        assert _json_strict_equal(
+            val_a.get("data"), val_b.get("data")
+        ), f"{label}: error data mismatch {val_a!r} vs {val_b!r}"
         return
-    assert (
-        "result" in http_resp and "result" in other_resp and "error" not in other_resp
-    ), f"{label}: expected result parity; http={http_resp!r}, other={other_resp!r}"
-    assert (
-        http_resp["result"] == other_resp["result"]
-    ), f"{label}: result mismatch {http_resp['result']!r} vs {other_resp['result']!r}"
+    assert _json_strict_equal(
+        val_a, val_b
+    ), f"{label}: strict result mismatch {val_a!r} vs {val_b!r}"
 
 
 _LOOPBACK_CANDIDATE_RULES: Dict[
@@ -1127,6 +1305,9 @@ class NetAsserter:
 
     def assert_inv_net_01_local(self, snap: NetSnapshot) -> None:
         """Verify `INV-NET-01` locally: `connections == len(get_peers())` & caps."""
+        assert isinstance(
+            snap, NetSnapshot
+        ), f"Expected NetSnapshot, got {type(snap).__name__}"
         assert_peers_consistent_with_local_info(snap.local_info, snap.peers)
 
     def assert_inv_net_01_pair(
@@ -1134,24 +1315,43 @@ class NetAsserter:
         dialer_snap: NetSnapshot,
         listener_snap: NetSnapshot,
         is_block_relay_only: bool = False,
+        allow_unknown_version: bool = False,
     ) -> None:
         """Verify `INV-NET-01` symmetric edge between dialer and listener snapshots."""
-        assert_peers_consistent_with_local_info(
+        assert isinstance(
+            dialer_snap, NetSnapshot
+        ), f"dialer_snap must be NetSnapshot, got {type(dialer_snap).__name__}"
+        assert isinstance(
+            listener_snap, NetSnapshot
+        ), f"listener_snap must be NetSnapshot, got {type(listener_snap).__name__}"
+        assert (
+            dialer_snap.local_info is not None and dialer_snap.peers is not None
+        ), "INV-NET-01: dialer_snap local_info and peers must not be None"
+        assert (
+            listener_snap.local_info is not None and listener_snap.peers is not None
+        ), "INV-NET-01: listener_snap local_info and peers must not be None"
+        by_id_a = _index_peers_by_node_id(
             dialer_snap.local_info,
             dialer_snap.peers,
-            peer_local_info=listener_snap.local_info,
-            peer_peers=listener_snap.peers,
-            is_block_relay_only=is_block_relay_only,
+            allow_unknown_version=allow_unknown_version,
+        )
+        by_id_b = _index_peers_by_node_id(
+            listener_snap.local_info,
+            listener_snap.peers,
+            allow_unknown_version=allow_unknown_version,
+        )
+        _assert_pair_edges_consistent(
+            dialer_snap.local_info,
+            by_id_a,
+            listener_snap.local_info,
+            by_id_b,
+            (is_block_relay_only, allow_unknown_version),
         )
         if not is_block_relay_only:
             listener_id = listener_snap.local_info["node_id"]
             dialer_id = dialer_snap.local_info["node_id"]
-            dialer_edge = next(
-                p for p in dialer_snap.peers if p["node_id"] == listener_id
-            )
-            listener_edge = next(
-                p for p in listener_snap.peers if p["node_id"] == dialer_id
-            )
+            dialer_edge = by_id_a[listener_id]
+            listener_edge = by_id_b[dialer_id]
             assert dialer_edge["is_outbound"] is True, (
                 f"INV-NET-01: dialer ({dialer_id}) must see listener ({listener_id}) "
                 "with is_outbound=True"
@@ -1169,6 +1369,9 @@ class NetAsserter:
         min_ban_until: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Verify `INV-NET-02` banned entry presence and schema on a snapshot."""
+        assert isinstance(
+            snap, NetSnapshot
+        ), f"Expected NetSnapshot, got {type(snap).__name__}"
         return assert_banned_entry(
             snap.banned,
             subnet_or_ip,
@@ -1180,16 +1383,20 @@ class NetAsserter:
         self, snap: NetSnapshot, expected_active: bool
     ) -> None:
         """Verify `INV-NET-03` network active flag consistency on a snapshot."""
+        assert isinstance(
+            snap, NetSnapshot
+        ), f"Expected NetSnapshot, got {type(snap).__name__}"
         assert_network_active_state(snap.local_info, expected_active, peers=snap.peers)
 
     def assert_inv_net_04_sync(
         self, snap: NetSnapshot, spec: Optional[SyncOracleSpec] = None
     ) -> None:
         """Verify `INV-NET-04` on a captured `NetSnapshot` (no extra RPC drift)."""
+        assert isinstance(
+            snap, NetSnapshot
+        ), f"Expected NetSnapshot, got {type(snap).__name__}"
         assert_sync_state_schema(snap.sync_state)
-        effective_spec = spec or SyncOracleSpec(
-            check_blockchain_info=snap.blockchain_info is not None
-        )
+        effective_spec = spec if spec is not None else SyncOracleSpec()
         tip_info = _parse_tip_header(snap.tip_header)
         assert (
             snap.tip_number == tip_info[0]
@@ -1197,11 +1404,14 @@ class NetAsserter:
         _reconcile_sync_state_values(
             snap.sync_state,
             tip_info,
-            snap.blockchain_info if effective_spec.check_blockchain_info else None,
+            snap.blockchain_info,
             effective_spec,
         )
         _reconcile_peers_with_sync_state(snap.peers, snap.sync_state, effective_spec)
 
     def assert_inv_net_05_quota(self, snap: NetSnapshot, quota_spec: QuotaSpec) -> None:
         """Verify `INV-NET-05` quota & mandatory protocol invariants on a snapshot."""
+        assert isinstance(
+            snap, NetSnapshot
+        ), f"Expected NetSnapshot, got {type(snap).__name__}"
         assert_quota_and_protocols(snap.local_info, snap.peers, quota_spec)

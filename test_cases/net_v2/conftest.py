@@ -27,6 +27,7 @@ from typing import (
 import uuid
 
 import pytest
+import requests
 import toml
 
 from framework.helper.miner import make_tip_height_number
@@ -63,6 +64,8 @@ _STRING_BOOL_OVERRIDE_KEYS = frozenset(
     }
 )
 _TCP_PORT_RE = re.compile(r"/tcp/([1-9][0-9]{0,4})(?:/|\Z)")
+_TRANSIENT_RPC_ERROR: Any = object()
+_MAX_PROBE_HTTP_TIMEOUT = 0.5
 
 __all__ = [
     "ManagedNetNode",
@@ -89,19 +92,80 @@ def wait_until(
     interval: float = 0.05,
     desc: str = "condition",
 ) -> T:
-    """Poll `predicate` with deadline until truthy without bare `time.sleep()`."""
+    """Poll `predicate` with strict monotonic deadline without bare `time.sleep()`."""
+    assert timeout >= 0, f"timeout must be non-negative, got {timeout!r}"
     deadline = time.monotonic() + timeout
     waiter = threading.Event()
+    last_value: Any = None
     while True:
+        if time.monotonic() > deadline:
+            raise TimeoutError(
+                f"Timed out ({timeout:.2f}s) waiting for {desc}: {last_value!r}"
+            )
         last_value = predicate()
+        now = time.monotonic()
         if last_value:
+            if now > deadline:
+                raise TimeoutError(
+                    f"Timed out ({timeout:.2f}s) waiting for {desc} "
+                    f"(satisfied after deadline): {last_value!r}"
+                )
             return last_value
-        remaining = deadline - time.monotonic()
+        remaining = deadline - now
         if remaining <= 0:
             raise TimeoutError(
                 f"Timed out ({timeout:.2f}s) waiting for {desc}: {last_value!r}"
             )
         waiter.wait(min(interval, remaining))
+
+
+def _probe_rpc(
+    client: Any,
+    method: str,
+    params: Sequence[Any] = (),
+    *,
+    deadline: float,
+) -> Any:
+    """Execute a single-shot, deadline-bounded RPC probe without internal retry sleep."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return _TRANSIENT_RPC_ERROR
+    http_timeout = max(0.005, min(_MAX_PROBE_HTTP_TIMEOUT, remaining))
+    try:
+        if isinstance(client, RPCClient):
+            return client.call(
+                method,
+                list(params),
+                try_count=1,
+                timeout=http_timeout,
+                verbose=False,
+            )
+        return getattr(client, method)(*params)
+    except requests.RequestException:
+        return _TRANSIENT_RPC_ERROR
+
+
+def _wait_rpc_value(
+    client: Any,
+    method: str,
+    params: Sequence[Any],
+    *,
+    deadline: float,
+    desc: str,
+) -> Any:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(f"Timed out waiting for {desc}")
+
+    def _call() -> Optional[Tuple[bool, Any]]:
+        val = _probe_rpc(client, method, params, deadline=deadline)
+        if val is _TRANSIENT_RPC_ERROR:
+            return None
+        return (True, val)
+
+    matched = wait_until(_call, timeout=remaining, desc=desc)
+    assert matched is not None
+    return matched[1]
 
 
 def _resolve_client(node_or_client: Any) -> RPCClient:
@@ -128,10 +192,15 @@ def wait_peer_count(
 ) -> List[Dict[str, Any]]:
     """Wait until `local_node_info.connections == len(get_peers()) == expected_count`."""
     client = _resolve_client(node)
+    deadline = time.monotonic() + timeout
 
     def _ready() -> Optional[Tuple[bool, List[Dict[str, Any]]]]:
-        info = client.local_node_info()
-        peers = client.get_peers()
+        info = _probe_rpc(client, "local_node_info", (), deadline=deadline)
+        if info is _TRANSIENT_RPC_ERROR:
+            return None
+        peers = _probe_rpc(client, "get_peers", (), deadline=deadline)
+        if peers is _TRANSIENT_RPC_ERROR:
+            return None
         if (
             int(info["connections"], 16) == expected_count
             and len(peers) == expected_count
@@ -151,9 +220,13 @@ def wait_peer_present(
 ) -> Dict[str, Any]:
     """Wait until `peer_id` appears in `get_peers()` and return its `RemoteNode` dict."""
     client = _resolve_client(node)
+    deadline = time.monotonic() + timeout
 
     def _find() -> Optional[Dict[str, Any]]:
-        for peer in client.get_peers():
+        peers = _probe_rpc(client, "get_peers", (), deadline=deadline)
+        if peers is _TRANSIENT_RPC_ERROR:
+            return None
+        for peer in peers:
             if peer.get("node_id") == peer_id:
                 return peer
         return None
@@ -166,19 +239,27 @@ def wait_peer_present(
 def wait_peer_absent(node: Any, peer_id: str, *, timeout: float = 15.0) -> None:
     """Wait until `peer_id` is absent from `get_peers()`."""
     client = _resolve_client(node)
-    wait_until(
-        lambda: all(peer.get("node_id") != peer_id for peer in client.get_peers()),
-        timeout=timeout,
-        desc=f"peer {peer_id} absent",
-    )
+    deadline = time.monotonic() + timeout
+
+    def _absent() -> bool:
+        peers = _probe_rpc(client, "get_peers", (), deadline=deadline)
+        if peers is _TRANSIENT_RPC_ERROR:
+            return False
+        return all(peer.get("node_id") != peer_id for peer in peers)
+
+    wait_until(_absent, timeout=timeout, desc=f"peer {peer_id} absent")
 
 
 def wait_peer_ping_rtt(node: Any, peer_id: str, *, timeout: float = 15.0) -> int:
     """Wait until `peer_id` reports a non-null `last_ping_duration` and return RTT ms."""
     client = _resolve_client(node)
+    deadline = time.monotonic() + timeout
 
     def _get_rtt() -> Optional[Tuple[bool, int]]:
-        for peer in client.get_peers():
+        peers = _probe_rpc(client, "get_peers", (), deadline=deadline)
+        if peers is _TRANSIENT_RPC_ERROR:
+            return None
+        for peer in peers:
             if (
                 peer.get("node_id") == peer_id
                 and peer.get("last_ping_duration") is not None
@@ -200,9 +281,12 @@ def wait_sync_tip(
 ) -> Dict[str, Any]:
     """Wait until `sync_state()` tip & unverified tip reach `expected_height` (and hash)."""
     client = _resolve_client(node)
+    deadline = time.monotonic() + timeout
 
     def _synced() -> Optional[Dict[str, Any]]:
-        state = client.sync_state()
+        state = _probe_rpc(client, "sync_state", (), deadline=deadline)
+        if state is _TRANSIENT_RPC_ERROR:
+            return None
         tip_num = int(state["tip_number"], 16)
         unv_num = int(state["unverified_tip_number"], 16)
         if tip_num != expected_height or unv_num != expected_height:
@@ -226,9 +310,12 @@ def wait_banned_count(
 ) -> List[Dict[str, Any]]:
     """Wait until `len(get_banned_addresses()) == expected_count`."""
     client = _resolve_client(node)
+    deadline = time.monotonic() + timeout
 
     def _ready() -> Optional[Tuple[bool, List[Dict[str, Any]]]]:
-        banned = client.get_banned_addresses()
+        banned = _probe_rpc(client, "get_banned_addresses", (), deadline=deadline)
+        if banned is _TRANSIENT_RPC_ERROR:
+            return None
         if len(banned) == expected_count:
             return (True, banned)
         return None
@@ -248,9 +335,13 @@ def wait_banned_contains(
     """Wait until `subnet_or_ip` appears in `get_banned_addresses()` and return entry."""
     client = _resolve_client(node)
     canonical = assert_cidr_or_ip(subnet_or_ip, "subnet_or_ip")
+    deadline = time.monotonic() + timeout
 
     def _find() -> Optional[Dict[str, Any]]:
-        for entry in client.get_banned_addresses():
+        banned = _probe_rpc(client, "get_banned_addresses", (), deadline=deadline)
+        if banned is _TRANSIENT_RPC_ERROR:
+            return None
+        for entry in banned:
             if entry.get("address") == canonical:
                 return entry
         return None
@@ -270,17 +361,49 @@ def connect_pair(
     """Dial `listener` from `dialer` using a validated loopback multiaddr and wait both sides."""
     dialer_client = _resolve_client(dialer)
     listener_client = _resolve_client(listener)
-    dialer_id = dialer_client.local_node_info()["node_id"]
-    listener_info = listener_client.local_node_info()
+    deadline = time.monotonic() + timeout
+    dialer_info = _wait_rpc_value(
+        dialer_client, "local_node_info", (), deadline=deadline, desc="dialer info"
+    )
+    listener_info = _wait_rpc_value(
+        listener_client, "local_node_info", (), deadline=deadline, desc="listener info"
+    )
+    dialer_id = dialer_info["node_id"]
     listener_id = listener_info["node_id"]
     dial_addr = select_dialable_p2p_address(
         listener_info,
         fallback_port=_resolve_p2p_port(listener),
         prefer_ws=prefer_ws,
     )
-    dialer_client.add_node(listener_id, dial_addr)
-    wait_peer_present(dialer_client, listener_id, timeout=timeout)
-    wait_peer_present(listener_client, dialer_id, timeout=timeout)
+    _wait_rpc_value(
+        dialer_client,
+        "add_node",
+        (listener_id, dial_addr),
+        deadline=deadline,
+        desc="add_node",
+    )
+
+    def _both_connected() -> bool:
+        d_peers = _probe_rpc(dialer_client, "get_peers", (), deadline=deadline)
+        if d_peers is _TRANSIENT_RPC_ERROR:
+            return False
+        if not any(p.get("node_id") == listener_id for p in d_peers):
+            return False
+        l_peers = _probe_rpc(listener_client, "get_peers", (), deadline=deadline)
+        if l_peers is _TRANSIENT_RPC_ERROR:
+            return False
+        return any(p.get("node_id") == dialer_id for p in l_peers)
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(
+            f"Timed out waiting for bidirectional connection {dialer_id} <-> {listener_id}"
+        )
+    wait_until(
+        _both_connected,
+        timeout=remaining,
+        desc=f"bidirectional connection {dialer_id} <-> {listener_id}",
+    )
     return dial_addr
 
 
@@ -288,11 +411,40 @@ def disconnect_pair(initiator: Any, target: Any, *, timeout: float = 15.0) -> No
     """Disconnect `target` from `initiator` via `remove_node` and wait both sides clear."""
     init_client = _resolve_client(initiator)
     target_client = _resolve_client(target)
-    init_id = init_client.local_node_info()["node_id"]
-    target_id = target_client.local_node_info()["node_id"]
-    init_client.remove_node(target_id)
-    wait_peer_absent(init_client, target_id, timeout=timeout)
-    wait_peer_absent(target_client, init_id, timeout=timeout)
+    deadline = time.monotonic() + timeout
+    init_info = _wait_rpc_value(
+        init_client, "local_node_info", (), deadline=deadline, desc="initiator info"
+    )
+    target_info = _wait_rpc_value(
+        target_client, "local_node_info", (), deadline=deadline, desc="target info"
+    )
+    init_id = init_info["node_id"]
+    target_id = target_info["node_id"]
+    _wait_rpc_value(
+        init_client, "remove_node", (target_id,), deadline=deadline, desc="remove_node"
+    )
+
+    def _both_disconnected() -> bool:
+        i_peers = _probe_rpc(init_client, "get_peers", (), deadline=deadline)
+        if i_peers is _TRANSIENT_RPC_ERROR:
+            return False
+        if any(p.get("node_id") == target_id for p in i_peers):
+            return False
+        t_peers = _probe_rpc(target_client, "get_peers", (), deadline=deadline)
+        if t_peers is _TRANSIENT_RPC_ERROR:
+            return False
+        return all(p.get("node_id") != init_id for p in t_peers)
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError(
+            f"Timed out waiting for bidirectional disconnect {init_id} <-> {target_id}"
+        )
+    wait_until(
+        _both_disconnected,
+        timeout=remaining,
+        desc=f"bidirectional disconnect {init_id} <-> {target_id}",
+    )
 
 
 def mine_blocks(node: Any, count: int) -> int:
@@ -536,13 +688,13 @@ class NetNodeFactory:
 
         options = self._build_light_options(effective_spec)
         managed = LightDevNode(options=options)
-        node = managed.start(keep_logs_on_error=True)
-        wrapped = ManagedNetNode(managed=managed, node=node)
 
         @contextmanager
         def _guard() -> Iterator[ManagedNetNode]:
             failed = False
             try:
+                node = managed.start(keep_logs_on_error=True)
+                wrapped = ManagedNetNode(managed=managed, node=node)
                 yield wrapped
             except BaseException:
                 failed = True
@@ -551,7 +703,7 @@ class NetNodeFactory:
                 should_save = failed or _request_has_failed(
                     self._request, self._initial_failed
                 )
-                wrapped.stop(save_logs=should_save, clean=True)
+                managed.stop(save_logs=should_save, clean=True)
 
         return self._stack.enter_context(_guard())
 
