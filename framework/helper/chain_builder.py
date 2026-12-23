@@ -10,10 +10,12 @@ submission, and adhere to `.pylintrc` (`max-args=5`, `max-line-length=100`).
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, replace
+import os
 from pathlib import Path
 import re
 import shutil
 import struct
+import tempfile
 import time
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
@@ -280,6 +282,13 @@ class DualNodeForkResult:
 
 _STRICT_HEX_BYTES_RE = re.compile(r"\A0x(?:[0-9a-fA-F]{2})*\Z")
 _STRICT_HEX_UINT_RE = re.compile(r"\A0x[0-9a-fA-F]+\Z")
+_WIRE_H256_RE = re.compile(r"\A0x[0-9a-f]{64}\Z")
+_WIRE_HEX_BYTES_RE = re.compile(r"\A0x(?:[0-9a-f]{2})*\Z")
+_WIRE_HEX_UINT_RE = re.compile(r"\A0x(?:0|[1-9a-f][0-9a-f]*)\Z")
+_VALID_HASH_TYPES = frozenset(("data", "type", "data1", "data2"))
+_SCRIPT_KEYS = frozenset(("code_hash", "hash_type", "args"))
+_CELL_OUTPUT_KEYS = frozenset(("capacity", "lock", "type"))
+_OUT_POINT_KEYS = frozenset(("tx_hash", "index"))
 
 
 def _hex_bytes(value: str, expected_len: Optional[int] = None) -> bytes:
@@ -779,15 +788,42 @@ def gcs_match_any(
     )
 
 
+def _validate_script_wire(script: Any, label: str) -> Dict[str, Any]:
+    if not isinstance(script, dict) or set(script.keys()) != _SCRIPT_KEYS:
+        raise ValueError(f"{label}: invalid Script keys: {script!r}")
+    code_hash = script["code_hash"]
+    if not isinstance(code_hash, str) or not _WIRE_H256_RE.fullmatch(code_hash):
+        raise ValueError(f"{label}.code_hash: invalid wire H256: {code_hash!r}")
+    hash_type = script["hash_type"]
+    if not isinstance(hash_type, str) or hash_type not in _VALID_HASH_TYPES:
+        raise ValueError(f"{label}.hash_type: invalid hash_type: {hash_type!r}")
+    args = script["args"]
+    if not isinstance(args, str) or not _WIRE_HEX_BYTES_RE.fullmatch(args):
+        raise ValueError(f"{label}.args: invalid wire hex bytes: {args!r}")
+    return script
+
+
+def _validate_cell_output_wire(out: Any, label: str) -> Dict[str, Any]:
+    if not isinstance(out, dict) or set(out.keys()) != _CELL_OUTPUT_KEYS:
+        raise ValueError(f"{label}: invalid CellOutput keys: {out!r}")
+    cap = out["capacity"]
+    if (
+        not isinstance(cap, str)
+        or not _WIRE_HEX_UINT_RE.fullmatch(cap)
+        or int(cap, 16) >= (1 << 64)
+    ):
+        raise ValueError(f"{label}.capacity: invalid wire Uint64: {cap!r}")
+    _validate_script_wire(out["lock"], f"{label}.lock")
+    if out["type"] is not None:
+        _validate_script_wire(out["type"], f"{label}.type")
+    return out
+
+
 def _add_output_script_hashes(out: Any, hashes: Set[str], label: str) -> None:
-    if not isinstance(out, dict) or not isinstance(out.get("lock"), dict):
-        raise ValueError(f"{label}: malformed output/lock: {out!r}")
-    hashes.add(calc_script_hash(out["lock"]))
-    out_type = out.get("type")
-    if out_type is not None:
-        if not isinstance(out_type, dict):
-            raise ValueError(f"{label}: malformed output.type: {out_type!r}")
-        hashes.add(calc_script_hash(out_type))
+    valid_out = _validate_cell_output_wire(out, label)
+    hashes.add(calc_script_hash(valid_out["lock"]))
+    if valid_out["type"] is not None:
+        hashes.add(calc_script_hash(valid_out["type"]))
 
 
 def _resolve_input_prev_output(
@@ -799,10 +835,19 @@ def _resolve_input_prev_output(
     if not isinstance(inp, dict) or not isinstance(inp.get("previous_output"), dict):
         raise ValueError(f"{label}: malformed input: {inp!r}")
     prev_op = inp["previous_output"]
-    prev_h = prev_op.get("tx_hash")
-    if not isinstance(prev_h, str) or len(_hex_bytes(prev_h, 32)) != 32:
+    if set(prev_op.keys()) != _OUT_POINT_KEYS:
+        raise ValueError(f"{label}: invalid previous_output keys: {prev_op!r}")
+    prev_h = prev_op["tx_hash"]
+    if not isinstance(prev_h, str) or not _WIRE_H256_RE.fullmatch(prev_h):
         raise ValueError(f"{label}: invalid previous_output.tx_hash: {prev_h!r}")
-    prev_idx = _parse_uint(prev_op.get("index"), 32)
+    raw_idx = prev_op["index"]
+    if (
+        not isinstance(raw_idx, str)
+        or not _WIRE_HEX_UINT_RE.fullmatch(raw_idx)
+        or int(raw_idx, 16) >= (1 << 32)
+    ):
+        raise ValueError(f"{label}: invalid previous_output.index: {raw_idx!r}")
+    prev_idx = int(raw_idx, 16)
     if prev_h not in tx_cache:
         tx_resp = client.get_transaction(prev_h, "0x2", False)
         if not isinstance(tx_resp, dict) or not isinstance(
@@ -817,7 +862,7 @@ def _resolve_input_prev_output(
         raise ValueError(
             f"{label}: previous_output index {prev_idx} out of range for {prev_h}"
         )
-    return prev_outs[prev_idx]
+    return _validate_cell_output_wire(prev_outs[prev_idx], f"{label}.prev_out")
 
 
 def collect_block_filter_script_hashes(client: Any, block: Dict[str, Any]) -> Set[str]:
@@ -1564,6 +1609,32 @@ def _append_remaining_sections(
             out_lines.append(f"{key} = {_format_toml_value(val)}")
 
 
+def _atomic_write_text(dest: Path, content: str) -> Path:
+    if dest.exists() and not os.access(dest, os.W_OK):
+        raise PermissionError(f"Destination file is not writable: {dest}")
+    created_parent = not dest.parent.exists()
+    tmp_path: Optional[Path] = None
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp_fd, tmp_name = tempfile.mkstemp(
+            dir=str(dest.parent), prefix=f".{dest.name}.", suffix=".tmp"
+        )
+        tmp_path = Path(tmp_name)
+        os.close(tmp_fd)
+        tmp_path.write_text(content, encoding="utf-8")
+        os.replace(tmp_path, dest)
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        if created_parent and dest.parent.exists():
+            shutil.rmtree(dest.parent, ignore_errors=True)
+        raise
+    return dest
+
+
 def write_custom_chain_spec(
     base_spec_path: Union[str, Path],
     overrides: Dict[str, Any],
@@ -1604,18 +1675,4 @@ def write_custom_chain_spec(
 
     _flush_section(current_section)
     _append_remaining_sections(out_lines, pending)
-    dest = Path(dest_path)
-    created_parent = not dest.parent.exists()
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
-    except BaseException:
-        if dest.exists():
-            try:
-                dest.unlink()
-            except OSError:
-                pass
-        if created_parent and dest.parent.exists():
-            shutil.rmtree(dest.parent, ignore_errors=True)
-        raise
-    return dest
+    return _atomic_write_text(Path(dest_path), "\n".join(out_lines) + "\n")
