@@ -11,7 +11,18 @@ import hmac
 import struct
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
 from framework.config import ACCOUNT_PRIVATE_1, ACCOUNT_PRIVATE_2, MINER_PRIVATE_1
 
@@ -974,15 +985,48 @@ class BlockBuildOptions:
     timestamp_ms: Optional[int] = None
 
 
+def _dedupe_block_tx_entries(
+    orig_txs: Sequence[Dict[str, Any]], opts: BlockBuildOptions
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Build deduplicated template tx entries and report whether the tx list changed."""
+    mod_txs: List[Dict[str, Any]] = []
+    seen_hashes: Set[str] = set()
+    if opts.include_transactions:
+        for entry in orig_txs:
+            tx_h = (entry.get("hash") or calc_tx_hash(entry["data"])).lower()
+            if tx_h not in seen_hashes:
+                seen_hashes.add(tx_h)
+                mod_txs.append(entry)
+    added_extra = False
+    for extra_tx in opts.extra_transactions:
+        tx_h = calc_tx_hash(extra_tx).lower()
+        if tx_h not in seen_hashes:
+            seen_hashes.add(tx_h)
+            added_extra = True
+            mod_txs.append(
+                {
+                    "data": extra_tx,
+                    "hash": tx_h,
+                    "cycles": "0x0",
+                    "depends": None,
+                    "required": False,
+                }
+            )
+    changed = (
+        added_extra
+        or (not opts.include_transactions and bool(orig_txs))
+        or (opts.include_transactions and len(mod_txs) != len(orig_txs))
+    )
+    return mod_txs, changed
+
+
 def build_block_from_template(
     template: Dict[str, Any], options: Optional[BlockBuildOptions] = None
 ) -> Dict[str, Any]:
     """Assemble a `submit_block` payload from `get_block_template`."""
     opts = options or BlockBuildOptions()
-    txs = [template["cellbase"]["data"]]
-    if opts.include_transactions:
-        txs.extend(entry["data"] for entry in template.get("transactions", []))
-    txs.extend(opts.extra_transactions)
+    mod_txs, _ = _dedupe_block_tx_entries(template.get("transactions", []), opts)
+    txs = [template["cellbase"]["data"], *(entry["data"] for entry in mod_txs)]
     proposals = list(template.get("proposals", [])) if opts.include_proposals else []
     for pid in opts.extra_proposals:
         if pid not in proposals:
@@ -1019,22 +1063,9 @@ def _recalc_template_dao(
     client: Any, template: Dict[str, Any], opts: BlockBuildOptions
 ) -> Dict[str, Any]:
     """Recompute `template['dao']` via `calculate_dao_field` when tx list changes."""
-    orig_txs = template.get("transactions", [])
-    if opts.include_transactions and not opts.extra_transactions:
+    mod_txs, changed = _dedupe_block_tx_entries(template.get("transactions", []), opts)
+    if not changed:
         return template
-    if not opts.include_transactions and not orig_txs and not opts.extra_transactions:
-        return template
-    mod_txs = list(orig_txs) if opts.include_transactions else []
-    for extra_tx in opts.extra_transactions:
-        mod_txs.append(
-            {
-                "data": extra_tx,
-                "hash": calc_tx_hash(extra_tx),
-                "cycles": "0x0",
-                "depends": None,
-                "required": False,
-            }
-        )
     mod_tpl = {**template, "transactions": mod_txs}
     resp = client.call_full("calculate_dao_field", [mod_tpl])
     if "result" in resp and resp["result"] is not None:

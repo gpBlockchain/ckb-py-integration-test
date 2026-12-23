@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Foundation unit tests and real-node smoke suite for Domain 2 (2.B.0).
 
 Covers offline unit tests, adversarial mutation tests against `tx_pool_asserter`,
@@ -22,6 +23,7 @@ from framework.helper.tx_pool_builder import (
     SHANNON_PER_CKB,
     TxBuildParams,
     build_ancestor_chain,
+    build_block_from_template,
     build_rbf_replacement_tx,
     build_sized_tx,
     build_transfer_tx,
@@ -54,6 +56,7 @@ from framework.tx_pool_asserter import (
     assert_fee_rate_statistics_consistent,
     assert_pool_snapshot_consistent,
     assert_preflight_matches_pool,
+    assert_transaction_view_schema,
     assert_tx_schema,
     assert_tx_verbosity_triplet,
     assert_tx_views_reconciled,
@@ -437,6 +440,229 @@ def test_unit_asserter_detects_schema_uint_reject_and_molecule_mutations():
     with pytest.raises(AssertionError):
         TxPoolAsserter(None).assert_all(bad_raw)
 
+    # TransactionView missing required key (e.g. "inputs") raises AssertionError
+    missing_inputs = deepcopy(snap.tx_views[parent_h])
+    missing_inputs["transaction"].pop("inputs")
+    with pytest.raises(AssertionError, match="TransactionView keys mismatch"):
+        assert_tx_schema(missing_inputs)
+
+    bad_view_snap = deepcopy(snap)
+    bad_view_snap.tx_views[parent_h]["transaction"].pop("inputs")
+    with pytest.raises(AssertionError, match="TransactionView keys mismatch"):
+        TxPoolAsserter(None).assert_inv_pool_02_views(bad_view_snap, ())
+
+    # Malformed nested tx body (non-dict input) converts TypeError -> AssertionError
+    bad_body_snap = deepcopy(snap)
+    bad_body_snap.tx_views[parent_h]["transaction"]["inputs"] = [None]
+    with pytest.raises(AssertionError):
+        TxPoolAsserter(None).assert_inv_pool_02_views(bad_body_snap, ())
+    with pytest.raises(AssertionError):
+        TxPoolAsserter(None).assert_inv_pool_06_07_ancestors_and_rank(
+            bad_body_snap, ReconcileOptions()
+        )
+
+    # Non-dict malformed get_block_template / get_block raise AssertionError
+    bad_rpc = Mock()
+    bad_rpc.get_block_template.return_value = "not-a-dict"
+    bad_rpc.get_raw_tx_pool.return_value = {"pending": [], "proposed": []}
+    bad_rpc.get_tip_header.return_value = {"hash": "0x" + "11" * 32, "number": "0x1"}
+    with pytest.raises(AssertionError):
+        assert_block_template_consistent(bad_rpc)
+    bad_rpc.get_block.return_value = {"block": None, "cycles": []}
+    with pytest.raises(AssertionError):
+        TxPoolAsserter(bad_rpc).assert_inv_chain_02_block_cycles("0x" + "11" * 32)
+
+
+def test_unit_extra_tx_dedupe_and_preflight_invariance():
+    # 1. build_block_from_template deduplicates extra_transactions already in template
+    tx_a = build_transfer_tx(
+        TxBuildParams(inputs=[_dummy_input()], fee=5_000, sign=False)
+    )
+    tx_a_hash = calc_tx_hash(tx_a)
+    template = {
+        "cellbase": {"data": {"version": "0x0"}},
+        "transactions": [{"hash": tx_a_hash, "data": tx_a}],
+        "proposals": [],
+        "compact_target": "0x20010000",
+        "dao": "0x" + "00" * 32,
+        "epoch": "0x0",
+        "number": "0x2",
+        "parent_hash": "0x" + "11" * 32,
+        "current_time": "0x1",
+    }
+    block = build_block_from_template(
+        template,
+        BlockBuildOptions(include_transactions=True, extra_transactions=[tx_a, tx_a]),
+    )
+    assert len(block["transactions"]) == 2
+
+    # 2. assert_preflight_matches_pool catches unrelated tx vanishing during preflight
+    snap_before = _make_chain_pool_snapshot()
+    snap_after = deepcopy(snap_before)
+    dropped_h = snap_after.raw_ids["pending"].pop()
+    snap_after.raw_verbose["pending"].pop(dropped_h)
+    snap_after.pool_info["pending"] = hex(len(snap_after.raw_ids["pending"]))
+    preflight_rpc = Mock()
+    preflight_rpc.tx_pool_info.side_effect = [
+        snap_before.pool_info,
+        snap_after.pool_info,
+    ]
+    preflight_rpc.get_raw_tx_pool.side_effect = [
+        snap_before.raw_ids,
+        snap_before.raw_verbose,
+        snap_after.raw_ids,
+        snap_after.raw_verbose,
+    ]
+    preflight_rpc.test_tx_pool_accept.return_value = {
+        "cycles": "0x100",
+        "fee": "0x1388",
+    }
+    with pytest.raises(AssertionError, match="mutated"):
+        assert_preflight_matches_pool(preflight_rpc, tx_a)
+
+
+def _build_65_io_pending_mock(bad_kind: str):
+    lock = make_secp_lock(private_key_to_lock_arg(ACCOUNT_PRIVATE_1))
+    big_tx = build_transfer_tx(
+        TxBuildParams(
+            inputs=[
+                InputCell(_DUMMY_TX_HASH, i, 200 * SHANNON_PER_CKB, lock)
+                for i in range(65)
+            ],
+            fee=5_000,
+            outputs=[OutputSpec(200 * SHANNON_PER_CKB, lock) for _ in range(64)]
+            + [OutputSpec(200 * SHANNON_PER_CKB - 5_000, lock)],
+            sign=False,
+        )
+    )
+    big_h = calc_tx_hash(big_tx)
+    big_sz = serialized_size_in_block(big_tx)
+    big_w = calc_tx_weight(big_sz, 1_000)
+    raw_hex = "0x" + pack_transaction(big_tx).hex()
+    tip_h = "0x" + "11" * 32
+    v2_view = {
+        "transaction": assert_transaction_view_schema({**big_tx, "hash": big_h}),
+        "cycles": "0x3e8",
+        "time_added_to_pool": "0x10",
+        "fee": "0x1388",
+        "min_replace_fee": hex(calc_min_replace_fee(5_000, 0, big_sz, 1_500)),
+        "tx_status": {
+            "status": "pending",
+            "block_number": None,
+            "block_hash": None,
+            "tx_index": None,
+            "reason": None,
+        },
+    }
+    unknown_view = {
+        "transaction": None,
+        "cycles": None,
+        "time_added_to_pool": None,
+        "fee": None,
+        "min_replace_fee": None,
+        "tx_status": {
+            "status": "unknown",
+            "block_number": None,
+            "block_hash": None,
+            "tx_index": None,
+            "reason": None,
+        },
+    }
+
+    def _get_tx(_h: str, ver: str, only_committed: bool):
+        if only_committed:
+            return unknown_view
+        if ver == "0x0":
+            return {**v2_view, "transaction": raw_hex}
+        if ver == "0x1":
+            return {
+                **v2_view,
+                "transaction": None,
+                "time_added_to_pool": None,
+                "fee": None,
+                "min_replace_fee": None,
+            }
+        return v2_view
+
+    def _live_cell(idx_hex: str, tx_h: str, _with_data: bool, inc_pool: bool):
+        idx = int(idx_hex, 16)
+        if tx_h == _DUMMY_TX_HASH:
+            if bad_kind == "input64" and idx == 64 and inc_pool:
+                return {"status": "live"}
+            return {"status": "unknown" if inc_pool else "live"}
+        if bad_kind == "output16" and idx == 16 and inc_pool:
+            return {"status": "unknown"}
+        return {"status": "live" if inc_pool else "unknown"}
+
+    client = Mock()
+    client.get_tip_header.return_value = {"hash": tip_h, "number": "0x1"}
+    client.tx_pool_info.return_value = {
+        "tip_hash": tip_h,
+        "tip_number": "0x1",
+        "pending": "0x1",
+        "proposed": "0x0",
+        "orphan": "0x0",
+        "total_tx_size": hex(big_sz),
+        "total_tx_cycles": "0x3e8",
+        "min_fee_rate": "0x3e8",
+        "min_rbf_rate": "0x5dc",
+        "last_txs_updated_at": "0x10",
+        "tx_size_limit": hex(TX_SIZE_LIMIT),
+        "max_tx_pool_size": "0x1000000",
+        "verify_queue_size": "0x0",
+    }
+    entry = {
+        "cycles": "0x3e8",
+        "size": hex(big_sz),
+        "fee": "0x1388",
+        "ancestors_size": hex(big_sz),
+        "ancestors_cycles": "0x3e8",
+        "ancestors_count": "0x1",
+        "timestamp": "0x10",
+    }
+    client.get_raw_tx_pool.side_effect = lambda verbose=False: (
+        {"pending": {big_h: entry}, "proposed": {}, "conflicted": []}
+        if verbose
+        else {"pending": [big_h], "proposed": []}
+    )
+    client.get_pool_tx_detail_info.return_value = {
+        "timestamp": "0x10",
+        "entry_status": "pending",
+        "rank_in_pending": "0x1",
+        "pending_count": "0x1",
+        "proposed_count": "0x0",
+        "descendants_count": "0x0",
+        "ancestors_count": "0x0",
+        "score_sortkey": {
+            "fee": "0x1388",
+            "weight": hex(big_w),
+            "ancestors_fee": "0x1388",
+            "ancestors_weight": hex(big_w),
+        },
+    }
+    client.get_transaction.side_effect = _get_tx
+    client.get_live_cell_with_include_tx_pool.side_effect = _live_cell
+    return client, big_h
+
+
+def test_unit_live_cells_65_inputs_outputs_no_truncation():
+    """Verify full input/output live_cell checks catch input[64] and output[16]."""
+    ok_client, big_h = _build_65_io_pending_mock("none")
+    assert_tx_views_reconciled(ok_client, big_h, ExpectedTxState("pending"))
+
+    for bad_kind in ("input64", "output16"):
+        bad_client, tx_h = _build_65_io_pending_mock(bad_kind)
+        with pytest.raises(AssertionError):
+            assert_tx_views_reconciled(bad_client, tx_h, ExpectedTxState("pending"))
+
+    # Explicit opt-in sampling skips index 16 when caller passes max_live_cell_checks=10
+    sampled_client, tx_h = _build_65_io_pending_mock("output16")
+    assert_tx_views_reconciled(
+        sampled_client,
+        tx_h,
+        ExpectedTxState("pending", max_live_cell_checks=10),
+    )
+
 
 def test_unit_asserter_detects_graph_rbf_forged_and_committed_mutations():
     snap = _make_chain_pool_snapshot()
@@ -500,12 +726,21 @@ def test_unit_asserter_detects_graph_rbf_forged_and_committed_mutations():
     # 5. Committed block pointing to unrelated block or extra cycles caught
     fake_client = Mock()
     blk_h = "0x" + "33" * 32
-    cb_h = "0x" + "44" * 32
+    cb_tx_view = {
+        "hash": "0x" + "44" * 32,
+        "version": "0x0",
+        "cell_deps": [],
+        "header_deps": [],
+        "inputs": [],
+        "outputs": [],
+        "outputs_data": [],
+        "witnesses": [],
+    }
     fake_client.get_block_hash.return_value = blk_h
     fake_client.get_block.return_value = {
         "block": {
             "header": {"hash": blk_h, "number": "0x2"},
-            "transactions": [{"hash": cb_h}],
+            "transactions": [cb_tx_view],
         },
         "cycles": ["0x10"],  # extra cycle entry for 1-tx block!
     }
@@ -514,7 +749,7 @@ def test_unit_asserter_detects_graph_rbf_forged_and_committed_mutations():
 
     fake_client.get_block.return_value["cycles"] = []
     fake_client.get_transaction.return_value = {
-        "transaction": {"hash": cb_h},
+        "transaction": cb_tx_view,
         "cycles": None,
         "time_added_to_pool": None,
         "fee": None,
@@ -585,7 +820,7 @@ def test_real_node_pure_python_tx_full_lifecycle(
     expected_raw_hex = "0x" + pack_transaction(tx_dict).hex()
 
     # Preflight INV-POOL-04 + send_transaction + block template proposal refresh
-    rpc_hash, _ = assert_preflight_matches_pool(client, tx_dict)
+    rpc_hash, accept = assert_preflight_matches_pool(client, tx_dict)
     assert (
         client.get_transaction(rpc_hash, "0x0", False)["transaction"]
         == expected_raw_hex
@@ -624,7 +859,22 @@ def test_real_node_pure_python_tx_full_lifecycle(
     )
 
     mine_tx_to_state(client, rpc_hash, "committed")
-    assert_tx_views_reconciled(client, rpc_hash, ExpectedTxState(status="committed"))
+    expected_cycles = int(accept["cycles"], 16)
+    assert_tx_views_reconciled(
+        client,
+        rpc_hash,
+        ExpectedTxState(
+            status="committed",
+            cycles=expected_cycles,
+            size_in_block=expected_size,
+        ),
+    )
+    with pytest.raises(AssertionError, match="cycles mismatch"):
+        assert_tx_views_reconciled(
+            client,
+            rpc_hash,
+            ExpectedTxState(status="committed", cycles=expected_cycles - 1),
+        )
     assert_fee_rate_statistics_consistent(client)
 
 
@@ -719,7 +969,13 @@ def test_real_node_mine_empty_blocks_with_proposed_data_tx(
     mine_empty_blocks(client, 1)
     assert client.get_tip_block_number() == tip_before + 1
     assert client.get_pool_tx_detail_info(tx_hash)["entry_status"] == "proposed"
-    assert client.remove_transaction(tx_hash) is True
+
+    # Passing already-proposed tx via extra_transactions must deduplicate (no duplicate error)
+    mine_block(
+        client,
+        BlockBuildOptions(include_transactions=True, extra_transactions=[tx_dict]),
+    )
+    assert_tx_views_reconciled(client, tx_hash, ExpectedTxState(status="committed"))
 
 
 def _commit_tx_via_submit_block(client: Any, tx_dict: Dict[str, Any]) -> str:

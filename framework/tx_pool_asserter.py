@@ -113,6 +113,7 @@ _TX_BODY_KEYS = frozenset(
         "witnesses",
     )
 )
+TRANSACTION_VIEW_KEYS = _TX_BODY_KEYS | {"hash"}
 
 _WIRE_HEX_UINT_RE = re.compile(r"^0x(?:0|[1-9a-f][0-9a-f]*)$")
 _WIRE_HEX_BYTES_RE = re.compile(r"^0x(?:[0-9a-f]{2})*$")
@@ -123,6 +124,7 @@ __all__ = [
     "MAX_BLOCK_BYTES",
     "MAX_BLOCK_CYCLES",
     "VALID_REJECT_TYPES",
+    "TRANSACTION_VIEW_KEYS",
     "PoolSnapshot",
     "TxOracleSpec",
     "ExpectedTxState",
@@ -136,6 +138,7 @@ __all__ = [
     "assert_wire_hex_uint",
     "assert_wire_hex_bytes",
     "assert_wire_h256",
+    "assert_transaction_view_schema",
     "assert_tx_schema",
     "assert_tx_pool_info_schema",
     "assert_raw_tx_pool_schema",
@@ -187,6 +190,7 @@ class ExpectedTxState:  # pylint: disable=too-many-instance-attributes
     is_cellbase: bool = False
     is_genesis: bool = False
     check_live_cells: bool = True
+    max_live_cell_checks: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -255,7 +259,10 @@ def assert_wire_h256(value: Any, field_name: str) -> str:
     return value
 
 
-def _effective_fee_and_weight(score_key: Dict[str, Any]) -> Tuple[int, int]:
+def _effective_fee_and_weight(score_key: Any) -> Tuple[int, int]:
+    assert isinstance(score_key, dict) and SCORE_SORTKEY_KEYS.issubset(
+        score_key.keys()
+    ), f"Invalid score_sortkey: {score_key!r}"
     fee = assert_wire_hex_uint(score_key["fee"], "score_sortkey.fee")
     weight = assert_wire_hex_uint(score_key["weight"], "score_sortkey.weight")
     anc_fee = assert_wire_hex_uint(
@@ -301,12 +308,52 @@ def _assert_reject_reason_json(
     return parsed
 
 
+def assert_transaction_view_schema(
+    tx_obj: Any, expected_hash: Optional[str] = None
+) -> Dict[str, Any]:
+    """Validate CKB `TransactionView` exact 8 keys and core field types."""
+    assert isinstance(tx_obj, dict), f"TransactionView must be dict: {tx_obj!r}"
+    assert (
+        set(tx_obj.keys()) == TRANSACTION_VIEW_KEYS
+    ), f"TransactionView keys mismatch: {sorted(tx_obj.keys())}"
+    assert_wire_h256(tx_obj["hash"], "transaction.hash")
+    if expected_hash is not None:
+        assert (
+            tx_obj["hash"] == expected_hash.lower()
+        ), f"TransactionView hash mismatch: {tx_obj['hash']} != {expected_hash.lower()}"
+    assert_wire_hex_uint(tx_obj["version"], "transaction.version", max_bits=32)
+    for list_key in (
+        "cell_deps",
+        "header_deps",
+        "inputs",
+        "outputs",
+        "outputs_data",
+        "witnesses",
+    ):
+        assert isinstance(
+            tx_obj[list_key], list
+        ), f"transaction.{list_key} must be list: {tx_obj[list_key]!r}"
+    assert len(tx_obj["outputs"]) == len(
+        tx_obj["outputs_data"]
+    ), "TransactionView outputs/outputs_data length mismatch"
+    return tx_obj
+
+
 def assert_tx_schema(resp: Any) -> Dict[str, Any]:
     """Validate `get_transaction` exact 6 top keys and `tx_status` exact 5 keys."""
     assert isinstance(resp, dict), f"get_transaction response must be dict: {resp!r}"
     assert (
         set(resp.keys()) == GET_TRANSACTION_TOP_KEYS
     ), f"get_transaction top keys mismatch: {sorted(resp.keys())}"
+    tx_val = resp["transaction"]
+    if isinstance(tx_val, dict):
+        assert_transaction_view_schema(tx_val)
+    elif isinstance(tx_val, str):
+        assert_wire_hex_bytes(tx_val, "get_transaction.transaction")
+    elif tx_val is not None:
+        raise AssertionError(
+            f"get_transaction.transaction invalid type: {type(tx_val).__name__}"
+        )
     tx_status = resp["tx_status"]
     assert isinstance(tx_status, dict), f"tx_status must be dict: {tx_status!r}"
     assert (
@@ -410,19 +457,10 @@ def _rpc_tx_status_for(expected_status: str) -> str:
     return "pending" if expected_status == "gap" else expected_status
 
 
-def _has_full_tx_body(tx_obj: Any) -> bool:
-    return isinstance(tx_obj, dict) and _TX_BODY_KEYS.issubset(tx_obj.keys())
-
-
 def _assert_tx_object_matches_molecule(
     tx_hash: str, v0_resp: Dict[str, Any], v2_resp: Dict[str, Any]
 ) -> bytes:
-    tx_v2 = v2_resp["transaction"]
-    assert isinstance(tx_v2, dict), f"verbosity=2 transaction must be dict: {v2_resp}"
-    assert_wire_h256(tx_v2.get("hash"), "transaction.hash")
-    assert (
-        tx_v2["hash"] == tx_hash.lower()
-    ), f"hash mismatch: {tx_v2['hash']} != {tx_hash.lower()}"
+    tx_v2 = assert_transaction_view_schema(v2_resp["transaction"], tx_hash)
     raw_bytes = assert_wire_hex_bytes(v0_resp["transaction"], "verbosity0.transaction")
     assert raw_bytes, "verbosity=0 transaction bytes must be non-empty"
     try:
@@ -464,6 +502,16 @@ def _assert_present_tx_fields(
         assert v2_resp["cycles"] is not None, f"{rpc_status} cycles must be non-None"
         assert v2_resp["time_added_to_pool"] is not None, "in-pool timestamp non-None"
         assert v2_resp["fee"] is not None, "in-pool fee must be non-None"
+        if expected.cycles is not None:
+            assert int(v2_resp["cycles"], 16) == expected.cycles, (
+                f"{rpc_status} cycles mismatch: "
+                f"{int(v2_resp['cycles'], 16)} != {expected.cycles}"
+            )
+        if expected.fee is not None:
+            assert int(v2_resp["fee"], 16) == expected.fee, (
+                f"{rpc_status} fee mismatch: "
+                f"{int(v2_resp['fee'], 16)} != {expected.fee}"
+            )
         if rpc_status == "proposed":
             assert (
                 v2_resp["min_replace_fee"] is None
@@ -475,6 +523,11 @@ def _assert_present_tx_fields(
         assert v2_resp["cycles"] is None, "cellbase/genesis cycles must be None"
     else:
         assert v2_resp["cycles"] is not None, "normal committed tx cycles non-None"
+    if expected.cycles is not None:
+        assert (
+            v2_resp["cycles"] is not None
+            and int(v2_resp["cycles"], 16) == expected.cycles
+        ), f"committed cycles mismatch: {v2_resp['cycles']!r} != {expected.cycles}"
 
 
 def _assert_triplet_for_status(
@@ -556,6 +609,13 @@ def assert_tx_verbosity_triplet(
     return normal_triplet
 
 
+def _parse_outpoint(raw_op: Any, label: str) -> Tuple[str, int]:
+    assert isinstance(raw_op, dict), f"{label} must be dict: {raw_op!r}"
+    tx_hash = assert_wire_h256(raw_op.get("tx_hash"), f"{label}.tx_hash")
+    idx = assert_wire_hex_uint(raw_op.get("index"), f"{label}.index", max_bits=32)
+    return tx_hash, idx
+
+
 def _build_pool_dep_graph(
     snap: PoolSnapshot,
 ) -> Optional[Tuple[Dict[str, Set[str]], Dict[str, Set[str]]]]:
@@ -566,25 +626,29 @@ def _build_pool_dep_graph(
     tx_bodies: Dict[str, Dict[str, Any]] = {}
     for tx_hash in in_pool:
         view = snap.tx_views.get(tx_hash)
-        if not isinstance(view, dict) or not _has_full_tx_body(view.get("transaction")):
+        if view is None:
             return None
-        tx_bodies[tx_hash] = view["transaction"]
+        assert isinstance(view, dict), f"tx_view[{tx_hash}] must be dict: {view!r}"
+        tx_bodies[tx_hash] = assert_transaction_view_schema(
+            view.get("transaction"), tx_hash
+        )
 
     parents: Dict[str, Set[str]] = {h: set() for h in in_pool}
     children: Dict[str, Set[str]] = {h: set() for h in in_pool}
     dep_ref_by_outpoint: Dict[Tuple[str, int], Set[str]] = {}
     for tx_hash, body in tx_bodies.items():
         for dep in body["cell_deps"]:
-            outpoint = (dep["out_point"]["tx_hash"], int(dep["out_point"]["index"], 16))
+            assert isinstance(dep, dict), f"cell_dep must be dict: {dep!r}"
+            outpoint = _parse_outpoint(dep.get("out_point"), "cell_dep.out_point")
             dep_ref_by_outpoint.setdefault(outpoint, set()).add(tx_hash)
             if outpoint[0] in in_pool and outpoint[0] != tx_hash:
                 parents[tx_hash].add(outpoint[0])
                 children[outpoint[0]].add(tx_hash)
     for tx_hash, body in tx_bodies.items():
         for inp in body["inputs"]:
-            outpoint = (
-                inp["previous_output"]["tx_hash"],
-                int(inp["previous_output"]["index"], 16),
+            assert isinstance(inp, dict), f"input must be dict: {inp!r}"
+            outpoint = _parse_outpoint(
+                inp.get("previous_output"), "input.previous_output"
             )
             if outpoint[0] in in_pool and outpoint[0] != tx_hash:
                 parents[tx_hash].add(outpoint[0])
@@ -749,29 +813,51 @@ def _assert_rbf_fee_match(
     ), f"INV-POOL-03 min_replace_fee mismatch: got {actual_min_rbf}, expected {expected_min_rbf}"
 
 
+def _select_live_cell_indices(total: int, max_checks: Optional[int]) -> List[int]:
+    if max_checks is None or total <= max_checks:
+        return list(range(total))
+    assert max_checks > 0, f"max_live_cell_checks must be > 0, got {max_checks}"
+    return list(range(max_checks - 1)) + [total - 1]
+
+
+def _assert_live_cell_status(resp: Any, expected_status: str, label: str) -> None:
+    assert (
+        isinstance(resp, dict) and "status" in resp
+    ), f"{label}: invalid get_live_cell response: {resp!r}"
+    assert (
+        resp["status"] == expected_status
+    ), f"{label}: expected {expected_status}, got {resp}"
+
+
 def _collect_pool_spent_outpoints(
     snap: PoolSnapshot, in_pool: Set[str]
 ) -> Set[Tuple[str, int]]:
     pool_spent: Set[Tuple[str, int]] = set()
     for pool_h in in_pool:
-        body = snap.tx_views[pool_h]["transaction"]
-        if _has_full_tx_body(body):
-            for inp in body["inputs"]:
-                pool_spent.add(
-                    (
-                        inp["previous_output"]["tx_hash"],
-                        int(inp["previous_output"]["index"], 16),
-                    )
-                )
+        body = assert_transaction_view_schema(
+            snap.tx_views[pool_h]["transaction"], pool_h
+        )
+        for inp in body["inputs"]:
+            assert isinstance(inp, dict), f"input must be dict: {inp!r}"
+            pool_spent.add(
+                _parse_outpoint(inp.get("previous_output"), "input.previous_output")
+            )
     return pool_spent
 
 
 def _assert_inputs_live_status(
-    client: Any, tx_body: Dict[str, Any], status: str, in_pool: Set[str]
+    client: Any,
+    tx_body: Dict[str, Any],
+    spec: ExpectedTxState,
+    in_pool: Set[str],
 ) -> None:
-    for inp in tx_body["inputs"][:64]:
-        prev_h = inp["previous_output"]["tx_hash"]
-        prev_idx = int(inp["previous_output"]["index"], 16)
+    inputs = tx_body["inputs"]
+    for idx in _select_live_cell_indices(len(inputs), spec.max_live_cell_checks):
+        inp = inputs[idx]
+        assert isinstance(inp, dict), f"input[{idx}] must be dict: {inp!r}"
+        prev_h, prev_idx = _parse_outpoint(
+            inp.get("previous_output"), f"input[{idx}].previous_output"
+        )
         if prev_h == _NULL_H256 and prev_idx == U32_MAX:
             continue
         no_pool = client.get_live_cell_with_include_tx_pool(
@@ -780,31 +866,22 @@ def _assert_inputs_live_status(
         with_pool = client.get_live_cell_with_include_tx_pool(
             hex(prev_idx), prev_h, False, True
         )
-        if status == "committed" or prev_h in in_pool:
-            assert (
-                no_pool["status"] == "unknown"
-            ), f"spent/unconfirmed input no_pool: {no_pool}"
-            assert (
-                with_pool["status"] == "unknown"
-            ), f"spent input with_pool: {with_pool}"
-        else:
-            assert (
-                no_pool["status"] == "live"
-            ), f"on-chain input must be live w/o pool: {no_pool}"
-            assert (
-                with_pool["status"] == "unknown"
-            ), f"consumed input must be unknown: {with_pool}"
+        exp_no_pool = (
+            "unknown" if spec.status == "committed" or prev_h in in_pool else "live"
+        )
+        _assert_live_cell_status(no_pool, exp_no_pool, f"input[{idx}] no_pool")
+        _assert_live_cell_status(with_pool, "unknown", f"input[{idx}] with_pool")
 
 
 def _assert_outputs_live_status(
     client: Any,
     tx_hash: str,
-    tx_body: Dict[str, Any],
-    pool_spent: Set[Tuple[str, int]],
+    spec: ExpectedTxState,
+    pool_context: Tuple[Dict[str, Any], Set[Tuple[str, int]]],
 ) -> None:
-    out_count = len(tx_body["outputs"])
-    indices = (
-        list(range(out_count)) if out_count <= 64 else list(range(16)) + [out_count - 1]
+    tx_body, pool_spent = pool_context
+    indices = _select_live_cell_indices(
+        len(tx_body["outputs"]), spec.max_live_cell_checks
     )
     for idx in indices:
         no_pool = client.get_live_cell_with_include_tx_pool(
@@ -813,26 +890,24 @@ def _assert_outputs_live_status(
         with_pool = client.get_live_cell_with_include_tx_pool(
             hex(idx), tx_hash, True, True
         )
-        assert (
-            no_pool["status"] == "unknown"
-        ), f"in-pool output[{idx}] no_pool: {no_pool}"
+        _assert_live_cell_status(no_pool, "unknown", f"in-pool output[{idx}] no_pool")
         exp_pool = "unknown" if (tx_hash, idx) in pool_spent else "live"
-        assert (
-            with_pool["status"] == exp_pool
-        ), f"in-pool output[{idx}] with_pool expected {exp_pool}, got {with_pool}"
+        _assert_live_cell_status(
+            with_pool, exp_pool, f"in-pool output[{idx}] with_pool"
+        )
 
 
 def _assert_live_cells_consistent(
-    client: Any, tx_hash: str, status: str, snap: PoolSnapshot
+    client: Any, tx_hash: str, spec: ExpectedTxState, snap: PoolSnapshot
 ) -> None:
-    tx_body = snap.tx_views[tx_hash]["transaction"]
-    if not _has_full_tx_body(tx_body):
-        return
+    tx_body = assert_transaction_view_schema(
+        snap.tx_views[tx_hash]["transaction"], tx_hash
+    )
     in_pool = set(snap.raw_verbose["pending"]) | set(snap.raw_verbose["proposed"])
-    _assert_inputs_live_status(client, tx_body, status, in_pool)
-    if status in ("pending", "gap", "proposed"):
+    _assert_inputs_live_status(client, tx_body, spec, in_pool)
+    if spec.status in ("pending", "gap", "proposed"):
         pool_spent = _collect_pool_spent_outpoints(snap, in_pool)
-        _assert_outputs_live_status(client, tx_hash, tx_body, pool_spent)
+        _assert_outputs_live_status(client, tx_hash, spec, (tx_body, pool_spent))
 
 
 def assert_pool_snapshot_consistent(
@@ -875,19 +950,60 @@ def assert_tx_views_reconciled(
         if spec.descendant_hashes:
             _assert_rbf_fee_match(snap, tx_hash, spec, None)
         if spec.check_live_cells:
-            _assert_live_cells_consistent(client, tx_hash, spec.status, snap)
+            _assert_live_cells_consistent(client, tx_hash, spec, snap)
     else:
         assert tx_hash not in snap.raw_verbose["pending"]
         assert tx_hash not in snap.raw_verbose["proposed"]
         _assert_detail_unknown_zeros(snap.details[tx_hash], tx_hash)
         if spec.status == "committed":
-            tx_status = snap.tx_views[tx_hash]["tx_status"]
+            tx_view = assert_tx_schema(snap.tx_views[tx_hash])
+            tx_status = tx_view["tx_status"]
             asserter.assert_inv_chain_02_block_cycles(
                 tx_status["block_hash"], expected_tx_hash=tx_hash
             )
+            if spec.cycles is not None:
+                assert (
+                    tx_view["cycles"] is not None
+                    and int(tx_view["cycles"], 16) == spec.cycles
+                ), f"Committed cycles mismatch: {tx_view['cycles']!r} != {spec.cycles}"
+            if spec.size_in_block is not None:
+                v0_bytes = assert_wire_hex_bytes(
+                    triplet["0x0"]["transaction"], "v0.transaction"
+                )
+                assert len(v0_bytes) + 4 == spec.size_in_block, (
+                    f"Committed size_in_block mismatch: "
+                    f"{len(v0_bytes) + 4} != {spec.size_in_block}"
+                )
             if spec.check_live_cells:
-                _assert_live_cells_consistent(client, tx_hash, "committed", snap)
+                _assert_live_cells_consistent(client, tx_hash, spec, snap)
     return snap
+
+
+def _extract_template_lists(template: Any, tip: Any) -> Tuple[List[str], List[Any]]:
+    assert isinstance(
+        template, dict
+    ), f"get_block_template must return dict: {template!r}"
+    assert isinstance(tip, dict), f"get_tip_header must return dict: {tip!r}"
+    tip_hash = assert_wire_h256(tip.get("hash"), "tip.hash")
+    tip_num = assert_wire_hex_uint(tip.get("number"), "tip.number")
+    assert (
+        assert_wire_h256(template.get("parent_hash"), "template.parent_hash")
+        == tip_hash
+    ), "template.parent_hash != tip.hash"
+    assert (
+        assert_wire_hex_uint(template.get("number"), "template.number") == tip_num + 1
+    ), "template.number != tip.number + 1"
+    raw_txs = template.get("transactions")
+    raw_props = template.get("proposals")
+    assert isinstance(raw_txs, list), f"template.transactions must be list: {raw_txs!r}"
+    assert isinstance(
+        raw_props, list
+    ), f"template.proposals must be list: {raw_props!r}"
+    tx_hashes: List[str] = []
+    for item in raw_txs:
+        assert isinstance(item, dict), f"template tx entry must be dict: {item!r}"
+        tx_hashes.append(assert_wire_h256(item.get("hash"), "template.tx.hash"))
+    return tx_hashes, list(raw_props)
 
 
 def assert_block_template_consistent(
@@ -898,14 +1014,9 @@ def assert_block_template_consistent(
     """Verify `INV-POOL-08`: `get_block_template` consistency with tip and tx_pool."""
     template = client.get_block_template()
     raw_ids = assert_raw_tx_pool_schema(client.get_raw_tx_pool(False), verbose=False)
-    tip = client.get_tip_header()
-    assert isinstance(
-        template, dict
-    ), f"get_block_template must return dict: {template!r}"
-    assert template["parent_hash"] == tip["hash"], "template.parent_hash != tip.hash"
-    assert int(template["number"], 16) == int(tip["number"], 16) + 1
-    tpl_tx_hashes = [item["hash"] for item in template.get("transactions", [])]
-    tpl_proposals = list(template.get("proposals", []))
+    tpl_tx_hashes, tpl_proposals = _extract_template_lists(
+        template, client.get_tip_header()
+    )
     if expected_empty:
         assert (
             not tpl_tx_hashes
@@ -927,6 +1038,43 @@ def assert_block_template_consistent(
     return template
 
 
+def _capture_preflight_pool_state(
+    client: Any,
+) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    info = assert_tx_pool_info_schema(client.tx_pool_info())
+    raw_ids = assert_raw_tx_pool_schema(client.get_raw_tx_pool(False), verbose=False)
+    raw_verbose = assert_raw_tx_pool_schema(client.get_raw_tx_pool(True), verbose=True)
+    return info, raw_ids, raw_verbose
+
+
+def _assert_preflight_pool_unchanged(
+    before: Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]],
+    after: Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]],
+) -> None:
+    info_before, ids_before, verbose_before = before
+    info_after, ids_after, verbose_after = after
+    for key in (
+        "pending",
+        "proposed",
+        "orphan",
+        "total_tx_size",
+        "total_tx_cycles",
+        "last_txs_updated_at",
+    ):
+        assert info_after[key] == info_before[key], (
+            f"test_tx_pool_accept mutated tx_pool_info.{key}: "
+            f"{info_before[key]} -> {info_after[key]}"
+        )
+    assert ids_after == ids_before, (
+        f"test_tx_pool_accept mutated raw_tx_pool(False): "
+        f"{ids_before} -> {ids_after}"
+    )
+    assert verbose_after == verbose_before, (
+        f"test_tx_pool_accept mutated raw_tx_pool(True): "
+        f"{verbose_before} -> {verbose_after}"
+    )
+
+
 def assert_preflight_matches_pool(
     client: Any,
     tx_dict: Dict[str, Any],
@@ -934,14 +1082,20 @@ def assert_preflight_matches_pool(
 ) -> Tuple[str, Dict[str, Any]]:
     """Verify `INV-POOL-04`: `test_tx_pool_accept` zero-side-effect & exact pool match."""
     tx_hash = calc_tx_hash(tx_dict)
+    pool_before = _capture_preflight_pool_state(client)
     accept = client.test_tx_pool_accept(tx_dict, outputs_validator)
-    assert isinstance(accept, dict), f"test_tx_pool_accept must return dict: {accept!r}"
-    assert_wire_hex_uint(accept.get("cycles"), "accept.cycles")
-    assert_wire_hex_uint(accept.get("fee"), "accept.fee")
+    assert isinstance(accept, dict) and set(accept.keys()) == {
+        "cycles",
+        "fee",
+    }, f"test_tx_pool_accept invalid schema: {accept!r}"
+    assert_wire_hex_uint(accept["cycles"], "accept.cycles")
+    assert_wire_hex_uint(accept["fee"], "accept.fee")
+    pool_after = _capture_preflight_pool_state(client)
+    _assert_preflight_pool_unchanged(pool_before, pool_after)
+    pre_view = assert_tx_schema(client.get_transaction(tx_hash, "0x2", False))
     assert (
-        client.get_transaction(tx_hash, "0x2", False)["tx_status"]["status"]
-        == "unknown"
-    )
+        pre_view["tx_status"]["status"] == "unknown"
+    ), f"test_tx_pool_accept must not admit tx: {pre_view['tx_status']}"
     rpc_hash = client.send_transaction(tx_dict, outputs_validator)
     assert rpc_hash == tx_hash
     raw_verbose = assert_raw_tx_pool_schema(client.get_raw_tx_pool(True), verbose=True)
@@ -953,16 +1107,25 @@ def assert_preflight_matches_pool(
 
 
 def _tx_fee_from_chain(client: Any, tx_obj: Dict[str, Any]) -> int:
-    in_cap = sum(
-        int(
-            client.get_transaction(inp["previous_output"]["tx_hash"], "0x2", True)[
-                "transaction"
-            ]["outputs"][int(inp["previous_output"]["index"], 16)]["capacity"],
-            16,
+    try:
+        in_cap = 0
+        for inp in tx_obj["inputs"]:
+            prev_h, prev_idx = _parse_outpoint(
+                inp["previous_output"], "input.previous_output"
+            )
+            prev_resp = assert_tx_schema(client.get_transaction(prev_h, "0x2", True))
+            prev_tx = assert_transaction_view_schema(prev_resp["transaction"], prev_h)
+            in_cap += assert_wire_hex_uint(
+                prev_tx["outputs"][prev_idx]["capacity"], "prev_output.capacity"
+            )
+        out_cap = sum(
+            assert_wire_hex_uint(out["capacity"], "output.capacity")
+            for out in tx_obj["outputs"]
         )
-        for inp in tx_obj["inputs"]
-    )
-    out_cap = sum(int(out["capacity"], 16) for out in tx_obj["outputs"])
+    except (KeyError, TypeError, ValueError, IndexError) as exc:
+        raise AssertionError(
+            f"Malformed tx/output while computing chain fee: {exc}"
+        ) from exc
     return in_cap - out_cap
 
 
@@ -973,16 +1136,30 @@ def _collect_fee_rate_samples(
     start = max(1, tip_num + 1 - eff_target)
     samples: List[Tuple[int, int, int]] = []
     for height in range(start, tip_num + 1):
-        blk_hash = client.get_block_hash(hex(height))
+        blk_hash = assert_wire_h256(
+            client.get_block_hash(hex(height)), f"block_hash[{height}]"
+        )
         bwc = client.get_block(blk_hash, "0x2", True)
-        txs, cycles_list = bwc["block"]["transactions"], bwc["cycles"]
+        assert isinstance(bwc, dict) and isinstance(
+            bwc.get("block"), dict
+        ), f"Invalid get_block response at height {height}: {bwc!r}"
+        txs = bwc["block"].get("transactions")
+        cycles_list = bwc.get("cycles")
+        assert isinstance(txs, list) and isinstance(
+            cycles_list, list
+        ), f"Invalid block transactions/cycles at height {height}: {bwc!r}"
+        assert len(cycles_list) == max(0, len(txs) - 1), "block cycles len mismatch"
         for idx in range(1, len(txs)):
-            tx_obj = txs[idx]
+            tx_obj = assert_transaction_view_schema(txs[idx])
+            try:
+                size_in_blk = serialized_size_in_block(tx_obj)
+            except (KeyError, TypeError, ValueError) as exc:
+                raise AssertionError(f"Malformed block tx body: {exc}") from exc
             samples.append(
                 (
                     _tx_fee_from_chain(client, tx_obj),
-                    serialized_size_in_block(tx_obj),
-                    int(cycles_list[idx - 1], 16),
+                    size_in_blk,
+                    assert_wire_hex_uint(cycles_list[idx - 1], "block.cycles[]"),
                 )
             )
     return samples
@@ -995,6 +1172,9 @@ def assert_fee_rate_statistics_consistent(
     params = [hex(target)] if target is not None else []
     resp_new = client.call_full("get_fee_rate_statistics", params)
     resp_old = client.call_full("get_fee_rate_statics", params)
+    assert isinstance(resp_new, dict) and isinstance(
+        resp_old, dict
+    ), f"Invalid fee rate RPC response type: {resp_new!r} / {resp_old!r}"
     assert resp_new == resp_old, f"alias mismatch: {resp_new} != {resp_old}"
     assert "result" in resp_new, f"Unexpected fee rate RPC error: {resp_new}"
     result = resp_new["result"]
@@ -1114,10 +1294,7 @@ class TxPoolAsserter:
             assert tx_hash in snap.details, f"Missing detail for in-pool {tx_hash}"
             tx_view = assert_tx_schema(snap.tx_views[tx_hash])
             detail = assert_pool_tx_detail_schema(snap.details[tx_hash])
-            tx_obj = tx_view["transaction"]
-            assert (
-                isinstance(tx_obj, dict) and tx_obj.get("hash") == tx_hash.lower()
-            ), f"in-pool tx_view hash mismatch for {tx_hash}: {tx_obj!r}"
+            tx_obj = assert_transaction_view_schema(tx_view["transaction"], tx_hash)
             if tx_hash in verbose["pending"]:
                 entry = verbose["pending"][tx_hash]
                 assert detail["entry_status"] in ("pending", "gap")
@@ -1134,9 +1311,13 @@ class TxPoolAsserter:
             assert (
                 entry["fee"] == tx_view["fee"] and entry["cycles"] == tx_view["cycles"]
             )
-            if _has_full_tx_body(tx_obj):
+            try:
                 assert serialized_size_in_block(tx_obj) == int(entry["size"], 16)
                 assert calc_tx_hash(tx_obj) == tx_hash.lower()
+            except (KeyError, TypeError, ValueError) as exc:
+                raise AssertionError(
+                    f"Malformed TransactionView body for {tx_hash}: {exc}"
+                ) from exc
 
         for tx_hash, detail in snap.details.items():
             if tx_hash not in in_pool:
@@ -1249,20 +1430,22 @@ class TxPoolAsserter:
     def _assert_block_tx_match(
         self,
         tx_idx: int,
-        tx_obj: Dict[str, Any],
+        tx_obj: Any,
         block_meta: Tuple[str, str, int, List[str]],
     ) -> str:
         block_hash, block_num_hex, block_num, cycles_list = block_meta
-        tx_hash = tx_obj["hash"]
+        valid_tx = assert_transaction_view_schema(tx_obj)
+        tx_hash = valid_tx["hash"]
         resp = assert_tx_schema(self.rpc.get_transaction(tx_hash, "0x2", False))
         assert resp["tx_status"]["status"] == "committed"
         assert resp["tx_status"]["block_hash"] == block_hash
         assert resp["tx_status"]["block_number"] == block_num_hex
         assert int(resp["tx_status"]["tx_index"], 16) == tx_idx
-        assert resp["transaction"] == tx_obj
+        assert resp["transaction"] == valid_tx
         if tx_idx == 0 or block_num == 0:
             assert resp["cycles"] is None
         else:
+            assert_wire_hex_uint(cycles_list[tx_idx - 1], "block.cycles[]")
             assert resp["cycles"] == cycles_list[tx_idx - 1]
         return tx_hash.lower()
 
@@ -1271,14 +1454,18 @@ class TxPoolAsserter:
     ) -> None:
         """Verify `INV-CHAIN-01/02`: `get_block(with_cycles=True)` <-> `get_transaction`."""
         block_with_cycles = self.rpc.get_block(block_hash, "0x2", True)
-        assert isinstance(block_with_cycles, dict) and "block" in block_with_cycles
+        assert isinstance(block_with_cycles, dict) and isinstance(
+            block_with_cycles.get("block"), dict
+        ), f"Invalid get_block response: {block_with_cycles!r}"
         block = block_with_cycles["block"]
+        header = block.get("header")
+        assert isinstance(header, dict), f"Invalid block.header: {header!r}"
         cycles_list = block_with_cycles.get("cycles")
-        block_num_hex = block["header"]["number"]
+        block_num_hex = header.get("number")
         block_num = assert_wire_hex_uint(block_num_hex, "block.header.number")
-        assert block["header"]["hash"] == block_hash, "block.header.hash mismatch"
+        assert header.get("hash") == block_hash, "block.header.hash mismatch"
         assert self.rpc.get_block_hash(block_num_hex) == block_hash
-        txs = block["transactions"]
+        txs = block.get("transactions")
         assert isinstance(txs, list) and txs, "block.transactions must be non-empty"
         if block_num == 0:
             assert (
