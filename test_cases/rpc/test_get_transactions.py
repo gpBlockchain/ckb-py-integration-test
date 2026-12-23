@@ -2,13 +2,14 @@
 
 Replaces the legacy 2-node 1,100-block `node_fixture.get_cluster_indexer` and
 `ckb-cli` contract helpers with isolated 15-block `indexer_light_node` backends
-and pure-Python transaction construction, removes the unused dead helper, and
-fixes the `FIND-IDX-15` silent pass bug where missing `pytest.raises` allowed
-an unexpected success to pass.
+and pure-Python transaction construction, removes the unused dead helper, fixes
+`FIND-IDX-15`, and verifies full `(tx_hash, block_number, io_type, io_index)`
+multisets across `exact`, `prefix`, and `partial` modes on both backends.
 """
 
+from collections import Counter
 from contextlib import ExitStack
-from typing import Iterator, List, Tuple
+from typing import Dict, Iterator, List, Sequence, Tuple
 
 import pytest
 
@@ -27,13 +28,19 @@ from framework.helper.tx_pool_builder import (
     make_output_cell_input,
     mine_tx_to_state,
 )
-from framework.light_fixture import DEFAULT_PREMINE_BLOCKS
+from framework.light_fixture import (
+    DEFAULT_PREMINE_BLOCKS,
+    assert_jsonrpc_error,
+    assert_jsonrpc_result,
+)
 from framework.test_node import CkbNode
 from test_cases.indexer_v2.conftest import (
     IndexerNodeSpec,
     connect_and_sync_indexer_pair,
     indexer_light_node,
 )
+
+TxIoRecord = Tuple[str, str, str, str]
 
 
 @pytest.fixture(scope="module", name="get_transactions_pair")
@@ -68,75 +75,85 @@ def fixture_get_transactions_pair(
         yield (indexer_node, rich_node)
 
 
-def _commit_typed_outputs(
+def _commit_single_typed_tx(
     client: object,
     funding_cell: object,
-    outputs: List[OutputSpec],
+    output_spec: OutputSpec,
     deps: List[dict],
-) -> Tuple[str, dict]:
-    """Build, submit, and commit a signed tx carrying `outputs` plus a change cell."""
-    change_cap = (
-        funding_cell.capacity - sum(spec.capacity for spec in outputs) - DEFAULT_TX_FEE
-    )
+) -> Tuple[TxIoRecord, object]:
+    """Commit one single-typed-output tx and return `(TxIoRecord, next_change_cell)`."""
+    change_cap = funding_cell.capacity - output_spec.capacity - DEFAULT_TX_FEE
     tx_dict = build_transfer_tx(
         TxBuildParams(
             inputs=[funding_cell],
             fee=DEFAULT_TX_FEE,
-            outputs=outputs + [OutputSpec(change_cap, dict(funding_cell.lock))],
+            outputs=[output_spec, OutputSpec(change_cap, dict(funding_cell.lock))],
             cell_deps=deps,
             private_key=ACCOUNT_PRIVATE_1,
         )
     )
     tx_hash = client.send_transaction(tx_dict, "passthrough")
-    mine_tx_to_state(client, tx_hash, "committed")
-    return tx_hash, tx_dict
+    tx_info = mine_tx_to_state(client, tx_hash, "committed")
+    record = (tx_hash, tx_info["tx_status"]["block_number"], "output", "0x0")
+    return record, make_output_cell_input(tx_dict, 1)
 
 
 def _seed_typed_transactions(
     indexer_node: CkbNode, rich_node: CkbNode
-) -> Tuple[str, str]:
-    """Deploy `always_success` (TYPE_ID) and commit typed transactions in pure Python."""
+) -> Tuple[str, Dict[str, TxIoRecord]]:
+    """Seed 3 distinct blocks with overlapping `args` (`0x02`, `0x02aa`, `0xaa02bb`)."""
     client = indexer_node.getClient()
     ctx = discover_dev_context(client)
     contract = deploy_always_success(
         client, ctx.account1_cell, ctx, private_key=ACCOUNT_PRIVATE_1
     )
-    type_script = make_script(contract.type_hash, "type", "0x02")
-    cell_cap = 200 * SHANNON_PER_CKB
     deps = [ctx.secp256k1_dep_group, contract.cell_dep]
-
-    first_invoke_hash, first_tx = _commit_typed_outputs(
-        client,
-        contract.change_cell,
-        [OutputSpec(cell_cap, dict(ctx.account1_cell.lock), type_script, "0x0101")],
-        deps,
-    )
-    more_data = [f"0x{i:02x}{i:02x}" for i in range(2, 10)] + ["0xffff00000000ffff"]
-    more_outputs = [
-        OutputSpec(cell_cap, dict(ctx.account1_cell.lock), type_script, data)
-        for data in more_data
+    tx_specs = [
+        ("exact_02", "0x02", "0x0101", 150),
+        ("prefix_02aa", "0x02aa", "0x0202", 200),
+        ("partial_aa02bb", "0xaa02bb", "0x0303", 250),
     ]
-    _commit_typed_outputs(
-        client, make_output_cell_input(first_tx, 1), more_outputs, deps
-    )
+    funding = contract.change_cell
+    records: Dict[str, TxIoRecord] = {}
+    for label, type_args, data, cap_ckb in tx_specs:
+        output_spec = OutputSpec(
+            cap_ckb * SHANNON_PER_CKB,
+            dict(ctx.account1_cell.lock),
+            make_script(contract.type_hash, "type", type_args),
+            data,
+        )
+        record, funding = _commit_single_typed_tx(client, funding, output_spec, deps)
+        records[label] = record
     connect_and_sync_indexer_pair(indexer_node, rich_node)
-    return contract.type_hash, first_invoke_hash
+    return contract.type_hash, records
 
 
-def _query_first_tx_block_numbers(
-    nodes: Tuple[CkbNode, ...], codehash: str, args: str, search_mode: str
-) -> List[str]:
-    """Query `get_transactions` across `nodes` and return first `block_number`s."""
-    results: List[str] = []
+def _assert_transactions_multiset(
+    nodes: Sequence[CkbNode],
+    codehash: str,
+    search_mode: str,
+    expected_records: Sequence[TxIoRecord],
+) -> None:
+    """Assert full `(tx_hash, block_number, io_type, io_index)` multiset on each node."""
     search_key = {
-        "script": {"code_hash": codehash, "hash_type": "type", "args": args},
+        "script": {"code_hash": codehash, "hash_type": "type", "args": "0x02"},
         "script_type": "type",
         "script_search_mode": search_mode,
     }
+    expected_counter = Counter(expected_records)
     for node in nodes:
-        ret = node.getClient().get_transactions(search_key, "asc", "0xff", None)
-        results.append(ret["objects"][0]["block_number"])
-    return results
+        resp = node.getClient().call_full(
+            "get_transactions", [search_key, "asc", "0xff", None]
+        )
+        result = assert_jsonrpc_result(resp)
+        actual_records = [
+            (obj["tx_hash"], obj["block_number"], obj["io_type"], obj["io_index"])
+            for obj in result["objects"]
+        ]
+        assert Counter(actual_records) == expected_counter, (
+            f"get_transactions({search_mode}) mismatch on {node.rpcUrl}: "
+            f"actual={actual_records}, expected={list(expected_records)}"
+        )
 
 
 class TestGetTransactions:  # pylint: disable=too-few-public-methods
@@ -146,26 +163,31 @@ class TestGetTransactions:  # pylint: disable=too-few-public-methods
         self, get_transactions_pair: Tuple[CkbNode, CkbNode]
     ) -> None:
         indexer_node, rich_node = get_transactions_pair
-        codehash, first_invoke_hash = _seed_typed_transactions(indexer_node, rich_node)
-        first_tx_info = indexer_node.getClient().get_transaction(first_invoke_hash)
-        expected_block = first_tx_info["tx_status"]["block_number"]
+        codehash, records = _seed_typed_transactions(indexer_node, rich_node)
 
-        # prefix search mode on both backends
-        assert _query_first_tx_block_numbers(
-            get_transactions_pair, codehash, "0x02", "prefix"
-        ) == [expected_block, expected_block]
+        # exact matches only `0x02` on both backends
+        _assert_transactions_multiset(
+            get_transactions_pair,
+            codehash,
+            "exact",
+            [records["exact_02"]],
+        )
+        # prefix matches `0x02` + `0x02aa` on both backends
+        _assert_transactions_multiset(
+            get_transactions_pair,
+            codehash,
+            "prefix",
+            [records["exact_02"], records["prefix_02aa"]],
+        )
+        # partial matches `0x02` + `0x02aa` + `0xaa02bb` on RichIndexer
+        _assert_transactions_multiset(
+            (rich_node,),
+            codehash,
+            "partial",
+            [records["exact_02"], records["prefix_02aa"], records["partial_aa02bb"]],
+        )
 
-        # exact search mode on both backends
-        assert _query_first_tx_block_numbers(
-            get_transactions_pair, codehash, "0x02", "exact"
-        ) == [expected_block, expected_block]
-
-        # partial search mode on RichIndexer
-        assert _query_first_tx_block_numbers(
-            (rich_node,), codehash, "0x02", "partial"
-        ) == [expected_block]
-
-        # filter.output_data is unsupported by plain RocksDB Indexer across all modes
+        # filter.output_data is strictly rejected (-1200) by plain RocksDB Indexer
         for filter_mode in ("prefix", "exact", "partial"):
             search_key = {
                 "script": {"code_hash": codehash, "hash_type": "type", "args": "0x02"},
@@ -176,10 +198,11 @@ class TestGetTransactions:  # pylint: disable=too-few-public-methods
                     "output_data_filter_mode": filter_mode,
                 },
             }
-            with pytest.raises(Exception) as exc_info:
-                indexer_node.getClient().get_transactions(
-                    search_key, "asc", "0xff", None
-                )
-            assert (
-                "Invalid params doesn't support search_key.filter.output_data parameter"
-            ) in str(exc_info.value), f"Unexpected exception: {exc_info.value}"
+            err_resp = indexer_node.getClient().call_full(
+                "get_transactions", [search_key, "asc", "0xff", None]
+            )
+            assert_jsonrpc_error(
+                err_resp,
+                -1200,
+                "Invalid params doesn't support search_key.filter.output_data parameter",
+            )

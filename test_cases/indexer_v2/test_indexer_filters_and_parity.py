@@ -531,7 +531,24 @@ def test_idx_out_07_all_ff_prefix_upper_bound_find_idx_05(
         rich_cells = rich_a.collect_all_pages(
             "get_cells", IndexerQuerySpec(key, backend="rich_indexer")
         )
+        idx_ops = [
+            (c["out_point"]["tx_hash"], c["out_point"]["index"]) for c in idx_cells
+        ]
+        assert len(idx_ops) == len(set(idx_ops)) == len(_ALL_FF_SET)
         assert {c["output"]["lock"]["args"] for c in idx_cells} == _ALL_FF_SET
+
+        expected_rich_ops = {
+            (c["out_point"]["tx_hash"], c["out_point"]["index"])
+            for c in idx_cells
+            if c["output"]["lock"]["args"] in expected_rich_args
+        }
+        rich_ops = [
+            (c["out_point"]["tx_hash"], c["out_point"]["index"]) for c in rich_cells
+        ]
+        assert len(rich_ops) == len(
+            set(rich_ops)
+        ), f"Duplicate RichIndexer out_points: {rich_ops}"
+        assert set(rich_ops) == expected_rich_ops
         assert {c["output"]["lock"]["args"] for c in rich_cells} == expected_rich_args
 
 
@@ -1361,8 +1378,8 @@ def test_idx_out_20_same_tx_io_ordering_dual_backend(
     assert _tx_io_pairs(idx_asc) == expected_rocksdb_asc
     assert _tx_io_pairs(idx_desc) == list(reversed(expected_rocksdb_asc))
 
-    # RichIndexer `output UNION ALL input` lacks secondary sort, yet multiset is 100% equal.
-    assert _tx_io_pairs(rich_asc) != expected_rocksdb_asc
+    # RichIndexer `output UNION ALL input` lacks a secondary sort guarantee,
+    # yet its multiset of `(io_type, io_index)` pairs must equal RocksDB exactly.
     assert Counter(_tx_io_pairs(rich_asc)) == Counter(expected_rocksdb_asc)
     assert_dual_backend_parity(
         idx_asc, rich_asc, mode="transactions", allowed_divergences=("FIND-IDX-14",)

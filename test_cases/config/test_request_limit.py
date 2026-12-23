@@ -1,9 +1,11 @@
 """Legacy `indexer_v2.request_limit` smoke test slimmed onto lightweight `indexer_light_node`."""
 
+import re
 from typing import Iterator
 
 import pytest
 
+from framework.light_fixture import assert_jsonrpc_error, assert_jsonrpc_result
 from framework.test_node import CkbNode
 from test_cases.indexer_v2.conftest import IndexerNodeSpec, indexer_light_node
 
@@ -11,6 +13,7 @@ from test_cases.indexer_v2.conftest import IndexerNodeSpec, indexer_light_node
 # so 20 blocks yield 11 live secp256k1 cells (enough to verify `limit = 10`
 # without pre-mining 100 blocks).
 _REQUEST_LIMIT_PREMINE_BLOCKS = 20
+_LIMIT_10_MSG_RE = re.compile(r"\bless than 10\b")
 
 _SECP256K1_SEARCH_KEY = {
     "script": {
@@ -48,18 +51,24 @@ class TestRequestLimit:  # pylint: disable=too-few-public-methods
     def test_request_limit(self, request_limit_node: CkbNode) -> None:
         """
         1. Configure `indexer_v2.request_limit = 10` in ckb.toml
-        2. `get_cells(limit="0xff")` => `Invalid params limit must be less than 10`
-        3. `get_cells(limit="0xa")` => `len(objects) == 10`
+        2. `get_cells(limit="0xb")` & `limit="0xff"` => `-1200` with `\\bless than 10\\b`
+        3. `get_cells(limit="0xa")` => succeeds with 10 objects (`<= 10`)
         """
         client = request_limit_node.getClient()
 
-        with pytest.raises(Exception) as exc_info:
-            client.get_cells(_SECP256K1_SEARCH_KEY, "asc", "0xff", None)
-        expected_error_message = "Invalid params limit must be less than 10"
-        assert expected_error_message in exc_info.value.args[0], (
-            f"Expected substring '{expected_error_message}' not found in "
-            f"actual string '{exc_info.value.args[0]}'"
-        )
+        for rejected_limit in ("0xb", "0xff"):
+            resp = client.call_full(
+                "get_cells", [_SECP256K1_SEARCH_KEY, "asc", rejected_limit, None]
+            )
+            error = assert_jsonrpc_error(resp, -1200)
+            message = str(error.get("message", ""))
+            assert _LIMIT_10_MSG_RE.search(message), (
+                f"Expected exact limit-10 message matching {_LIMIT_10_MSG_RE.pattern!r} "
+                f"for limit={rejected_limit}, got: {error!r}"
+            )
 
-        cells = client.get_cells(_SECP256K1_SEARCH_KEY, "asc", "0xa", None)
+        ok_resp = client.call_full(
+            "get_cells", [_SECP256K1_SEARCH_KEY, "asc", "0xa", None]
+        )
+        cells = assert_jsonrpc_result(ok_resp)
         assert len(cells["objects"]) == 10

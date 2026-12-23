@@ -1082,6 +1082,10 @@ def _assert_sc04_65535_mode_behavior(
         backend="indexer",
     )
     assert len(idx_asc_txs["objects"]) == 1
+    idx_tx_entry = idx_asc_txs["objects"][0]
+    assert idx_tx_entry["tx_hash"] == tx_hash
+    assert idx_tx_entry["io_type"] == "output"
+    assert idx_tx_entry["io_index"] == "0x0"
     idx_desc_txs = assert_transactions_page_schema(
         env.indexer_rpc.get_transactions(key_65535, "desc", "0xa", None),
         grouped=False,

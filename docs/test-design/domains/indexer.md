@@ -309,7 +309,7 @@ flowchart LR
 
 ## 6. Domain 3 实测验收与 `explain-the-number` 耗时基线对比
 
-> **验收归属**：`gpBlockchain/ckb-py-integration-test#88`（`[3.B.8][Impl]`，合入 `rewrite/blackbox-v2`）  
+> **验收归属**：`gpBlockchain/ckb-py-integration-test#88`（`[3.B.8][Impl]`，合入 `rewrite/blackbox-v2`）
 > **实测 CKB 节点版本**：`ckb 0.210.0 (2488774-dirty 2026-11-05)`（经 `CKB_BIN_PATH` 环境变量注入，零本机路径硬编码）
 
 ### 6.1 `104 / 104 (100.0%)` 原子点闭环与夹具双射核验
@@ -340,7 +340,7 @@ flowchart LR
 
 | 耗时分段 | 代表用例（全量 `--durations=15` 实测） | 实测耗时 | 占全量比重 | 根因说明（`explain-the-number`） |
 | --- | --- | :---: | :---: | --- |
-| **1. 极限尺度与 1,000 块裁剪窗口（`FG-IDX-05`）** | `test_idx_sc_07_rocksdb_prune_window_1000_blocks_vs_rich_indexer`（**36.17s**）、`test_idx_sc_03_high_tx_index_full_block_intra_block_chain_spend_and_reorg`（**28.01s**）、`test_idx_sc_02_thousand_outputs_full_block_cross_batch_and_reorg`（**25.82s**）、`test_idx_sc_09_index_tx_pool_100_pending_txs_dead_cells_stress`（**7.46s**） | **97.46s** | **25.0%** | 真实挖满 1,000+ 块跨 RocksDB `KEEP_NUM=1000` 裁剪窗口、单块 1,050 outputs 跨 SQLite `BATCH_SIZE_THRESHOLD=1000` 批量写入并执行双节点 Reorg、以及 100 笔 pending tx `dead_cells` SQL 压力，属物理链上构造耗时 |
+| **1. 极限尺度与 1,000 块裁剪窗口（`FG-IDX-05`）** | `test_idx_sc_07_rocksdb_prune_window_1000_blocks_vs_rich_indexer`（**36.17s**）、`test_idx_sc_03_high_tx_index_full_block_intra_block_chain_spend_and_reorg`（**28.01s**）、`test_idx_sc_02_thousand_outputs_full_block_cross_batch_and_reorg`（**25.82s**）、`test_idx_sc_09_index_tx_pool_100_pending_txs_dead_cells_stress`（**7.46s**） | **97.46s** | **25.0%** | 真实挖满 1,000+ 块跨 RocksDB `prune_interval=1_000` / `keep_num=100` 裁剪窗口、单块 1,050 outputs 跨 SQLite `BATCH_SIZE_THRESHOLD=1000` 批量写入并执行双节点 Reorg、以及 100 笔 pending tx `dead_cells` SQL 压力，属物理链上构造耗时 |
 | **2. 双后端对称 Reorg / Truncate / 重启生命周期（`FG-IDX-04`）** | `test_filtered_blocks_single_consecutive_and_mixed_rollback[rich_indexer]`（**8.88s**）、`[indexer]`（**8.58s**）、`test_graceful_sigterm_restart_preserves_reorg_state_and_incremental_sync[rich_indexer]`（**7.76s**）及 `controlled_reorg` / `truncate` / `mid_pagination_reorg` / `SIGKILL` / `reset-data` 双后端对称执行 | **~82s** | **~21.0%** | 每条破坏性状态机用例均以独立轻双节点对在 RocksDB `Indexer` 与 SQLite `RichIndexer` 两侧对称验证，杜绝跨用例状态污染 |
 | **3. 隔离配置矩阵与 Pool Overlay（`FG-IDX-06` + `FG-IDX-07`）** | `test_index_tx_pool_false_vs_true_and_startup_catchup_gate[indexer]`（**7.33s**）/`[rich_indexer]`（**6.35s**）、`test_cell_filter_valid_rhai_mixed_inputs_and_invalid_syntax[indexer]`（**6.38s**）及 WS/TCP、`request_limit`/`timeout_limit`/`poll_interval`、CLI 互斥、Rhai `block_filter`/`init_tip_hash`/自定义路径/RocksDB 参数/PG 端口拒启 | **~154s** | **~39.5%** | 每次配置组合按需启动独立双后端轻节点（单次启停+同步 15 块约 2–7s），保障配置测试零串扰、零端口冲突、SQLite 文件锁严格隔离 |
 | **4. L0 Smoke 3 模块夹具与 103 项协议/过滤/分页断言（`FG-IDX-01`..`03`）** | `params_and_protocol` setup（**10.82s**）、`pagination_and_cursor` setup（**9.35s**）、`all_ff_prefix_upper_bound` 隔离 setup（**7.64s**）、`filters_and_parity` setup（**6.54s**）；其余 103 项 RPC 断言合计 **~8.9s** | **45.64s**（L0 单独实测） | **~11.7%** | `indexer_golden_pair` 当前为 `scope="module"`，3 个 L0 文件各自冷启 1 对双后端黄金矩阵（~26.7s）+ `FIND-IDX-05` 独立防污染对（~7.64s）；实际 103 项断言仅耗时 **~8.9s**，后续如将只读黄金对提升至 `scope="session"` 可将 L0 直接压至 **< 20s** |

@@ -1032,6 +1032,43 @@ def _verify_index_tx_pool_disabled(
     )
 
 
+def _reset_indexer_store_and_verify_wiped(node: CkbNode, backend: str) -> Path:
+    """Run `ckb reset-data` for `backend` and verify only the indexer store was wiped."""
+    ckb_dir = Path(node.ckb_dir)
+    chain_db_dir = ckb_dir / "data" / "db"
+    target_store_dir = (
+        ckb_dir / "data" / "indexer" / ("store" if backend == "indexer" else "sqlite")
+    )
+    sqlite_path = (
+        Path(node.indexer_managed.sqlite_store_path)
+        if backend == "rich_indexer" and node.indexer_managed.sqlite_store_path
+        else None
+    )
+    assert chain_db_dir.is_dir() and target_store_dir.exists()
+    if sqlite_path is not None:
+        assert sqlite_path.is_file()
+
+    reset_flag = "--indexer" if backend == "indexer" else "--rich-indexer"
+    reset_proc = subprocess.run(
+        ["./ckb", "reset-data", reset_flag, "--force"],
+        cwd=node.ckb_dir,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert (
+        reset_proc.returncode == 0
+    ), f"reset-data {reset_flag} failed:\n{reset_proc.stdout}\n{reset_proc.stderr}"
+    assert (
+        not target_store_dir.exists()
+    ), f"reset-data {reset_flag} did not remove {target_store_dir}"
+    if sqlite_path is not None:
+        assert not sqlite_path.exists()
+    assert chain_db_dir.is_dir() and any(chain_db_dir.iterdir())
+    return target_store_dir
+
+
 def _verify_index_tx_pool_startup_gate(
     indexer_custom_node_factory: Callable[..., CkbNode],
     backend: str,
@@ -1046,24 +1083,23 @@ def _verify_index_tx_pool_startup_gate(
     rpc = node.getClient()
     setup = _prepare_pool_overlay_cells(rpc, "gate")
     tracked_key = _make_lock_key(setup.tracked_lock)
-    assert rpc.get_tip_block_number() > 12
+    tip_header = rpc.get_tip_header()
+    expected_tip = int(tip_header["number"], 16)
+    expected_hash = tip_header["hash"]
+    assert expected_tip > 12
 
     managed = node.indexer_managed
     managed.stop(save_logs=False, clean=False)
     prior_ready_count = _count_pool_ready_markers(node)
-    reset_flag = "--indexer" if backend == "indexer" else "--rich-indexer"
-    reset_proc = subprocess.run(
-        ["./ckb", "reset-data", reset_flag, "--force"],
-        cwd=node.ckb_dir,
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=False,
-    )
-    assert (
-        reset_proc.returncode == 0
-    ), f"reset-data {reset_flag} failed:\n{reset_proc.stdout}\n{reset_proc.stderr}"
-    managed.restart_in_place(wait_indexer=True)
+    target_store_dir = _reset_indexer_store_and_verify_wiped(node, backend)
+
+    managed.restart_in_place(wait_indexer=False)
+    assert rpc.get_tip_block_number() == expected_tip
+    initial_tip = assert_jsonrpc_result(rpc.call_full("get_indexer_tip", []))
+    assert initial_tip is None or int(initial_tip["block_number"], 16) <= expected_tip
+
+    wait_for_indexer_tip(rpc, expected_tip, expected_hash)
+    assert target_store_dir.exists()
     _wait_pool_indexer_ready(node, expected_count=prior_ready_count + 1)
 
     cell = setup.cells["c_commit"]
