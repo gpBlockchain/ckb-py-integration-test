@@ -428,6 +428,76 @@ def test_matrix_script_rejects_format_count_tsv_and_duplicate_defects(tmp_path):
     assert "Dangling atomic ID 'STX-OUT-99'" in bad_dup.stdout
 
 
+def test_matrix_script_domain_rollup_validation(tmp_path):
+    design_dir = tmp_path / "docs" / "test-design"
+    rpc_dir = design_dir / "rpc"
+    domains_dir = design_dir / "domains"
+    tests_dir = tmp_path / "test_cases"
+    rpc_dir.mkdir(parents=True)
+    domains_dir.mkdir(parents=True)
+    tests_dir.mkdir(parents=True)
+
+    (rpc_dir / "alpha.md").write_text(
+        "| ID | Desc |\n| --- | --- |\n"
+        "| `ALP-IN-01` | a1 |\n| `ALP-IN-02` | a2 |\n"
+        "**覆盖率统计汇总（共 2 个原子测试点）**：\n",
+        encoding="utf-8",
+    )
+    (rpc_dir / "beta.md").write_text(
+        "| ID | Desc |\n| --- | --- |\n"
+        "| `BET-OUT-01` | b1 |\n"
+        "**覆盖率统计汇总（共 1 个原子测试点）**：\n",
+        encoding="utf-8",
+    )
+
+    # 1. Valid domain rollup doc defining INV-POOL-01 and summing alpha (2) + beta (1) = 3
+    (domains_dir / "pool.md").write_text(
+        "# Domain Pool\n"
+        "- [`alpha.md`](../rpc/alpha.md)\n"
+        "- [`beta.md`](../rpc/beta.md)\n"
+        "共 **3 个原子测试点**（`ALP-IN-01`, `BET-OUT-01`）。\n"
+        "| **`INV-POOL-01`** | invariant |\n"
+        "| **总计** | **3** |\n",
+        encoding="utf-8",
+    )
+    ok_proc = _run_matrix(tmp_path, strict=True)
+    assert ok_proc.returncode == 0, ok_proc.stdout
+    assert "atomic IDs defined    : 3" in ok_proc.stdout
+
+    # 2. Fake rollup count in domain doc -> MUST fail (exit 1)
+    (domains_dir / "pool.md").write_text(
+        "# Domain Pool\n"
+        "- [`alpha.md`](../rpc/alpha.md)\n"
+        "- [`beta.md`](../rpc/beta.md)\n"
+        "共 **999 个原子测试点**。\n"
+        "| **总计** | **999** |\n",
+        encoding="utf-8",
+    )
+    bad_rollup = _run_matrix(tmp_path, strict=True)
+    assert bad_rollup.returncode == 1
+    assert "actual rollup count (3)" in bad_rollup.stdout
+
+    # 3. Missing referenced RPC doc link in domain doc -> MUST fail (exit 1)
+    (domains_dir / "pool.md").write_text(
+        "# Domain Pool\n"
+        "- [`missing.md`](../rpc/missing.md)\n"
+        "共 **0 个原子测试点**。\n",
+        encoding="utf-8",
+    )
+    missing_link = _run_matrix(tmp_path, strict=True)
+    assert missing_link.returncode == 1
+    assert "docs/test-design/rpc/missing.md" in missing_link.stdout
+
+    # 4. Unlinked domain doc claiming fake count -> MUST fail (exit 1)
+    (domains_dir / "pool.md").write_text(
+        "# Domain Pool\n共 **5 个原子测试点**。\n",
+        encoding="utf-8",
+    )
+    unlinked_fake = _run_matrix(tmp_path, strict=True)
+    assert unlinked_fake.returncode == 1
+    assert "actual rollup count (0)" in unlinked_fake.stdout
+
+
 def test_light_fixture_rejects_conflicting_rpc_overrides():
     with pytest.raises(ValueError, match="Conflicting RPC port"):
         LightDevNode(
