@@ -2814,10 +2814,11 @@ def test_tpo_st_09_batch_mixed_ops_and_estimation(params_env: ParamsEnv) -> None
 @pytest.mark.known_ckb_bug("FIND-11")
 def test_tpo_cfg_04_deprecated_statics_not_disabled(params_env: ParamsEnv) -> None:
     """TPO-CFG-04 (FIND-11): `get_fee_rate_statics` still works with enable_deprecated_rpc=false."""
-    statics = assert_jsonrpc_result(
-        params_env.client.call_full("get_fee_rate_statics", [])
-    )
-    statistics = assert_jsonrpc_result(
-        params_env.client.call_full("get_fee_rate_statistics", [])
-    )
-    assert statics is not None and statics == statistics
+    resp_statics = params_env.client.call_full("get_fee_rate_statics", [])
+    resp_statistics = params_env.client.call_full("get_fee_rate_statistics", [])
+    assert "error" not in resp_statics and "result" in resp_statics
+    assert "error" not in resp_statistics and "result" in resp_statistics
+    statics = assert_jsonrpc_result(resp_statics)
+    statistics = assert_jsonrpc_result(resp_statistics)
+    assert statics is not None and set(statics.keys()) == {"mean", "median"}
+    assert statics == statistics

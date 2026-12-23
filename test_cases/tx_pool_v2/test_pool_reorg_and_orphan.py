@@ -470,6 +470,37 @@ def _assert_orphan_wakeup_and_reconcile(
     )
 
 
+def _assert_no_preflight_side_effects(
+    client: Any,
+    before_info: Dict[str, Any],
+    before_raw: Dict[str, Any],
+    tx_hashes: Sequence[str],
+) -> None:
+    """Assert `tx_pool_info`, `get_raw_tx_pool(False)`, and tx views are unchanged."""
+    after_info = assert_tx_pool_info_schema(client.tx_pool_info())
+    for field_name in (
+        "pending",
+        "proposed",
+        "orphan",
+        "verify_queue_size",
+        "total_tx_size",
+        "total_tx_cycles",
+    ):
+        assert after_info[field_name] == before_info[field_name]
+    assert client.get_raw_tx_pool(False) == before_raw
+    for tx_h in tx_hashes:
+        assert (
+            client.get_transaction(tx_h, "0x2", False)["tx_status"]["status"]
+            == "unknown"
+        )
+        assert (
+            assert_pool_tx_detail_schema(client.get_pool_tx_detail_info(tx_h))[
+                "entry_status"
+            ]
+            == "unknown"
+        )
+
+
 @pytest.mark.atomic_ids("TPO-OUT-02")
 def test_preflight_accept_zero_peer_propagation(
     reorg_pair_ctx: PairSetupContext,
@@ -483,9 +514,16 @@ def test_preflight_accept_zero_peer_propagation(
 
     info_a_before = assert_tx_pool_info_schema(client_a.tx_pool_info())
     info_b_before = assert_tx_pool_info_schema(client_b.tx_pool_info())
+    raw_a_before = client_a.get_raw_tx_pool(False)
+    raw_b_before = client_b.get_raw_tx_pool(False)
 
     tx_ok = _make_tx(reorg_pair_ctx.dev_ctx, reorg_pair_ctx.utxos[11], _NORMAL_FEE)
     tx_low = _make_tx(reorg_pair_ctx.dev_ctx, reorg_pair_ctx.utxos[12], fee=1)
+    tx_bad_sig_base = _make_tx(
+        reorg_pair_ctx.dev_ctx, reorg_pair_ctx.utxos[13], _NORMAL_FEE
+    )
+    tx_bad_sig = {**tx_bad_sig_base.tx_dict, "witnesses": ["0x"]}
+    bad_sig_hash = calc_tx_hash(tx_bad_sig)
 
     ok_res = assert_jsonrpc_result(
         client_a.call_full("test_tx_pool_accept", [tx_ok.tx_dict, "passthrough"])
@@ -493,32 +531,19 @@ def test_preflight_accept_zero_peer_propagation(
     assert assert_wire_hex_uint(ok_res["cycles"], "cycles") > 0
     assert assert_wire_hex_uint(ok_res["fee"], "fee") == _NORMAL_FEE
 
-    err_resp = client_a.call_full(
-        "test_tx_pool_accept", [tx_low.tx_dict, "passthrough"]
+    assert_jsonrpc_error(
+        client_a.call_full("test_tx_pool_accept", [tx_low.tx_dict, "passthrough"]),
+        -1104,
+        "LowFeeRate",
     )
-    assert_jsonrpc_error(err_resp, -1104, "LowFeeRate")
+    assert_jsonrpc_error(
+        client_a.call_full("test_tx_pool_accept", [tx_bad_sig, "passthrough"]),
+        -302,
+    )
 
-    for client, before in ((client_a, info_a_before), (client_b, info_b_before)):
-        after = assert_tx_pool_info_schema(client.tx_pool_info())
-        for field_name in (
-            "pending",
-            "proposed",
-            "orphan",
-            "total_tx_size",
-            "total_tx_cycles",
-        ):
-            assert after[field_name] == before[field_name]
-        for tx_h in (tx_ok.tx_hash, tx_low.tx_hash):
-            assert (
-                client.get_transaction(tx_h, "0x2", False)["tx_status"]["status"]
-                == "unknown"
-            )
-            assert (
-                assert_pool_tx_detail_schema(client.get_pool_tx_detail_info(tx_h))[
-                    "entry_status"
-                ]
-                == "unknown"
-            )
+    watched = (tx_ok.tx_hash, tx_low.tx_hash, bad_sig_hash)
+    _assert_no_preflight_side_effects(client_a, info_a_before, raw_a_before, watched)
+    _assert_no_preflight_side_effects(client_b, info_b_before, raw_b_before, watched)
 
 
 @pytest.mark.atomic_ids(

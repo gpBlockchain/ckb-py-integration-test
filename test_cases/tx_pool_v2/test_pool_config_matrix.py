@@ -73,8 +73,9 @@ _UTXO_CAPACITY = 2_000 * SHANNON_PER_CKB
 _SPLIT_FEE = 1_000_000
 _PADDED_TX_SIZE = 450
 _SMALL_POOL_LIMIT = 2_000
-_SHRINK_INITIAL_PROBES = 4
-_SHRINK_REJECT_COUNT = 36
+_SHRINK_COUNT_LIMIT = 12
+_SHRINK_INITIAL_PROBES = 12
+_SHRINK_REJECT_COUNT = 60
 _VERIFY_QUEUE_BURST = 16
 
 
@@ -1369,14 +1370,14 @@ class TestConfigGroupCFullPoolShrinkAndExpiry:
     def test_recent_reject_five_shard_shrink(
         self, full_pool_and_expiry_env: ConfigNodeSession
     ) -> None:
-        """GT-CFG-09: `keep_rejected_tx_hashes_count=5` triggers 5-shard random shrink."""
+        """GT-CFG-09: `keep_rejected_tx_hashes_count=12` triggers 5-shard random shrink."""
         env = full_pool_and_expiry_env
         env.restart_with(
             TxPoolTomlParams(
                 max_tx_pool_size=_SMALL_POOL_LIMIT,
                 min_fee_rate=1_000,
                 min_rbf_rate=1_500,
-                keep_rejected_tx_hashes_count=5,
+                keep_rejected_tx_hashes_count=_SHRINK_COUNT_LIMIT,
                 keep_rejected_tx_hashes_days=0,
                 recent_reject="shrink_recent_reject",
             )
@@ -1385,27 +1386,27 @@ class TestConfigGroupCFullPoolShrinkAndExpiry:
         client.clear_tx_pool()
         utxo = env.next_utxo()
 
-        # Phase 1: submit initial batch below count_limit=5 and prove recent_reject DB is open.
-        initial_hashes: List[str] = []
+        # Phase 1: submit 12 probes (<= count_limit) into a fresh DB to span shards and
+        # prove every initial rejection is genuinely recorded before shrink fires.
+        rejected_hashes: List[str] = []
         for idx in range(_SHRINK_INITIAL_PROBES):
             tx_rej = _make_tx(env.dev_ctx, utxo, fee=100, data=f"0x{idx:04x}")
             err_resp = client.call_full(
                 "send_transaction", [tx_rej.tx_dict, "passthrough"]
             )
             assert_jsonrpc_error(err_resp, -1104, "LowFeeRate")
-            initial_hashes.append(tx_rej.tx_hash)
+            rejected_hashes.append(tx_rej.tx_hash)
 
         initial_statuses = [
             client.get_transaction(tx_h, "0x2", False)["tx_status"]["status"]
-            for tx_h in initial_hashes
+            for tx_h in rejected_hashes
         ]
         assert all(st == "rejected" for st in initial_statuses), (
             f"recent_reject DB did not record initial rejections before shrink: "
             f"{initial_statuses}"
         )
 
-        # Phase 2: submit remaining rejections to trigger 5-shard random shrink.
-        rejected_hashes = list(initial_hashes)
+        # Phase 2: submit remaining rejections to trigger repeated 5-shard random shrink.
         for idx in range(_SHRINK_INITIAL_PROBES, _SHRINK_REJECT_COUNT):
             tx_rej = _make_tx(env.dev_ctx, utxo, fee=100, data=f"0x{idx:04x}")
             err_resp = client.call_full(
@@ -1418,12 +1419,14 @@ class TestConfigGroupCFullPoolShrinkAndExpiry:
             client.get_transaction(tx_h, "0x2", False)["tx_status"]["status"]
             for tx_h in rejected_hashes
         ]
+        initial_evicted = statuses[:_SHRINK_INITIAL_PROBES].count("unknown")
         unknown_count = statuses.count("unknown")
         retained_count = statuses.count("rejected")
-        assert unknown_count >= 1, (
-            f"Expected at least one degraded 'unknown' entry after "
-            f"{_SHRINK_REJECT_COUNT} rejections with count_limit=5, got {statuses}"
+        assert initial_evicted >= 1, (
+            f"Expected at least one confirmed-rejected initial seed tx to degrade to "
+            f"'unknown' after 5-shard shrink, got initial={statuses[:_SHRINK_INITIAL_PROBES]}"
         )
+        assert unknown_count >= 1
         assert retained_count >= 1, (
             f"Expected at least one retained 'rejected' entry after 5-shard shrink "
             f"(must not be all 'unknown'), got {statuses}"

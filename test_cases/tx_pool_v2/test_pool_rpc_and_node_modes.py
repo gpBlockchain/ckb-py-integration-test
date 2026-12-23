@@ -1951,8 +1951,12 @@ def test_deprecated_rpc_enabled_counterpart_parity(
 
         # TPO-CFG-04: deprecated aliases (`get_fee_rate_statics`, `dry_run_transaction`)
         # match canonical counterparts under enable_deprecated_rpc=true
-        assert client.call_full("get_fee_rate_statics", []) == client.call_full(
-            "get_fee_rate_statistics", []
+        resp_statics = client.call_full("get_fee_rate_statics", [])
+        resp_statistics = client.call_full("get_fee_rate_statistics", [])
+        assert "error" not in resp_statics and "result" in resp_statics
+        assert "error" not in resp_statistics and "result" in resp_statistics
+        assert assert_jsonrpc_result(resp_statics) == assert_jsonrpc_result(
+            resp_statistics
         )
         est_cycles = assert_jsonrpc_result(
             client.call_full("estimate_cycles", [tx_dict])
