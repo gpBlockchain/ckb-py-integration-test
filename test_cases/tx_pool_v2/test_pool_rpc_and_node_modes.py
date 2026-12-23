@@ -63,6 +63,8 @@ from framework.test_node import CkbNode
 from framework.tx_pool_asserter import (
     ExpectedTxState,
     TxPoolAsserter,
+    assert_pool_tx_detail_schema,
+    assert_tx_pool_info_schema,
     assert_tx_verbosity_triplet,
     assert_wire_h256,
     assert_wire_hex_uint,
@@ -1898,4 +1900,66 @@ def test_freezer_enabled_get_transaction_consistency(
         assert post_pair == pre_pair
         TxPoolAsserter(client).assert_inv_chain_02_block_cycles(
             block_hash, expected_tx_hash=tx_hash
+        )
+
+
+@pytest.mark.l1_core
+@pytest.mark.atomic_ids("GT-CFG-02", "STX-CFG-02", "TPQ-CFG-02", "TPO-CFG-04")
+def test_deprecated_rpc_enabled_counterpart_parity(
+    request: pytest.FixtureRequest,
+) -> None:
+    """Counterpart verification with `rpc.enable_deprecated_rpc = true` across all 4 groups."""
+    spec = CustomNodeSpec(
+        name="pool_v2_deprecated_true",
+        premine_blocks=2,
+        ckb_overrides={
+            "ckb_rpc_modules": list(_DEFAULT_RPC_MODULES),
+            "ckb_rpc_enable_deprecated_rpc": "true",
+        },
+    )
+    with custom_dev_node(spec, request=request) as running:
+        client = running.client
+        dev_ctx = discover_dev_context(client)
+        tx_dict, tx_hash = _make_secp_tx(dev_ctx, dev_ctx.account1_cell)
+
+        # STX-CFG-02: send_transaction works with enable_deprecated_rpc=true
+        assert (
+            assert_jsonrpc_result(
+                client.call_full("send_transaction", [tx_dict, "passthrough"])
+            )
+            == tx_hash
+        )
+        # GT-CFG-02: get_transaction works with enable_deprecated_rpc=true
+        tx_view = assert_jsonrpc_result(
+            client.call_full("get_transaction", [tx_hash, "0x2", False])
+        )
+        assert tx_view["tx_status"]["status"] == "pending"
+
+        # TPQ-CFG-02: all 3 pool query RPCs work with enable_deprecated_rpc=true
+        pool_info = assert_tx_pool_info_schema(
+            assert_jsonrpc_result(client.call_full("tx_pool_info", []))
+        )
+        assert int(pool_info["pending"], 16) == 1
+        raw_pool = assert_jsonrpc_result(client.call_full("get_raw_tx_pool", [True]))
+        assert tx_hash in raw_pool["pending"]
+        detail = assert_pool_tx_detail_schema(
+            assert_jsonrpc_result(
+                client.call_full("get_pool_tx_detail_info", [tx_hash])
+            )
+        )
+        assert detail["entry_status"] == "pending"
+
+        # TPO-CFG-04: deprecated aliases (`get_fee_rate_statics`, `dry_run_transaction`)
+        # match canonical counterparts under enable_deprecated_rpc=true
+        assert client.call_full("get_fee_rate_statics", []) == client.call_full(
+            "get_fee_rate_statistics", []
+        )
+        est_cycles = assert_jsonrpc_result(
+            client.call_full("estimate_cycles", [tx_dict])
+        )
+        dry_cycles = assert_jsonrpc_result(
+            client.call_full("dry_run_transaction", [tx_dict])
+        )
+        assert assert_wire_hex_uint(dry_cycles["cycles"], "dry_cycles") == int(
+            est_cycles["cycles"], 16
         )

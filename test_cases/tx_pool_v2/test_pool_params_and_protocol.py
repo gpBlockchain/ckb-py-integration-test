@@ -34,6 +34,7 @@ from framework.boundary_cases import (
 )
 from framework.config import ACCOUNT_PRIVATE_1, ACCOUNT_PRIVATE_2
 from framework.helper.tx_pool_builder import (
+    BlockBuildOptions,
     DevGenesisContext,
     InputCell,
     OutputSpec,
@@ -46,10 +47,12 @@ from framework.helper.tx_pool_builder import (
     calc_tx_hash,
     make_output_cell_input,
     make_secp_lock,
-    mine_empty_blocks,
+    mine_block,
     mine_tx_to_state,
     private_key_to_lock_arg,
+    proposal_short_id,
     sign_secp256k1_tx,
+    wait_tx_pool_synced,
     wait_until,
 )
 from framework.light_fixture import assert_jsonrpc_error, assert_jsonrpc_result
@@ -57,6 +60,7 @@ from framework.rpc import RPCClient, UNSET
 from framework.test_node import CkbNode
 from framework.tx_pool_asserter import (
     TX_SIZE_LIMIT,
+    assert_fee_rate_statistics_consistent,
     assert_pool_tx_detail_schema,
     assert_raw_tx_pool_schema,
     assert_tx_pool_info_schema,
@@ -242,14 +246,66 @@ def _discover_genesis_scripts(
     return cb_hash, dao_code_hash, dao_cell_dep, multisig_code_hash, secp_code_deps
 
 
+def _fast_empty_blocks(client: RPCClient, count: int) -> None:
+    """Generate `count` empty blocks quickly via `generate_block` and sync tx_pool once."""
+    for _ in range(count):
+        client.generate_block()
+    wait_tx_pool_synced(client, timeout=15.0)
+
+
+def _commit_fee_window_ladder(
+    client: RPCClient,
+    dev_ctx: DevGenesisContext,
+    probe_cells: Sequence[InputCell],
+) -> str:
+    """Commit 5 distinct-fee txs at exact tip offsets H-101, H-100, H-20, H-2, and H."""
+    fees = (5_000_000, 2_000_000, 500_000, 100_000, 10_000)
+    txs = [
+        build_transfer_tx(
+            TxBuildParams(
+                inputs=[cell],
+                fee=fee,
+                cell_deps=[dev_ctx.secp256k1_dep_group],
+                private_key=ACCOUNT_PRIVATE_1,
+            )
+        )
+        for cell, fee in zip(probe_cells, fees)
+    ]
+    pids = [proposal_short_id(calc_tx_hash(tx)) for tx in txs]
+
+    # H-103: propose tx_102 & tx_101; H-102: empty; H-101: commit tx_102; H-100: commit tx_101
+    mine_block(
+        client, BlockBuildOptions(False, False, extra_proposals=[pids[0], pids[1]])
+    )
+    _fast_empty_blocks(client, 1)
+    mine_block(client, BlockBuildOptions(False, False, extra_transactions=[txs[0]]))
+    mine_block(client, BlockBuildOptions(False, False, extra_transactions=[txs[1]]))
+
+    # H-99..H-23 (77 empty); H-22: propose tx_21; H-21: empty; H-20: commit tx_21
+    _fast_empty_blocks(client, 77)
+    mine_block(client, BlockBuildOptions(False, False, extra_proposals=[pids[2]]))
+    _fast_empty_blocks(client, 1)
+    mine_block(client, BlockBuildOptions(False, False, extra_transactions=[txs[2]]))
+
+    # H-19..H-5 (15 empty); H-4: propose tx_3; H-3: propose tx_1; H-2: tx_3; H-1: empty; H: tx_1
+    _fast_empty_blocks(client, 15)
+    mine_block(client, BlockBuildOptions(False, False, extra_proposals=[pids[3]]))
+    mine_block(client, BlockBuildOptions(False, False, extra_proposals=[pids[4]]))
+    mine_block(client, BlockBuildOptions(False, False, extra_transactions=[txs[3]]))
+    _fast_empty_blocks(client, 1)
+    mine_block(client, BlockBuildOptions(False, False, extra_transactions=[txs[4]]))
+    return calc_tx_hash(txs[0])
+
+
 def _seed_split_and_fee_blocks(
     client: RPCClient, dev_ctx: DevGenesisContext, slot_count: int = 20
 ) -> Tuple[str, str, List[InputCell]]:
-    """Split account1 into `slot_count` live UTXOs and commit a second high-fee block."""
+    """Split account1 into `slot_count` live UTXOs plus 5 exact fee-window ladder blocks."""
     lock1 = make_secp_lock(private_key_to_lock_arg(ACCOUNT_PRIVATE_1))
     slot_cap = 1_000 * SHANNON_PER_CKB
-    change_cap = dev_ctx.account1_cell.capacity - slot_count * slot_cap - 10_000
-    split_outputs = [OutputSpec(slot_cap, lock1) for _ in range(slot_count)] + [
+    total_slots = slot_count + 5
+    change_cap = dev_ctx.account1_cell.capacity - total_slots * slot_cap - 10_000
+    split_outputs = [OutputSpec(slot_cap, lock1) for _ in range(total_slots)] + [
         OutputSpec(change_cap, lock1)
     ]
     split_tx = build_transfer_tx(
@@ -266,19 +322,10 @@ def _seed_split_and_fee_blocks(
     )
     mine_tx_to_state(client, split_hash, "committed")
 
-    mine_empty_blocks(client, 1)
-    high_fee_tx = build_transfer_tx(
-        TxBuildParams(
-            inputs=[make_output_cell_input(split_tx, slot_count)],
-            fee=500_000,
-            cell_deps=[dev_ctx.secp256k1_dep_group],
-            private_key=ACCOUNT_PRIVATE_1,
-        )
-    )
-    high_fee_hash = assert_jsonrpc_result(
-        client.call_full("send_transaction", [high_fee_tx, "passthrough"])
-    )
-    mine_tx_to_state(client, high_fee_hash, "committed")
+    probe_cells = [
+        make_output_cell_input(split_tx, idx) for idx in range(slot_count, total_slots)
+    ]
+    high_fee_hash = _commit_fee_window_ladder(client, dev_ctx, probe_cells)
     live_utxos = [make_output_cell_input(split_tx, idx) for idx in range(slot_count)]
     return split_hash, high_fee_hash, live_utxos
 
@@ -2447,28 +2494,32 @@ def test_tpo_in_12_fee_rate_target_defaults_and_alias_equivalence(
 def test_tpo_in_13_fee_rate_target_lower_bound_and_even_to_odd(
     params_env: ParamsEnv,
 ) -> None:
-    """TPO-IN-13: Even `target` rounds up to odd (0==1, 2==3, 20==21) with real window diff."""
+    """TPO-IN-13: Even `target` rounds up to odd with strict window boundary diffs."""
     for method in FEE_RATE_METHODS:
         res_0 = assert_jsonrpc_result(params_env.client.call_full(method, ["0x0"]))
         res_1 = assert_jsonrpc_result(params_env.client.call_full(method, ["0x1"]))
         res_2 = assert_jsonrpc_result(params_env.client.call_full(method, ["0x2"]))
         res_3 = assert_jsonrpc_result(params_env.client.call_full(method, ["0x3"]))
+        res_19 = assert_jsonrpc_result(params_env.client.call_full(method, ["0x13"]))
         res_20 = assert_jsonrpc_result(params_env.client.call_full(method, ["0x14"]))
         res_21 = assert_jsonrpc_result(params_env.client.call_full(method, ["0x15"]))
 
+        # Exact ladder at H (10k), H-2 (100k), H-20 (500k) proves:
+        # 0==1 != 2==3 == 19 != 20==21
         assert res_0 == res_1 and res_0 is not None
-        assert res_2 == res_3 and res_2 is not None
-        assert res_20 == res_21 and res_20 is not None
-        # Fixture placed split_tx (fee 10_000) and high_fee_tx (fee 500_000) multiple
-        # blocks apart, so 1-block window (0/1) strictly differs from 21-block window.
-        assert res_1 != res_21
+        assert res_1 != res_2 and res_2 == res_3
+        assert res_19 == res_3
+        assert res_19 != res_20 and res_20 == res_21
+
+    for target in (1, 3, 19, 21):
+        assert assert_fee_rate_statistics_consistent(params_env.client, target=target)
 
 
 @pytest.mark.atomic_ids("TPO-IN-14")
 def test_tpo_in_14_fee_rate_target_upper_bound_and_101_clamp(
     params_env: ParamsEnv,
 ) -> None:
-    """TPO-IN-14: Targets 100, 101, 102, u64::MAX-1, u64::MAX all succeed and clamp to 101."""
+    """TPO-IN-14: Targets 100..u64::MAX clamp to 101, differ from 21/99, exclude H-101."""
     upper_targets = [
         "0x64",
         "0x65",
@@ -2477,13 +2528,20 @@ def test_tpo_in_14_fee_rate_target_upper_bound_and_101_clamp(
         "0xffffffffffffffff",
     ]
     for method in FEE_RATE_METHODS:
+        res_21 = assert_jsonrpc_result(params_env.client.call_full(method, ["0x15"]))
+        res_99 = assert_jsonrpc_result(params_env.client.call_full(method, ["0x63"]))
         results = [
             assert_jsonrpc_result(params_env.client.call_full(method, [target]))
             for target in upper_targets
         ]
         assert results[0] is not None
+        assert results[0] != res_21
+        assert results[0] != res_99
         for res in results[1:]:
             assert res == results[0]
+
+    # Independent oracle confirms H-100 (2M) is included and H-101 (5M) is excluded.
+    assert assert_fee_rate_statistics_consistent(params_env.client, target=101)
 
 
 @pytest.mark.atomic_ids("TPO-IN-15")

@@ -2543,6 +2543,7 @@ def _verify_remove_states_and_dirty_template(lifecycle_env: LifecycleEnv) -> Non
     client, asserter = lifecycle_env.client, lifecycle_env.asserter
     c_p, c_g, c_pr = lifecycle_env.take_fast(3)
 
+    client.clear_tx_pool()
     h_p = client.send_transaction(
         lifecycle_env.make_fast_tx(c_p, fee=5_000), "passthrough"
     )
@@ -2552,6 +2553,16 @@ def _verify_remove_states_and_dirty_template(lifecycle_env: LifecycleEnv) -> Non
         and client.remove_transaction(h_p) is False
     )
     _assert_recent_reject(asserter, h_p, False)
+    # TPO-OUT-19: tx_pool_info & get_raw_tx_pool drop to zero immediately after remove,
+    # contrasting directly against the stale block template below (FIND-02).
+    info_after_rm = assert_tx_pool_info_schema(client.tx_pool_info())
+    assert info_after_rm["pending"] == "0x0" and info_after_rm["proposed"] == "0x0"
+    assert (
+        info_after_rm["total_tx_size"] == "0x0"
+        and info_after_rm["total_tx_cycles"] == "0x0"
+    )
+    raw_after_rm = assert_raw_tx_pool_schema(client.get_raw_tx_pool(True), verbose=True)
+    assert not raw_after_rm["pending"] and not raw_after_rm["proposed"]
     # FIND-02 dirty cache sentinel: template still holds removed proposal until reset
     assert proposal_short_id(h_p) in client.get_block_template()["proposals"]
     client.clear_tx_pool()
@@ -2789,7 +2800,11 @@ def test_l0_remove_clear_dirty_template_revival_and_8_point_reconcile(
 def test_l1_fee_rate_statistics_window_math_and_alias_parity(
     lifecycle_env: LifecycleEnv,
 ):
-    """Verify cold-start null, mean/median math (1/2/3/high-cycles), window edge & aliases."""
+    """Verify cold-start null, mean/median math (1/2/3/high-cycles), window edge & aliases.
+
+    Note: historical blocks missing `txs_sizes` (TPO-OUT-13(e)) are covered by the
+    dedicated regression suite `test_cases/get_fee_rate_statistics/test_5252_missing_tx_sizes.py`.
+    """
     client, cold = lifecycle_env.client, lifecycle_env.cold
     assert (
         cold.tip0_fee_stats == cold.tip0_fee_statics
@@ -2804,12 +2819,20 @@ def test_l1_fee_rate_statistics_window_math_and_alias_parity(
     assert assert_fee_rate_statistics_consistent(client, target=21) is None
 
     cell_1, cell_2, cell_3, cell_4 = lifecycle_env.take_fast(4)
+    # 1 sample (odd=1)
     _commit_via_submit_block(client, [lifecycle_env.make_fast_tx(cell_1, fee=5_000)])
     assert assert_fee_rate_statistics_consistent(client, target=5) is not None
 
+    # 2 samples (even=2, floor average of 2 rates)
     _commit_via_submit_block(client, [lifecycle_env.make_fast_tx(cell_2, fee=17_000)])
     assert assert_fee_rate_statistics_consistent(client, target=7) is not None
 
+    # 3 samples (odd=3, exact middle sample median)
+    _commit_via_submit_block(client, [lifecycle_env.make_fast_tx(cell_3, fee=31_000)])
+    stats_3 = assert_fee_rate_statistics_consistent(client, target=9)
+    assert stats_3 is not None
+
+    # 4 samples incl. high-cycles script tx (cycles-bound weight)
     tx_cyc = build_transfer_tx(
         TxBuildParams(
             inputs=[cell_4],
@@ -2828,9 +2851,7 @@ def test_l1_fee_rate_statistics_window_math_and_alias_parity(
             sign=False,
         )
     )
-    _commit_via_submit_block(
-        client, [lifecycle_env.make_fast_tx(cell_3, fee=31_000), tx_cyc]
-    )
+    _commit_via_submit_block(client, [tx_cyc])
     assert assert_fee_rate_statistics_consistent(client, target=21) is not None
 
     for raw_params in ([], [None], ["0x0"], ["0x2"], ["0x66"], ["0x1"], ["bad"]):
@@ -3123,7 +3144,9 @@ def _verify_destructive_churn(lifecycle_env: LifecycleEnv) -> None:
             resp = client.call_full("send_transaction", [tx_item, "passthrough"])
             if "error" in resp and resp["error"]["code"] == -1:
                 errors.append(f"Internal error on send_transaction: {resp}")
-            client.call_full("remove_transaction", [tx_h])
+            rem_resp = client.call_full("remove_transaction", [tx_h])
+            if "error" in rem_resp or not isinstance(rem_resp.get("result"), bool):
+                errors.append(f"Invalid remove_transaction response: {rem_resp}")
 
     def _reader_loop() -> None:
         while not stop_flag.is_set():
@@ -3134,9 +3157,21 @@ def _verify_destructive_churn(lifecycle_env: LifecycleEnv) -> None:
                 )
             assert client.tx_pool_ready() is True
             assert_raw_tx_pool_schema(client.get_raw_tx_pool(True), verbose=True)
-            assert_pool_tx_detail_schema(
+            detail = assert_pool_tx_detail_schema(
                 client.get_pool_tx_detail_info(churn_hashes[0])
             )
+            entry_status = detail["entry_status"]
+            rank = int(detail["rank_in_pending"], 16)
+            pending_cnt = int(detail["pending_count"], 16)
+            if entry_status in ("pending", "gap"):
+                assert 1 <= rank <= pending_cnt, (
+                    f"Inconsistent rank_in_pending={rank} vs pending_count={pending_cnt} "
+                    f"for status={entry_status}: {detail}"
+                )
+            elif entry_status in ("proposed", "unknown"):
+                assert (
+                    rank == 0
+                ), f"Expected rank_in_pending=0 for {entry_status}: {detail}"
             for method, params in (
                 ("estimate_cycles", [churn_txs[0]]),
                 ("test_tx_pool_accept", [churn_txs[0], "passthrough"]),
@@ -3158,6 +3193,27 @@ def _verify_destructive_churn(lifecycle_env: LifecycleEnv) -> None:
     assert not errors, f"Concurrency errors: {errors}"
     wait_tx_pool_synced(client, timeout=10.0)
     assert_pool_snapshot_consistent(client)
+
+
+def _assert_conflict_race(
+    client: Any, txs: Sequence[Dict[str, Any]], exact_one_winner: bool
+) -> None:
+    """Assert concurrent conflicting submissions yield expected winners and conflict codes."""
+    conflict_codes = (-301, -1107, -1111, -1108)
+    expected_hashes = {calc_tx_hash(tx) for tx in txs}
+    responses = _run_concurrent_submits(client, txs, workers=len(txs))
+    oks = [resp["result"] for resp in responses if "result" in resp]
+    errs = [resp["error"]["code"] for resp in responses if "error" in resp]
+    assert len(oks) + len(errs) == len(txs)
+    assert all(tx_h in expected_hashes for tx_h in oks)
+    assert all(code in conflict_codes for code in errs)
+    if exact_one_winner:
+        assert len(oks) == 1 and len(errs) == len(txs) - 1
+    else:
+        assert 1 <= len(oks) <= len(txs)
+    assert int(client.tx_pool_info()["pending"], 16) == 1
+    assert_pool_snapshot_consistent(client)
+    client.clear_tx_pool()
 
 
 @pytest.mark.l1_core
@@ -3191,19 +3247,13 @@ def test_l1_concurrent_submit_races_and_destructive_churn(
         lifecycle_env.make_fast_tx(c_eq, fee=5_000, data=f"0x{i:02x}")
         for i in range(10)
     ]
-    res_eq = _run_concurrent_submits(client, eq_txs, workers=10)
-    assert all(resp.get("error", {}).get("code") != -1 for resp in res_eq)
-    assert int(client.tx_pool_info()["pending"], 16) == 1
-    client.clear_tx_pool()
+    _assert_conflict_race(client, eq_txs, exact_one_winner=True)
 
     esc_txs = [
         lifecycle_env.make_fast_tx(c_esc, fee=5_000 + i * 3_000, data=f"0x{i:02x}")
         for i in range(10)
     ]
-    res_esc = _run_concurrent_submits(client, esc_txs, workers=10)
-    assert all(resp.get("error", {}).get("code") != -1 for resp in res_esc)
-    assert int(client.tx_pool_info()["pending"], 16) == 1
-    client.clear_tx_pool()
+    _assert_conflict_race(client, esc_txs, exact_one_winner=False)
 
     indep_txs = [
         lifecycle_env.make_fast_tx(cell, fee=5_000)

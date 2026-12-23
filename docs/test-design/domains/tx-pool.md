@@ -446,24 +446,26 @@ flowchart LR
 
 | 验收套件 / 门禁 | 实跑 pytest 命令（均注入 `CKB_BIN_PATH`） | 用例通过数 | 覆盖原子点（占比） | 实测耗时 | 第 4.4 节预算 | 结论 |
 | --- | --- | :---: | :---: | :---: | :---: | :-: |
-| **L0 Smoke 门禁** | `pytest -m "domain_tx_pool and l0_smoke" -v --durations=15 test_cases/tx_pool_v2/` | **244 passed**（41 deselected） | **193 / 297**（65.0%） | **26.92s** | 20–30s | 达标 |
-| **L0 + L1 Core 门禁** | `pytest -m "domain_tx_pool and (l0_smoke or l1_core)" -v --durations=15 test_cases/tx_pool_v2/` | **271 passed**（14 deselected） | **267 / 297**（89.9%） | **94.66s**（1m34s） | 75–115s | 达标 |
-| **全量 L0 + L1 + L2** | `pytest -v --durations=15 test_cases/tx_pool_v2/` | **285 passed**（0 skipped） | **297 / 297**（100.0%） | **187.33s**（3m07s） | 145–210s | 达标 |
-| **解绑后 3 个存量 RPC 文件** | `pytest -v --durations=15 test_cases/rpc/test_tx_pool_info.py test_cases/rpc/test_get_pool_tx_detail_info.py test_cases/rpc/test_get_transaction.py` | **6 passed** | 存量冒烟回归 | **7.38s** | ≤ 15s | 达标 |
-| **底座 Foundation 套件** | `pytest -v --durations=15 test_cases/rpc/test_framework_foundation.py` | **35 passed** | 底座 & 校验器 | **15.15s** | ≤ 30s | 达标 |
-| **存量框架单测套件** | `pytest -v test_cases/framework/test_{download,miner,normal_queue_wait,rpc_call,signed_transaction,contract_builder}.py` | **39 passed** | 框架纯单测 | **0.32s** | ≤ 5s | 达标 |
+| **L0 Smoke 门禁** | `pytest -m "domain_tx_pool and l0_smoke" -v --durations=10 test_cases/tx_pool_v2/` | **244 passed**（43 deselected） | **193 / 297**（65.0%） | **25.59s** | 20–30s | 达标 |
+| **L0 + L1 Core 门禁** | `pytest -m "domain_tx_pool and (l0_smoke or l1_core)" -v --durations=15 test_cases/tx_pool_v2/` | **273 passed**（14 deselected） | **267 / 297**（89.9%） | **96.35s**（1m36s） | 75–115s | 达标 |
+| **全量 L0 + L1 + L2** | `pytest -v --durations=15 test_cases/tx_pool_v2/` | **287 passed**（0 skipped） | **297 / 297**（100.0%） | **183.89s**（3m03s） | 145–210s | 达标 |
+| **解绑后 3 个存量 RPC 文件** | `pytest -v --durations=10 test_cases/rpc/test_tx_pool_info.py test_cases/rpc/test_get_pool_tx_detail_info.py test_cases/rpc/test_get_transaction.py` | **6 passed** | 存量冒烟回归 | **5.77s** | ≤ 15s | 达标 |
+| **底座 Foundation 套件** | `pytest -v --durations=10 test_cases/rpc/test_framework_foundation.py` | **35 passed** | 底座 & 校验器 | **14.91s** | ≤ 30s | 达标 |
+| **存量框架单测套件** | `pytest -v test_cases/framework/test_{download,miner,normal_queue_wait,rpc_call,signed_transaction,contract_builder}.py` | **39 passed** | 框架纯单测 | **0.34s** | ≤ 5s | 达标 |
 | **非域 2 `node_fixture.py` 兼容收集** | `pytest --collect-only -q test_cases/rpc/test_{generate_epochs,get_cells,get_cells_capacity,get_consensus,get_deployments_info,get_transactions,rich_indexer_prefix_boundary}.py` | **7 collected**（0 errors） | 非域 2 零破坏 | **0.14s** | — | 零破坏 |
+
+> **跨模型 `interrogate` 对抗复核加固**：本轮实测基于修复跨模型对抗审查提出的 **5 项 Major + 4 项 Minor** 后的终版代码（`pylint` `10.00/10`），包括：`GT-CFG-09` 独立空库双阶段校验防全 `unknown` 误过、并发竞态严格校验 `remove_transaction` / `rank_in_pending` / 双花单胜者错误码、`TPO-IN-13/14` 精确 5 偏移费率阶梯验证 `1 != 2 == 3` / `19 != 20 == 21` / `100 == 101 == 102 == u64::MAX != 21`、非空 `verify_queue` 下 `clear_tx_pool` 隔离与 `remove_transaction` 单删、互联双节点 `test_tx_pool_accept` 零对端传播、以及 `enable_deprecated_rpc = true` 双值对照。
 
 ### 6.3 `explain-the-number`：新套件耗时 Top 瓶颈分解（基于全量 `--durations=15`）
 
-全量 285 项用例（覆盖 297 / 297 原子点 + 24 项域 2 底座单测/冒烟）实测 **187.33s**，主要耗时构成透明可解释（零裸 `time.sleep` 盲等）：
+全量 287 项用例（覆盖 297 / 297 原子点 + 24 项域 2 底座单测/冒烟）实测 **183.89s**，主要耗时构成透明可解释（零裸 `time.sleep` 盲等）：
 
 | 耗时分段 | 代表用例（`--durations=15` 实测） | 实测耗时 | 占全量比重 | 根因说明（`explain-the-number`） |
 | --- | --- | :---: | :---: | --- |
-| **1. CKB Freezer 后台周期（L2 单点）** | `test_freezer_enabled_get_transaction_consistency` | **61.98s** | **33.1%** | CKB 内部 Freezer 后台线程硬编码 **60s** 固定冻结 tick 间隔，属被测系统物理等待下界；剔除此单点后其余 284 项用例实测仅 **125.35s** |
-| **2. 高 Cycles 与极限尺度构造（L1/L2）** | `test_async_exceeded_maximum_cycles_rejected`（8.10s）、`test_cycles_limit_fork_reorg_and_v211_cpu_budget_sentinel`（7.22s）、`test_full_block_high_tx_index_proposals_and_pool_batch_scale`（6.76s）、`test_550kb_gap_tx_reorg_bypass_restart_and_fee_stats`（6.69s）、`test_max_ancestors_count_clamp_raise_and_cell_ref_eviction`（5.33s）、`test_512kb_boundary_and_five_bloat_sources`（4.59s）、`test_high_cycles_tiers_and_cycles_bound_weight`（4.04s） | **42.73s** | **22.8%** | 含循环合约部署与多档 VM cycles 执行、单块千笔级交易/1,500 提案组装、550 KB 夹缝交易双节点 Reorg + 重启、以及 **1,000 / 1,001 级祖先链**真实构链与池验 |
-| **3. 轻量夹具冷启与同步开销** | 单节点 15 块冷启（1.82s–2.70s/次）；双节点 15 块建链同步（`test_real_node_pair_fixture_synced` 4.38s、`test_orphan_pool_isolation_clear_remove_and_wakeup` 4.35s）；非挖矿模式节点冷启（4.24s） | **~34s** | **~18.1%** | 动态空闲端口 + 15 块最小预挖 + Indexer 追平 + 优雅重启（`test_l1_graceful_restart_persistence_and_pool_ready` 2.84s） |
-| **4. 其余 ~260 项协议/状态机/配置用例** | `FG-POOL-01` 210 项参数化协议边界 + `FG-POOL-02` 10 项主状态机多视图对账 + `FG-POOL-05/06` 常规用例 | **~48.6s** | **~26.0%** | 毫秒级 JSON-RPC 往返 + 8 状态点 `TxPoolAsserter` 跨 5 视图全量对账 |
+| **1. CKB Freezer 后台周期（L2 单点）** | `test_freezer_enabled_get_transaction_consistency` | **62.16s** | **33.8%** | CKB 内部 Freezer 后台线程硬编码 **60s** 固定冻结 tick 间隔，属被测系统物理等待下界；剔除此单点后其余 286 项用例实测仅 **121.73s** |
+| **2. 高 Cycles 与极限尺度构造（L1/L2）** | `test_async_exceeded_maximum_cycles_rejected`（8.13s）、`test_cycles_limit_fork_reorg_and_v211_cpu_budget_sentinel`（7.03s）、`test_full_block_high_tx_index_proposals_and_pool_batch_scale`（6.91s）、`test_550kb_gap_tx_reorg_bypass_restart_and_fee_stats`（6.46s）、`test_max_ancestors_count_clamp_raise_and_cell_ref_eviction`（5.17s）、`test_512kb_boundary_and_five_bloat_sources`（4.63s）、`test_high_cycles_tiers_and_cycles_bound_weight`（3.55s） | **41.88s** | **22.8%** | 含循环合约部署与多档 VM cycles 执行、单块千笔级交易/1,500 提案组装、550 KB 夹缝交易双节点 Reorg + 重启、以及 **1,000 / 1,001 级祖先链**真实构链与池验 |
+| **3. 轻量夹具冷启与同步开销** | 单节点 15 块冷启（1.73s–2.87s/次）；双节点 15 块建链同步（`test_preflight_accept_zero_peer_propagation` 4.68s、`test_real_node_pair_fixture_synced` 4.17s）；非挖矿模式节点冷启（3.99s）；`enable_deprecated_rpc=true` 对照节点（2.40s） | **~35s** | **~19.0%** | 动态空闲端口 + 15 块最小预挖 + Indexer 追平 + 优雅重启（`test_l1_graceful_restart_persistence_and_pool_ready` 2.89s） |
+| **4. 其余 ~260 项协议/状态机/配置用例** | `FG-POOL-01` 210 项参数化协议边界 + `FG-POOL-02` 10 项主状态机多视图对账 + `FG-POOL-05/06` 常规用例 | **~44.9s** | **~24.4%** | 毫秒级 JSON-RPC 往返 + 8 状态点 `TxPoolAsserter` 跨 5 视图全量对账 |
 
 ### 6.4 `subtract-before-you-add`：存量重型夹具瘦身实测对比与留存清单
 
@@ -471,10 +473,10 @@ flowchart LR
 
 | 存量文件 | 迁移前夹具（`node_fixture.py`） | 迁移前实测耗时与状态 | 迁移后夹具（`light_dev_node` + 纯 Python `tx_pool_builder`） | 迁移后实测耗时与状态 | 量化收益 |
 | --- | --- | --- | --- | --- | --- |
-| `test_cases/rpc/test_tx_pool_info.py` | `get_cluster_indexer`（**2 节点 / 1,100 块**） | **62.96s**（setup 56.06s + teardown 6.90s，1 passed） | `light_dev_node`（**1 节点 / 15 块**） | **2.09s**（setup 2.04s + teardown 0.05s，1 passed） | 节点 `-50%`、块数 `-98.6%`、耗时 **`-96.7%`（30.1×）** |
-| `test_cases/rpc/test_get_pool_tx_detail_info.py` | `get_cluster`（**4 节点 / 1,100 块**）+ `source/ckb-cli` | **87.71s** 仅夹具（setup 73.64s + teardown 14.07s；缺 `source/ckb-cli` 直接失败） | `light_dev_node`（**1 节点 / 15 块**）+ 纯 Python 签名 | **2.75s**（setup 2.64s + call 0.04s + teardown 0.07s，1 passed） | 节点 `-75%`、块数 `-98.6%`、耗时 **`-96.9%`（31.9×）**，消除 `ckb-cli` 强依赖 |
-| `test_cases/rpc/test_get_transaction.py` | `get_cluster`（**4 节点 / 1,100 块**）+ `source/ckb-cli` + `time.sleep(1)` 轮询 | **84.61s** 仅夹具（setup 70.98s + teardown 13.63s；缺 `source/ckb-cli` 3/4 失败） | `light_dev_node`（**1 节点 / 15 块**）+ 预拆分 4 独立 UTXO + 确定性 `mine_tx_to_state` | **2.38s**（setup 2.15s + 4 calls 0.17s + teardown 0.06s，4 passed） | 节点 `-75%`、块数 `-98.6%`、耗时 **`-97.2%`（35.5×）**，消除盲等与 `ckb-cli` |
-| **3 文件实跑对比** | **10 节点 / 3,300 块** | **247.00s（4m07s）**（仅 2/6 通过，缺 `ckb-cli` 4/6 失败） | **3 节点 / 45 块** | **7.38s**（**6/6 全通过**） | **节点 -70.0% / 块数 -98.6% / 耗时 -97.0%（33.5× 提速）** |
+| `test_cases/rpc/test_tx_pool_info.py` | `get_cluster_indexer`（**2 节点 / 1,100 块**） | **62.96s**（setup 56.06s + teardown 6.90s，1 passed） | `light_dev_node`（**1 节点 / 15 块**） | **1.92s**（setup 1.87s + teardown 0.05s，1 passed） | 节点 `-50%`、块数 `-98.6%`、耗时 **`-97.0%`（32.8×）** |
+| `test_cases/rpc/test_get_pool_tx_detail_info.py` | `get_cluster`（**4 节点 / 1,100 块**）+ `source/ckb-cli` | **87.71s** 仅夹具（setup 73.64s + teardown 14.07s；缺 `source/ckb-cli` 直接失败） | `light_dev_node`（**1 节点 / 15 块**）+ 纯 Python 签名 | **1.77s**（setup 1.68s + call 0.04s + teardown 0.05s，1 passed） | 节点 `-75%`、块数 `-98.6%`、耗时 **`-98.0%`（49.6×）**，消除 `ckb-cli` 强依赖 |
+| `test_cases/rpc/test_get_transaction.py` | `get_cluster`（**4 节点 / 1,100 块**）+ `source/ckb-cli` + `time.sleep(1)` 轮询 | **84.61s** 仅夹具（setup 70.98s + teardown 13.63s；缺 `source/ckb-cli` 3/4 失败） | `light_dev_node`（**1 节点 / 15 块**）+ 预拆分 4 独立 UTXO + 确定性 `mine_tx_to_state` | **1.95s**（setup 1.71s + 4 calls 0.19s + teardown 0.05s，4 passed） | 节点 `-75%`、块数 `-98.6%`、耗时 **`-97.7%`（43.4×）**，消除盲等与 `ckb-cli` |
+| **3 文件实跑对比** | **10 节点 / 3,300 块** | **247.00s（4m07s）**（仅 2/6 通过，缺 `ckb-cli` 4/6 失败） | **3 节点 / 45 块** | **5.77s**（**6/6 全通过**） | **节点 -70.0% / 块数 -98.6% / 耗时 -97.7%（42.8× 提速）** |
 
 #### （2）新套件 vs 存量慢夹具全局对比与 `tx_pool_refactor/` 留存裁定
 

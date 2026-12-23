@@ -560,7 +560,7 @@ class LightDevNode:  # pylint: disable=too-many-instance-attributes
                             self.options.name,
                             exc,
                         )
-                    except BaseException:  # pylint: disable=broad-exception-caught
+                    except Exception:  # pylint: disable=broad-exception-caught
                         pass
         finally:
             if clean and self._owns_node_dir and self.node is not None:

@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Domain 2 (FG-POOL-03 / 2.B.3): Dual-node Reorg, Side-Chain Isolation & Orphan Pool.
 
 Covers all 17 FG-POOL-03 atomic test points on a single lightweight 15-block dev
@@ -34,7 +35,7 @@ from framework.helper.tx_pool_builder import (
     wait_tx_pool_synced,
     wait_until,
 )
-from framework.light_fixture import assert_jsonrpc_error
+from framework.light_fixture import assert_jsonrpc_error, assert_jsonrpc_result
 from framework.test_node import CkbNode
 from framework.tx_pool_asserter import (
     ExpectedTxState,
@@ -467,6 +468,57 @@ def _assert_orphan_wakeup_and_reconcile(
     assert (
         snap.tx_views[staged.orphan_remove.tx_hash]["tx_status"]["status"] == "unknown"
     )
+
+
+@pytest.mark.atomic_ids("TPO-OUT-02")
+def test_preflight_accept_zero_peer_propagation(
+    reorg_pair_ctx: PairSetupContext,
+) -> None:
+    """TPO-OUT-02: `test_tx_pool_accept` has zero local or peer propagation side effects."""
+    client_a = reorg_pair_ctx.node_a.getClient()
+    client_b = reorg_pair_ctx.node_b.getClient()
+    _clear_both_pools(client_a, client_b)
+    assert len(client_a.get_peers()) >= 1 and len(client_b.get_peers()) >= 1
+    assert client_a.get_tip_header()["hash"] == client_b.get_tip_header()["hash"]
+
+    info_a_before = assert_tx_pool_info_schema(client_a.tx_pool_info())
+    info_b_before = assert_tx_pool_info_schema(client_b.tx_pool_info())
+
+    tx_ok = _make_tx(reorg_pair_ctx.dev_ctx, reorg_pair_ctx.utxos[11], _NORMAL_FEE)
+    tx_low = _make_tx(reorg_pair_ctx.dev_ctx, reorg_pair_ctx.utxos[12], fee=1)
+
+    ok_res = assert_jsonrpc_result(
+        client_a.call_full("test_tx_pool_accept", [tx_ok.tx_dict, "passthrough"])
+    )
+    assert assert_wire_hex_uint(ok_res["cycles"], "cycles") > 0
+    assert assert_wire_hex_uint(ok_res["fee"], "fee") == _NORMAL_FEE
+
+    err_resp = client_a.call_full(
+        "test_tx_pool_accept", [tx_low.tx_dict, "passthrough"]
+    )
+    assert_jsonrpc_error(err_resp, -1104, "LowFeeRate")
+
+    for client, before in ((client_a, info_a_before), (client_b, info_b_before)):
+        after = assert_tx_pool_info_schema(client.tx_pool_info())
+        for field_name in (
+            "pending",
+            "proposed",
+            "orphan",
+            "total_tx_size",
+            "total_tx_cycles",
+        ):
+            assert after[field_name] == before[field_name]
+        for tx_h in (tx_ok.tx_hash, tx_low.tx_hash):
+            assert (
+                client.get_transaction(tx_h, "0x2", False)["tx_status"]["status"]
+                == "unknown"
+            )
+            assert (
+                assert_pool_tx_detail_schema(client.get_pool_tx_detail_info(tx_h))[
+                    "entry_status"
+                ]
+                == "unknown"
+            )
 
 
 @pytest.mark.atomic_ids(
