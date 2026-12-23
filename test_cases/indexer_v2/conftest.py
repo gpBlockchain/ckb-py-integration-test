@@ -8,9 +8,11 @@ and `none`), guarantees per-node SQLite isolation, uses condition polling
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, fields as dataclass_fields, replace
+import fcntl
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
@@ -129,12 +131,10 @@ def wait_for_indexer_tip(
         if remaining <= 0:
             return False
         try:
-            tip = _single_shot_rpc(
-                rpc, "get_indexer_tip", [], min(1.0, max(0.05, remaining))
-            )
+            tip = _single_shot_rpc(rpc, "get_indexer_tip", [], min(0.5, remaining))
         except requests.RequestException:
             return False
-        if not isinstance(tip, dict):
+        if not isinstance(tip, dict) or time.monotonic() > deadline:
             return False
         num = int(tip["block_number"], 16)
         is_match = (
@@ -176,6 +176,8 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
         self.tcp_port: Optional[int] = None
         self.sqlite_store_path: Optional[str] = None
         self._claimed_sqlite_path: Optional[str] = None
+        self._sqlite_lock_fd: Optional[int] = None
+        self._sqlite_lock_file: Optional[str] = None
         options = LightNodeOptions(
             name=self.spec.name,
             premine_blocks=self.spec.premine_blocks,
@@ -240,31 +242,70 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
         resolved = Path(raw_path)
         if not resolved.is_absolute():
             resolved = Path(ckb_dir) / resolved
-        canonical = os.path.realpath(str(resolved))
+        real_path = os.path.realpath(str(resolved))
+        norm_key = os.path.normcase(real_path)
+        if sys.platform == "darwin":
+            norm_key = norm_key.lower()
         owner = id(self)
         with _ACTIVE_SQLITE_LOCK:
-            existing_owner = _ACTIVE_SQLITE_PATHS.get(canonical)
+            existing_owner = _ACTIVE_SQLITE_PATHS.get(norm_key)
             if existing_owner is not None and existing_owner != owner:
                 raise ValueError(
                     "SQLite rich_indexer store path is already in use by another "
-                    f"active node: {canonical}"
+                    f"active node: {real_path}"
                 )
-            if self._claimed_sqlite_path and self._claimed_sqlite_path != canonical:
-                if _ACTIVE_SQLITE_PATHS.get(self._claimed_sqlite_path) == owner:
-                    del _ACTIVE_SQLITE_PATHS[self._claimed_sqlite_path]
-            _ACTIVE_SQLITE_PATHS[canonical] = owner
-            self._claimed_sqlite_path = canonical
-        return canonical
+            if (
+                self._claimed_sqlite_path == norm_key
+                and self._sqlite_lock_fd is not None
+            ):
+                return real_path
+            lock_path = f"{real_path}.orca_lock"
+            Path(lock_path).parent.mkdir(parents=True, exist_ok=True)
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                os.close(lock_fd)
+                raise ValueError(
+                    "SQLite rich_indexer store path is locked by another active "
+                    f"process: {real_path}"
+                ) from exc
+            if self._claimed_sqlite_path and self._claimed_sqlite_path != norm_key:
+                self._release_sqlite_path_unlocked()
+            _ACTIVE_SQLITE_PATHS[norm_key] = owner
+            self._claimed_sqlite_path = norm_key
+            self._sqlite_lock_fd = lock_fd
+            self._sqlite_lock_file = lock_path
+        return real_path
+
+    def _release_sqlite_path_unlocked(self) -> None:
+        owner = id(self)
+        if (
+            self._claimed_sqlite_path is not None
+            and _ACTIVE_SQLITE_PATHS.get(self._claimed_sqlite_path) == owner
+        ):
+            del _ACTIVE_SQLITE_PATHS[self._claimed_sqlite_path]
+        self._claimed_sqlite_path = None
+        if self._sqlite_lock_fd is not None:
+            try:
+                fcntl.flock(self._sqlite_lock_fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(self._sqlite_lock_fd)
+            except OSError:
+                pass
+            self._sqlite_lock_fd = None
+        if self._sqlite_lock_file is not None:
+            try:
+                os.unlink(self._sqlite_lock_file)
+            except OSError:
+                pass
+            self._sqlite_lock_file = None
 
     def _release_sqlite_path(self) -> None:
-        owner = id(self)
         with _ACTIVE_SQLITE_LOCK:
-            if (
-                self._claimed_sqlite_path is not None
-                and _ACTIVE_SQLITE_PATHS.get(self._claimed_sqlite_path) == owner
-            ):
-                del _ACTIVE_SQLITE_PATHS[self._claimed_sqlite_path]
-            self._claimed_sqlite_path = None
+            self._release_sqlite_path_unlocked()
 
     def _patch_ckb_toml(self) -> None:
         assert self.node is not None
@@ -321,15 +362,29 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
     def _launch_child(self) -> None:
         assert self.node is not None
         log_path = Path(self.node.ckb_dir) / "node.log"
-        # pylint: disable=consider-using-with
-        self._log_file = open(log_path, "ab")
-        self._process = subprocess.Popen(
-            self._build_run_cmd(),
-            cwd=self.node.ckb_dir,
-            stdout=self._log_file,
-            stderr=subprocess.STDOUT,
-        )
-        self.node.ckb_pid = self._process.pid
+        log_file = None
+        proc = None
+        try:
+            # pylint: disable=consider-using-with
+            log_file = open(log_path, "ab")
+            proc = subprocess.Popen(
+                self._build_run_cmd(),
+                cwd=self.node.ckb_dir,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+            )
+            self._log_file = log_file
+            self._process = proc
+            self.node.ckb_pid = proc.pid
+        except BaseException:
+            if proc is not None:
+                self._process = proc
+                self._terminate_process()
+            if log_file is not None:
+                self._log_file = log_file
+                self._close_log_file()
+            self.node.ckb_pid = -1
+            raise
 
     def _assert_extra_ports_available(self) -> None:
         for port in (self.ws_port, self.tcp_port):
@@ -380,8 +435,8 @@ class IndexerLightNode(LightDevNode):  # pylint: disable=too-many-instance-attri
         """Stop process cleanly without deleting `ckb_dir`, then relaunch and wait."""
         assert self.node is not None
         self.stop(save_logs=False, clean=False)
-        self._launch_child()
         try:
+            self._launch_child()
             wait_rpc_ready(
                 self.node,
                 timeout=self.options.ready_timeout,
@@ -458,7 +513,7 @@ def connect_and_sync_indexer_pair(
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
-        req_timeout = min(1.0, max(0.05, remaining))
+        req_timeout = min(0.5, remaining)
         try:
             dst_header = _single_shot_rpc(dst_rpc, "get_tip_header", [], req_timeout)
             if (
@@ -472,6 +527,7 @@ def connect_and_sync_indexer_pair(
                 not isinstance(pool_info, dict)
                 or int(pool_info["tip_number"], 16) != target_height
                 or pool_info["tip_hash"].lower() != target_hash
+                or time.monotonic() > deadline
             ):
                 return False
         except requests.RequestException:

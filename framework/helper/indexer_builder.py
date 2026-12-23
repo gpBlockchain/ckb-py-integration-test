@@ -36,6 +36,10 @@ DEFAULT_TX_FEE = 10_000
 _HEX_UINT_RE = re.compile(r"\A0x(?:0|[1-9a-f][0-9a-f]*)\Z")
 _HEX_BYTES_RE = re.compile(r"\A0x(?:[0-9a-f]{2})*\Z")
 _H256_RE = re.compile(r"\A0x[0-9a-f]{64}\Z")
+_DATA_HASH_TYPE_RE = re.compile(r"\Adata(?:[1-9]|[1-9][0-9]|1[01][0-9]|12[0-7])\Z")
+_VALID_HASH_TYPES = frozenset(("data", "type", "data1", "data2"))
+_SCRIPT_KEYS = frozenset(("code_hash", "hash_type", "args"))
+_CELL_OUTPUT_KEYS = frozenset(("capacity", "lock", "type"))
 
 __all__ = [
     "OutPointKey",
@@ -558,6 +562,40 @@ def _assert_oracle_hex_bytes(value: Any, label: str) -> str:
     return value
 
 
+def _assert_oracle_script(script: Any, label: str) -> Dict[str, Any]:
+    assert isinstance(
+        script, dict
+    ), f"{label}: expected Script dict, got {type(script).__name__}: {script!r}"
+    actual_keys = set(script.keys())
+    assert actual_keys == _SCRIPT_KEYS, (
+        f"{label}: Script keys mismatch: actual={sorted(actual_keys, key=repr)}, "
+        f"expected={sorted(_SCRIPT_KEYS, key=repr)}"
+    )
+    _assert_oracle_h256(script["code_hash"], f"{label}.code_hash")
+    hash_type = script["hash_type"]
+    assert isinstance(hash_type, str) and (
+        hash_type in _VALID_HASH_TYPES or _DATA_HASH_TYPE_RE.fullmatch(hash_type)
+    ), f"{label}.hash_type: invalid ScriptHashType: {hash_type!r}"
+    _assert_oracle_hex_bytes(script["args"], f"{label}.args")
+    return script
+
+
+def _assert_oracle_cell_output(output: Any, label: str) -> Dict[str, Any]:
+    assert isinstance(
+        output, dict
+    ), f"{label}: expected CellOutput dict, got {type(output).__name__}: {output!r}"
+    actual_keys = set(output.keys())
+    assert actual_keys == _CELL_OUTPUT_KEYS, (
+        f"{label}: CellOutput keys mismatch: actual={sorted(actual_keys, key=repr)}, "
+        f"expected={sorted(_CELL_OUTPUT_KEYS, key=repr)}"
+    )
+    _assert_oracle_uint(output["capacity"], f"{label}.capacity", 64)
+    _assert_oracle_script(output["lock"], f"{label}.lock")
+    if output["type"] is not None:
+        _assert_oracle_script(output["type"], f"{label}.type")
+    return output
+
+
 def _apply_tx_inputs_to_oracle(
     inputs: List[Any],
     tx_ctx: Tuple[str, int, int],
@@ -583,7 +621,10 @@ def _apply_tx_inputs_to_oracle(
         assert (
             op_key in all_outputs
         ), f"{in_lbl}: unknown previous_output {op_key} spent in tx {tx_hash}"
-        live_cells.pop(op_key, None)
+        assert (
+            op_key in live_cells
+        ), f"{in_lbl}: double-spend of already consumed out_point {op_key} in tx {tx_hash}"
+        live_cells.pop(op_key)
         events.append(
             TxHistoryRecord(
                 tx_hash,
@@ -631,7 +672,7 @@ def _apply_tx_to_oracle(
             )
         )
     for out_idx, (out, data) in enumerate(zip(outputs, outputs_data)):
-        assert isinstance(out, dict), f"{prefix}.outputs[{out_idx}]: must be dict"
+        _assert_oracle_cell_output(out, f"{prefix}.outputs[{out_idx}]")
         _assert_oracle_hex_bytes(data, f"{prefix}.outputs_data[{out_idx}]")
         op_key = (tx_hash, out_idx)
         all_outputs[op_key] = (out, data)
@@ -763,6 +804,7 @@ def scan_chain_oracle(
     include_tx_pool: bool = False,
 ) -> ChainOracleState:
     """Scan blocks `0..=tip` via Chain RPC only (zero circular indexer self-proof)."""
+    expected_tip_hash: Optional[str] = None
     if max_height is None:
         tip_header = rpc.get_tip_header()
         assert isinstance(
@@ -770,6 +812,9 @@ def scan_chain_oracle(
         ), f"get_tip_header returned non-dict: {tip_header!r}"
         target_height = _assert_oracle_uint(
             tip_header.get("number"), "tip_header.number", 64
+        )
+        expected_tip_hash = _assert_oracle_h256(
+            tip_header.get("hash"), "tip_header.hash"
         )
     else:
         assert (
@@ -786,4 +831,10 @@ def scan_chain_oracle(
         ), f"get_block_by_number({hex(height)}) returned invalid block: {block!r}"
         blocks.append(block)
     pool_consumed = _collect_pool_consumed_inputs(rpc) if include_tx_pool else ()
-    return build_oracle_from_blocks(blocks, pool_consumed=pool_consumed)
+    oracle = build_oracle_from_blocks(blocks, pool_consumed=pool_consumed)
+    if expected_tip_hash is not None:
+        assert oracle.tip_hash == expected_tip_hash, (
+            f"Scanned tip block hash {oracle.tip_hash} != "
+            f"get_tip_header().hash {expected_tip_hash}"
+        )
+    return oracle
