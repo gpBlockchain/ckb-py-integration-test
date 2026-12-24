@@ -57,7 +57,7 @@ from framework.light_fixture import (
     find_free_port,
     resolve_config_path,
 )
-from framework.rpc import RPCClient
+from framework.rpc import UNSET, RPCClient
 from framework.util import create_config_file, get_project_root
 
 T = TypeVar("T")
@@ -166,6 +166,82 @@ def wait_until(
                 f"Timed out ({timeout:.2f}s) waiting for {desc}: {last_value!r}"
             )
         waiter.wait(min(interval, remaining))
+
+
+class BoundedRPCClient(RPCClient):
+    """`RPCClient` subclass enforcing an explicit bounded HTTP timeout on every call."""
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        default_timeout: float = _DEFAULT_RPC_TIMEOUT,
+    ) -> None:
+        super().__init__(url)
+        self._default_timeout = default_timeout
+        self._deadline_local = threading.local()
+
+    def _effective_timeout(self, timeout: Optional[float]) -> float:
+        base = self._default_timeout if timeout is None else float(timeout)
+        deadline: Optional[float] = getattr(self._deadline_local, "deadline", None)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("RPC deadline budget exhausted before request")
+            return max(0.001, min(base, remaining))
+        return max(0.001, base)
+
+    @contextmanager
+    def deadline_budget(self, deadline: float) -> Iterator[None]:
+        """Clamp all nested HTTP RPC timeouts within `deadline` (monotonic seconds)."""
+        prev = getattr(self._deadline_local, "deadline", None)
+        self._deadline_local.deadline = (
+            deadline if prev is None else min(prev, deadline)
+        )
+        try:
+            yield
+        finally:
+            self._deadline_local.deadline = prev
+
+    def call(
+        self,
+        method: str,
+        params: Any,
+        try_count: int = 15,
+        *,
+        timeout: Optional[float] = None,
+        verbose: bool = True,
+    ) -> Any:
+        bounded = self._effective_timeout(timeout)
+        has_budget = getattr(self._deadline_local, "deadline", None) is not None
+        eff_tries = 1 if has_budget else try_count
+        return super().call(
+            method, params, try_count=eff_tries, timeout=bounded, verbose=verbose
+        )
+
+    def call_raw(
+        self,
+        payload: Any,
+        timeout: Optional[float] = None,
+        method: str = "POST",
+    ) -> requests.Response:
+        return super().call_raw(
+            payload, timeout=self._effective_timeout(timeout), method=method
+        )
+
+    def call_full(
+        self,
+        method: str,
+        params: Any = UNSET,
+        req_id: int = 42,
+        timeout: Optional[float] = None,
+    ) -> dict:
+        return super().call_full(
+            method,
+            params=params,
+            req_id=req_id,
+            timeout=self._effective_timeout(timeout),
+        )
 
 
 def rpc_call(
@@ -290,27 +366,34 @@ def run_ckb_cli_bounded(
     isolated_tmp = tmpdir or Path(tempfile.mkdtemp(prefix="cfg_bounded_tmp_"))
     stdout_path = isolated_tmp / "_bounded_stdout.log"
     stderr_path = isolated_tmp / "_bounded_stderr.log"
-    proc: Optional[subprocess.Popen] = None
     timed_out = False
     returncode: Optional[int] = None
     try:
         with (
             open(stdout_path, "wb") as out_f,
             open(stderr_path, "wb") as err_f,
-            subprocess.Popen(
+        ):
+            # Do NOT use `with subprocess.Popen(...)`: Python 3.12's `Popen.__exit__`
+            # calls unbounded `wait(None)` on `SystemExit` and hangs on stuck children.
+            # pylint: disable=consider-using-with
+            proc = subprocess.Popen(
                 [str(resolve_ckb_binary()), *args],
                 cwd=str(cwd) if cwd is not None else None,
                 env=_make_subprocess_env(isolated_tmp, env),
                 stdout=out_f,
                 stderr=err_f,
-            ) as proc,
-        ):
+            )
             try:
-                returncode = proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                _reap_process_strict(proc, graceful=False, timeout=10.0)
-                returncode = proc.returncode
+                try:
+                    returncode = proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    returncode = _reap_process_strict(
+                        proc, graceful=False, timeout=10.0
+                    )
+            finally:
+                if proc.poll() is None:
+                    _reap_process_strict(proc, graceful=False, timeout=10.0)
         return BoundedCliResult(
             returncode=returncode,
             stdout=stdout_path.read_text(encoding="utf-8", errors="ignore"),
@@ -318,8 +401,6 @@ def run_ckb_cli_bounded(
             timed_out=timed_out,
         )
     finally:
-        if proc is not None and proc.poll() is None:
-            _reap_process_strict(proc, graceful=False, timeout=10.0)
         if owns_tmp:
             shutil.rmtree(isolated_tmp, ignore_errors=True)
 
@@ -368,13 +449,20 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
         self.p2p_port = p2p_port
         self._dynamic_ports = dynamic_ports
         self.rpc_url = f"http://127.0.0.1:{rpc_port}"
-        self.client = RPCClient(self.rpc_url)
+        self.client = BoundedRPCClient(self.rpc_url)
         self.log_path = root_dir / "node_stdout.log"
+        self.stderr_path = root_dir / "node_stderr.log"
         self.proc_tmpdir = root_dir / "_proc_tmp"
         self._process: Optional[subprocess.Popen] = None
         self._tracked_processes: List[subprocess.Popen] = []
         self._log_handle = None
+        self._stderr_handle = None
         self._run_log_offset = 0
+
+    @property
+    def rpc(self) -> BoundedRPCClient:
+        """Bounded JSON-RPC client alias ensuring zero `timeout=None` requests."""
+        return self.client
 
     @property
     def ckb_toml(self) -> Path:
@@ -384,11 +472,21 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
     def dev_spec_toml(self) -> Path:
         return self.root_dir / "specs" / "dev.toml"
 
-    def read_log(self) -> str:
-        """Return full captured stdout/stderr log text of the node."""
+    def read_stdout(self) -> str:
+        """Return captured stdout text of the node process."""
         if not self.log_path.is_file():
             return ""
         return self.log_path.read_text(encoding="utf-8", errors="ignore")
+
+    def read_stderr(self) -> str:
+        """Return captured stderr text of the node process."""
+        if not self.stderr_path.is_file():
+            return ""
+        return self.stderr_path.read_text(encoding="utf-8", errors="ignore")
+
+    def read_log(self) -> str:
+        """Return combined captured stdout + stderr text of the node."""
+        return self.read_stdout() + self.read_stderr()
 
     def read_toml_text(self) -> str:
         """Return raw `ckb.toml` text."""
@@ -406,11 +504,18 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
             self._tracked_processes.remove(proc)
 
     def _close_log_handle(self) -> None:
-        if self._log_handle is not None:
-            try:
-                self._log_handle.close()
-            finally:
-                self._log_handle = None
+        try:
+            if self._log_handle is not None:
+                try:
+                    self._log_handle.close()
+                finally:
+                    self._log_handle = None
+        finally:
+            if self._stderr_handle is not None:
+                try:
+                    self._stderr_handle.close()
+                finally:
+                    self._stderr_handle = None
 
     def _reallocate_dynamic_ports(self) -> None:
         """Replace current RPC & P2P ports in `ckb.toml` after a dynamic bind race."""
@@ -424,7 +529,7 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
         self.rpc_port = new_rpc
         self.p2p_port = new_p2p
         self.rpc_url = f"http://127.0.0.1:{new_rpc}"
-        self.client = RPCClient(self.rpc_url)
+        self.client = BoundedRPCClient(self.rpc_url)
 
     def _probe_tip(self, timeout: float = _MAX_PROBE_HTTP_TIMEOUT) -> Optional[int]:
         try:
@@ -455,13 +560,18 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
 
         # pylint: disable=consider-using-with
         self._log_handle = open(self.log_path, "wb")
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(cwd) if cwd is not None else str(self.root_dir),
-            env=effective_env,
-            stdout=self._log_handle,
-            stderr=subprocess.STDOUT,
-        )
+        try:
+            self._stderr_handle = open(self.stderr_path, "wb")
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(cwd) if cwd is not None else str(self.root_dir),
+                env=effective_env,
+                stdout=self._log_handle,
+                stderr=self._stderr_handle,
+            )
+        except BaseException:
+            self._close_log_handle()
+            raise
         self._register_proc(proc)
         self._process = proc
         try:
@@ -581,7 +691,7 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
         expected_markers: Sequence[str],
         timeout: float,
     ) -> Tuple[Optional[int], bool, bool]:
-        """Observe failure process without skipping RPC check after Tokio hang log."""
+        """Observe failure process across a complete window after Tokio hang log."""
         deadline = time.monotonic() + timeout
         waiter = threading.Event()
         tokio_observed_at: Optional[float] = None
@@ -600,15 +710,15 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
                 if tokio_observed_at is None:
                     tokio_observed_at = time.monotonic()
                 elif time.monotonic() - tokio_observed_at >= hang_observe_window:
-                    # Confirmed still alive & RPC unreachable across the observation window.
+                    # Confirmed alive & RPC unreachable across the full observation window.
                     if proc.poll() is not None:
                         return proc.returncode, False, False
                     if self._probe_tip(timeout=0.3) is not None:
                         return None, False, True
                     return None, True, False
-            waiter.wait(0.05)
-        final_text = probe_log.read_text(encoding="utf-8", errors="ignore")
-        return proc.poll(), TOKIO_WAIT_MARKER in final_text, False
+            waiter.wait(min(0.05, max(0.0, deadline - time.monotonic())))
+        # Deadline expired before a full observation window completed: never infer hung=True.
+        return proc.poll(), False, False
 
     def probe_startup_failure(
         self,
@@ -666,10 +776,11 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
             rpc_reachable=rpc_reachable,
         )
 
-    def mine_blocks(self, count: int) -> List[str]:
+    def mine_blocks(self, count: int, timeout: float = 15.0) -> List[str]:
         """Mine `count` empty blocks via `generate_block` and wait for tx-pool sync."""
-        hashes = mine_empty_blocks(self.client, count)
-        wait_tx_pool_synced(self.client)
+        with self.client.deadline_budget(time.monotonic() + max(timeout, count * 3.0)):
+            hashes = mine_empty_blocks(self.client, count, timeout=timeout)
+            wait_tx_pool_synced(self.client, timeout=timeout)
         return hashes
 
     def cleanup(self) -> None:
@@ -849,8 +960,9 @@ def send_and_optionally_commit_transfer(
     assert sent_hash == tx_hash
 
     if commit:
-        mine_tx_to_state(node.client, tx_hash, "committed")
-        wait_tx_pool_synced(node.client)
+        with node.client.deadline_budget(time.monotonic() + 20.0):
+            mine_tx_to_state(node.client, tx_hash, "committed")
+            wait_tx_pool_synced(node.client)
 
     recipient_cell = InputCell(
         tx_hash=tx_hash,

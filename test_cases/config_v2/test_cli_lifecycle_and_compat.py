@@ -20,6 +20,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -114,13 +115,15 @@ def _get_spec_and_genesis_hashes(root_dir: Path) -> Tuple[str, str]:
 
 
 def _snapshot_tree(root: Path) -> Dict[str, Tuple[str, Optional[str]]]:
-    """Capture `(rel_path -> (kind, sha256_or_none))` for the entire directory tree."""
+    """Capture `(rel_path -> (kind, digest_or_target))` using `lstat` (distinguishes symlinks)."""
     tree: Dict[str, Tuple[str, Optional[str]]] = {}
     for item in sorted(root.rglob("*")):
         rel = item.relative_to(root).as_posix()
         if rel == "_proc_tmp" or rel.startswith("_proc_tmp/"):
             continue
-        if item.is_dir():
+        if item.is_symlink():
+            tree[rel] = ("symlink", os.readlink(item))
+        elif item.is_dir():
             tree[rel] = ("dir", None)
         elif item.is_file():
             tree[rel] = ("file", _sha256_file(item))
@@ -667,15 +670,17 @@ def _assert_wrong_spec_range_import_rejected(
     _, target_genesis = _get_spec_and_genesis_hashes(wrong_spec_target.root_dir)
     assert target_genesis != seeded_source_chain.snapshot.block_hashes[0]
 
+    source_0_hash = seeded_source_chain.snapshot.block_hashes[0]
+    source_1_hash = seeded_source_chain.snapshot.block_hashes[1]
     res_wrong = run_ckb_cli(
         ["import", "-C", str(wrong_spec_target.root_dir), str(range_jsonl)]
     )
     assert res_wrong.returncode == EXIT_FAILURE
     assert (
-        "the first block is 1-" in res_wrong.stderr
-        and "parent (hash:" in res_wrong.stderr
+        f"the first block is 1-Byte32({source_1_hash})" in res_wrong.stderr
+        and f"parent (hash: Byte32({source_0_hash}))" in res_wrong.stderr
         and "was not found in the database" in res_wrong.stderr
-        and target_genesis in res_wrong.stderr
+        and f"0-Byte32({target_genesis})" in res_wrong.stderr
     ), f"Unexpected wrong-spec range import stderr: {res_wrong.stderr}"
     _assert_target_unchanged_at_genesis(
         wrong_spec_target, target_genesis, "wrong_spec_range"
@@ -719,9 +724,9 @@ def _assert_partial_commit_sentinel(
     cfg_node_factory: ConfigNodeFactory,
     jsonl_file: Path,
     name: str,
-    expect_hang: bool,
+    mode: str,
 ) -> None:
-    """Verify a mid-file `FIND-CFG-09` sentinel partially commits prefix `0..3`."""
+    """Lock exact `FIND-CFG-09` mode (`tail_exit_zero`, `mid_panic_hang`, `mid_verify_hang`)."""
     target = cfg_node_factory.init_node(
         name=name,
         options=InitNodeOptions(import_spec=seeded_source_chain.spec_path),
@@ -739,17 +744,22 @@ def _assert_partial_commit_sentinel(
         timeout=4.0,
     )
     assert f"Before import, current tip is 0-Byte32({seeded_genesis})" in res.stdout
-    if expect_hang:
+    if mode == "tail_exit_zero":
+        # Tail-line corrupt JSON (5 lines): worker panics yet main falsely exits 0 at tip 3.
+        assert not res.timed_out and res.returncode == 0
+        assert "parse block from json" in res.stderr, f"[{name}] stderr: {res.stderr}"
+        assert "After import, Current tip is 3-" in res.stdout
+    elif mode == "mid_panic_hang":
+        # True mid-file corrupt JSON (13 lines with suffix): worker panics & process hangs.
+        assert res.timed_out and res.returncode == -9
+        assert "parse block from json" in res.stderr, f"[{name}] stderr: {res.stderr}"
+        assert "After import" not in res.stdout
+    elif mode == "mid_verify_hang":
+        # True mid-file foreign block #4 (13 lines with suffix): silent hang, reaped -9.
         assert res.timed_out and res.returncode == -9
         assert "After import" not in res.stdout
     else:
-        assert "parse block from json" in res.stderr, f"[{name}] stderr: {res.stderr}"
-        if res.timed_out:
-            assert res.returncode == -9
-        else:
-            # CKB 0.210.0 FIND-CFG-09: worker panics on block 4 yet main exits 0 at tip 3!
-            assert res.returncode == 0
-            assert "After import, Current tip is 3-" in res.stdout
+        raise ValueError(f"Unsupported sentinel mode: {mode!r}")
 
     assert target.start() == 3
     for height in range(4):
@@ -765,14 +775,14 @@ def _assert_import_hang_and_partial_commit_sentinels(
     cfg_node_factory: ConfigNodeFactory,
     tmp_path: Path,
 ) -> None:
-    """Lock `FIND-CFG-09` on 3 real hang/partial-commit `ckb import` scenarios."""
+    """Lock `FIND-CFG-09` across all 4 distinct hang / partial-commit `import` scenarios."""
     src_lines = seeded_source_chain.full_export_jsonl.read_text(
         encoding="utf-8"
     ).splitlines()
+    assert len(src_lines) >= 13
 
-    # Sentinel A: full `#0..12` export imported into a different-genesis target hangs
-    # silently (no `After import` line; logger not initialized in `import`), reaped `-9`,
-    # leaving target unpolluted at tip 0 with original genesis.
+    # Sentinel A (13 lines): full `#0..12` imported into different-genesis target hangs
+    # silently (no `After import`), reaped `-9`, leaving target unpolluted at tip 0.
     wrong_full_target = cfg_node_factory.init_node(
         name="imp_wrong_full",
         options=InitNodeOptions(genesis_message="different-genesis-full-hang"),
@@ -796,35 +806,49 @@ def _assert_import_hang_and_partial_commit_sentinels(
         wrong_full_target, wrong_genesis, "wrong_full_hang"
     )
 
-    # Sentinel B: valid same-chain `#0..3` followed by invalid JSON on line 4 ->
-    # worker panics (`parse block from json`) and partially commits prefix tip 3.
-    mid_syntax_file = tmp_path / "mid_syntax_corrupt.jsonl"
-    mid_syntax_file.write_text(
+    # Sentinel B1 (5 lines, tail-line corrupt JSON): worker panics, main exits 0 at tip 3.
+    tail_syntax_file = tmp_path / "tail_syntax_corrupt.jsonl"
+    tail_syntax_file.write_text(
         "\n".join(src_lines[:4] + ["{corrupt_block_4_json"]) + "\n",
         encoding="utf-8",
     )
     _assert_partial_commit_sentinel(
         seeded_source_chain,
         cfg_node_factory,
-        mid_syntax_file,
-        "imp_mid_syntax",
-        expect_hang=False,
+        tail_syntax_file,
+        "imp_tail_syntax",
+        mode="tail_exit_zero",
     )
 
-    # Sentinel C: valid same-chain `#0..3` followed by valid foreign block `#4` ->
+    # Sentinel B2 (13 lines, true mid-file corrupt JSON preserving `#5..12` suffix):
+    # worker panics (`parse block from json`), process hangs until `-9`, commits tip 3.
+    mid_syntax_file = tmp_path / "mid_syntax_corrupt_13.jsonl"
+    mid_syntax_file.write_text(
+        "\n".join(src_lines[:4] + ["{corrupt_block_4_json"] + src_lines[5:]) + "\n",
+        encoding="utf-8",
+    )
+    _assert_partial_commit_sentinel(
+        seeded_source_chain,
+        cfg_node_factory,
+        mid_syntax_file,
+        "imp_mid_syntax_13",
+        mode="mid_panic_hang",
+    )
+
+    # Sentinel C (13 lines, true mid-file foreign block `#4` preserving `#5..12` suffix):
     # hangs without `After import`, reaped `-9`, leaving prefix tip 3 committed.
     foreign_blk4_line = _export_foreign_block_four(cfg_node_factory, tmp_path)
-    mid_foreign_file = tmp_path / "mid_foreign_blk4.jsonl"
+    mid_foreign_file = tmp_path / "mid_foreign_blk4_13.jsonl"
     mid_foreign_file.write_text(
-        "\n".join(src_lines[:4] + [foreign_blk4_line]) + "\n",
+        "\n".join(src_lines[:4] + [foreign_blk4_line] + src_lines[5:]) + "\n",
         encoding="utf-8",
     )
     _assert_partial_commit_sentinel(
         seeded_source_chain,
         cfg_node_factory,
         mid_foreign_file,
-        "imp_mid_foreign",
-        expect_hang=True,
+        "imp_mid_foreign_13",
+        mode="mid_verify_hang",
     )
 
 
@@ -1270,9 +1294,10 @@ def _assert_spec_mismatch_probe(
     )
     assert not probe.rpc_reachable, "Node must refuse startup on spec drift!"
     assert probe.returncode != 0, "Spec drift must never exit 0!"
-    assert (probe.hung_on_tokio_exit and probe.returncode is None) or (
-        probe.returncode == EXIT_CONFIG
-    ), f"Unexpected spec-drift probe outcome: {probe}"
+    assert probe.hung_on_tokio_exit is True and probe.returncode is None, (
+        "Expected FIND-CFG-06 tokio-exit hang sentinel "
+        f"(hung_on_tokio_exit=True, returncode=None); got {probe}"
+    )
     match = _SPEC_MISMATCH_RE.search(probe.output)
     assert match is not None, f"Missing ordered spec mismatch hashes:\n{probe.output}"
     assert (
@@ -1366,9 +1391,10 @@ def test_cfg_st_08_genesis_mismatch_rejected_even_with_skip_or_overwrite(
             not probe.rpc_reachable
         ), f"Genesis mismatch must never start with {flag}!"
         assert probe.returncode != 0
-        assert (probe.hung_on_tokio_exit and probe.returncode is None) or (
-            probe.returncode == EXIT_CONFIG
-        ), f"Unexpected genesis mismatch probe outcome with {flag}: {probe}"
+        assert probe.hung_on_tokio_exit is True and probe.returncode is None, (
+            f"Expected FIND-CFG-06 tokio-exit hang sentinel with {flag} "
+            f"(hung_on_tokio_exit=True, returncode=None); got {probe}"
+        )
         match = _GENESIS_MISMATCH_RE.search(probe.output)
         assert (
             match is not None

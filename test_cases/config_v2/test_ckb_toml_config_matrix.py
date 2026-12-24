@@ -17,6 +17,7 @@ dynamic free ports, zero bare `time.sleep()`, and guaranteed process/temp-dir cl
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import re
 import socket
 import sys
 from typing import Any, Dict, List, Optional, Tuple
@@ -530,7 +531,11 @@ def test_cfg_cfg_13_legacy_notify_alert_keys_and_timeout_floor(
     res_bad = run_ckb_cli(["list-hashes", "-C", str(node.root_dir)])
     assert res_bad.returncode == EXIT_CONFIG
     assert (
-        "invalid value: integer `99`, expected a value at least 100" in res_bad.stderr
+        re.search(
+            r"invalid value: integer `99`, expected a value at least 100\b",
+            res_bad.stderr,
+        )
+        is not None
         and 'key: ["notify", "notify_alert_timeout"]' in res_bad.stderr
     ), f"Unexpected notify_alert_timeout diagnostic: {res_bad.stderr}"
 
@@ -964,8 +969,11 @@ def test_cfg_cfg_07_logger_file_stdout_color_extra_and_env_override(
         timeout=10.0,
         desc="extra logger audit.log populated",
     )
-    # `log_to_stdout = false` suppresses main-logger lines on stdout while `run.log` captures them.
-    assert "CKB service started" not in node_file.read_log()
+    # `log_to_stdout = false` suppresses ALL CKB log lines on separated stdout.
+    stdout_text = node_file.read_stdout()
+    assert stdout_text == "" and not any(
+        tok in stdout_text for tok in ("INFO", "WARN", "ERROR", "DEBUG", "ckb_")
+    ), f"Unexpected stdout output when log_to_stdout=false: {stdout_text!r}"
     assert node_file.stop_graceful() == 0
 
 

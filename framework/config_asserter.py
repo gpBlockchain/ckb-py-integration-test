@@ -308,26 +308,52 @@ def assert_replay_profile_output(
     ), f"Missing exact `txs:{expected_txs}` summary line in replay stdout:\n{stdout}"
 
 
-def _normalize_rpc_block_for_export(rpc_block: Dict[str, Any]) -> Dict[str, Any]:
-    """Strip RPC-only cached `hash` keys to compare full block payloads with export JSONL."""
-    header = {k: v for k, v in rpc_block["header"].items() if k != "hash"}
-    txs = [
-        {k: v for k, v in tx.items() if k != "hash"} for tx in rpc_block["transactions"]
-    ]
-    uncles = [
-        {
-            "header": {k: v for k, v in uncle["header"].items() if k != "hash"},
-            "proposals": uncle["proposals"],
-        }
-        for uncle in rpc_block["uncles"]
-    ]
-    return {
-        "header": header,
-        "uncles": uncles,
-        "transactions": txs,
-        "proposals": rpc_block["proposals"],
-        "extension": rpc_block.get("extension"),
-    }
+def _assert_hash_pair(exp_val: Any, src_val: Any, label: str) -> None:
+    """Validate that exported and source H256 hashes are both present and identical."""
+    exp_h = assert_h256(exp_val, f"export {label}")
+    src_h = assert_h256(src_val, f"source {label}")
+    assert exp_h == src_h, f"Export {label} {exp_h} != source {src_h}"
+
+
+def _assert_exported_block_parity(
+    exp_block: Dict[str, Any],
+    src_block: Dict[str, Any],
+    expected_num: int,
+) -> None:
+    """Verify exported `header.hash`, every tx/uncle `hash`, and full block equality."""
+    _assert_hash_pair(
+        exp_block["header"].get("hash"),
+        src_block["header"].get("hash"),
+        f"block {expected_num} header.hash",
+    )
+
+    assert len(exp_block["transactions"]) == len(src_block["transactions"]), (
+        f"Export block {expected_num} tx count {len(exp_block['transactions'])} != "
+        f"source {len(src_block['transactions'])}"
+    )
+    for idx, (exp_tx, src_tx) in enumerate(
+        zip(exp_block["transactions"], src_block["transactions"])
+    ):
+        _assert_hash_pair(
+            exp_tx.get("hash"),
+            src_tx.get("hash"),
+            f"block {expected_num} tx[{idx}].hash",
+        )
+
+    assert len(exp_block["uncles"]) == len(src_block["uncles"])
+    for idx, (exp_u, src_u) in enumerate(zip(exp_block["uncles"], src_block["uncles"])):
+        _assert_hash_pair(
+            exp_u["header"].get("hash"),
+            src_u["header"].get("hash"),
+            f"block {expected_num} uncle[{idx}].header.hash",
+        )
+
+    keys = ("header", "uncles", "transactions", "proposals", "extension")
+    canonical_exp = {key: exp_block.get(key) for key in keys}
+    canonical_src = {key: src_block.get(key) for key in keys}
+    assert (
+        canonical_exp == canonical_src
+    ), f"Export block {expected_num} diverged from source RPC block"
 
 
 def assert_export_jsonl_matches_source(
@@ -370,11 +396,7 @@ def assert_export_jsonl_matches_source(
             actual_num == expected_num
         ), f"Export line {offset} block number {actual_num} != expected {expected_num}"
 
-        assert _normalize_rpc_block_for_export(
-            block
-        ) == _normalize_rpc_block_for_export(
-            src_block
-        ), f"Export line {offset} (block {expected_num}) diverged from source RPC block"
+        _assert_exported_block_parity(block, src_block, expected_num)
         parsed_blocks.append(block)
     return parsed_blocks
 
