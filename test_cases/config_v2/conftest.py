@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Lightweight isolated fixtures & CLI runners for Phase Final F.1 (`config_v2`).
 
 Guarantees:
@@ -191,6 +192,11 @@ class BoundedRPCClient(RPCClient):
             return max(0.001, min(base, remaining))
         return max(0.001, base)
 
+    @property
+    def active_deadline(self) -> Optional[float]:
+        """Return the active monotonic deadline budget for this thread, if any."""
+        return getattr(self._deadline_local, "deadline", None)
+
     @contextmanager
     def deadline_budget(self, deadline: float) -> Iterator[None]:
         """Clamp all nested HTTP RPC timeouts within `deadline` (monotonic seconds)."""
@@ -259,6 +265,26 @@ def rpc_call(
         timeout=timeout,
         verbose=False,
     )
+
+
+def wait_node_tx_pool_synced(
+    client: BoundedRPCClient,
+    timeout: float = 15.0,
+) -> int:
+    """Wait for tx-pool sync under a strict monotonic `deadline_budget`."""
+    deadline = time.monotonic() + timeout
+    if isinstance(client, BoundedRPCClient) and client.active_deadline is not None:
+        deadline = min(deadline, client.active_deadline)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("tx_pool sync deadline budget already exhausted")
+    with client.deadline_budget(deadline):
+        tip = wait_tx_pool_synced(client, timeout=remaining)
+    if time.monotonic() > deadline:
+        raise TimeoutError(
+            f"tx_pool sync completed after deadline ({timeout:.2f}s) expired"
+        )
+    return tip
 
 
 def allocate_port_pair() -> Tuple[int, int]:
@@ -780,7 +806,7 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
         """Mine `count` empty blocks via `generate_block` and wait for tx-pool sync."""
         with self.client.deadline_budget(time.monotonic() + max(timeout, count * 3.0)):
             hashes = mine_empty_blocks(self.client, count, timeout=timeout)
-            wait_tx_pool_synced(self.client, timeout=timeout)
+            wait_node_tx_pool_synced(self.client, timeout=timeout)
         return hashes
 
     def cleanup(self) -> None:
@@ -962,7 +988,7 @@ def send_and_optionally_commit_transfer(
     if commit:
         with node.client.deadline_budget(time.monotonic() + 20.0):
             mine_tx_to_state(node.client, tx_hash, "committed")
-            wait_tx_pool_synced(node.client)
+            wait_node_tx_pool_synced(node.client)
 
     recipient_cell = InputCell(
         tx_hash=tx_hash,

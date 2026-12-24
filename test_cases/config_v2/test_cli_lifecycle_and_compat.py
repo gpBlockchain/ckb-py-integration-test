@@ -46,7 +46,6 @@ from framework.config_asserter import (
 from framework.helper.tx_pool_builder import (
     discover_dev_context,
     mine_tx_to_state,
-    wait_tx_pool_synced,
 )
 from test_cases.config_v2.conftest import (
     DEFAULT_BA_ARGS,
@@ -58,6 +57,7 @@ from test_cases.config_v2.conftest import (
     run_ckb_cli,
     run_ckb_cli_bounded,
     send_and_optionally_commit_transfer,
+    wait_node_tx_pool_synced,
     wait_until,
 )
 
@@ -688,15 +688,21 @@ def _assert_wrong_spec_range_import_rejected(
 
 
 def _export_foreign_block_four(
-    cfg_node_factory: ConfigNodeFactory, tmp_path: Path
+    cfg_node_factory: ConfigNodeFactory,
+    tmp_path: Path,
+    source_block_3_hash: str,
 ) -> str:
-    """Mine a 4-block foreign-genesis chain and return its exported block #4 JSONL line."""
+    """Mine a 4-block foreign-genesis chain and validate its exported block #4 JSONL."""
     foreign = cfg_node_factory.init_node(
         name="foreign_chain_blk4",
         options=InitNodeOptions(genesis_message="foreign-chain-for-midfile-import"),
     )
     foreign.start()
     foreign.mine_blocks(4)
+    foreign_block_3_hash = assert_h256(
+        rpc_call(foreign.client, "get_block_hash", ["0x3"]),
+        "foreign block #3 hash",
+    )
     assert foreign.stop_graceful() == 0
 
     exp_dir = tmp_path / "foreign_exp"
@@ -714,9 +720,24 @@ def _export_foreign_block_four(
         ]
     )
     assert exp_res.returncode == 0, f"Foreign export failed: {exp_res.combined}"
-    return (
-        sorted(exp_dir.glob("*.jsonl"))[0].read_text(encoding="utf-8").splitlines()[0]
+    export_file = exp_dir / "ckb_dev-4-4.jsonl"
+    assert export_file.is_file(), f"Expected foreign export file {export_file}"
+    lines = export_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1, f"Expected exactly 1 exported block line, got {len(lines)}"
+    blk = json.loads(lines[0])
+    assert isinstance(blk, dict) and isinstance(blk.get("header"), dict)
+    assert int(blk["header"]["number"], 16) == 4
+    parent_hash = assert_h256(
+        blk["header"].get("parent_hash"), "foreign block #4 parent_hash"
     )
+    assert parent_hash == foreign_block_3_hash, (
+        f"Foreign block #4 parent_hash {parent_hash} != "
+        f"foreign block #3 {foreign_block_3_hash}"
+    )
+    assert (
+        parent_hash != source_block_3_hash
+    ), "Foreign block #4 parent_hash unexpectedly equals source block #3!"
+    return lines[0]
 
 
 def _assert_partial_commit_sentinel(
@@ -758,6 +779,15 @@ def _assert_partial_commit_sentinel(
         # True mid-file foreign block #4 (13 lines with suffix): silent hang, reaped -9.
         assert res.timed_out and res.returncode == -9
         assert "After import" not in res.stdout
+        combined_out = res.stdout + "\n" + res.stderr
+        assert "parse block from json" not in combined_out, (
+            f"[{name}] unexpected JSON parse panic in foreign-block sentinel:\n"
+            f"{combined_out}"
+        )
+        assert "panicked at" not in combined_out, (
+            f"[{name}] unexpected Rust panic in foreign-block sentinel:\n"
+            f"{combined_out}"
+        )
     else:
         raise ValueError(f"Unsupported sentinel mode: {mode!r}")
 
@@ -836,8 +866,12 @@ def _assert_import_hang_and_partial_commit_sentinels(
     )
 
     # Sentinel C (13 lines, true mid-file foreign block `#4` preserving `#5..12` suffix):
-    # hangs without `After import`, reaped `-9`, leaving prefix tip 3 committed.
-    foreign_blk4_line = _export_foreign_block_four(cfg_node_factory, tmp_path)
+    # hangs without `After import` or parse panic, reaped `-9`, leaving prefix tip 3 committed.
+    foreign_blk4_line = _export_foreign_block_four(
+        cfg_node_factory,
+        tmp_path,
+        seeded_source_chain.snapshot.block_hashes[3],
+    )
     mid_foreign_file = tmp_path / "mid_foreign_blk4_13.jsonl"
     mid_foreign_file.write_text(
         "\n".join(src_lines[:4] + [foreign_blk4_line] + src_lines[5:]) + "\n",
@@ -1559,7 +1593,7 @@ def test_cfg_st_09_cross_version_v200_and_v210_templates_bidirectional_sync(
     snap_a = capture_chain_snapshot(node_v200.client, [tx1], outpoints)
 
     _connect_and_sync_pair(node_v210, node_v200, snap_a.tip_number, snap_a.tip_hash)
-    wait_tx_pool_synced(node_v210.client)
+    wait_node_tx_pool_synced(node_v210.client)
     assert_chain_snapshots_equal(
         snap_a,
         capture_chain_snapshot(node_v210.client, [tx1], outpoints),

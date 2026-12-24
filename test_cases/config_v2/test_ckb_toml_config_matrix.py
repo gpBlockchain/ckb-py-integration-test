@@ -35,7 +35,6 @@ from framework.config_asserter import (
 from framework.helper.tx_pool_builder import (
     discover_dev_context,
     mine_tx_to_state,
-    wait_tx_pool_synced,
 )
 from framework.light_fixture import find_free_port
 from test_cases.config_v2.conftest import (
@@ -46,6 +45,7 @@ from test_cases.config_v2.conftest import (
     rpc_call,
     run_ckb_cli,
     send_and_optionally_commit_transfer,
+    wait_node_tx_pool_synced,
     wait_until,
 )
 
@@ -774,7 +774,7 @@ def test_cfg_out_10_and_cfg_04_metrics_prometheus_live_and_fail_fast(
         amount_ckb=100,
         commit=False,
     )
-    wait_tx_pool_synced(node.client)
+    wait_node_tx_pool_synced(node.client)
     wait_until(
         lambda: pending_hash in rpc_call(node.client, "get_raw_tx_pool")["pending"],
         timeout=10.0,
