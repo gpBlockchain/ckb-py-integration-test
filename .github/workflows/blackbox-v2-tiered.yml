@@ -1,0 +1,367 @@
+name: Black-Box V2 Tiered CI
+
+# Trigger & GitHub Actions activation notes:
+# - `push` / `pull_request` on `rewrite/blackbox-v2` take effect immediately on that branch.
+# - Per GitHub Actions rules, `schedule` and `workflow_dispatch` become active once this
+#   workflow exists on the repository's default branch (or after `rewrite/blackbox-v2` is
+#   merged into / set as the default branch). Scheduled runs explicitly check out
+#   `rewrite/blackbox-v2` below so deeper L1/L2 tiers always target the V2 branch.
+
+on:
+  push:
+    branches: ["rewrite/blackbox-v2"]
+  pull_request:
+    branches: ["rewrite/blackbox-v2"]
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "Test tier to execute (l0 runs on every trigger; l1/l2/all add deeper tiers)"
+        required: true
+        default: "l1"
+        type: choice
+        options:
+          - "l0"
+          - "l1"
+          - "l2"
+          - "all"
+      ckb_version:
+        description: "Official CKB release tag to test against (e.g. v0.210.0)"
+        required: true
+        default: "v0.210.0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blackbox-v2-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  DEFAULT_CKB_VERSION: "v0.210.0"
+  BLACK_VERSION: "26.12.0"
+  PYLINT_VERSION: "4.2.1"
+
+jobs:
+  static-gates:
+    name: Static Gates (Matrix + Lint)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'rewrite/blackbox-v2' || '' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install static check dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install "black==${BLACK_VERSION}" "pylint==${PYLINT_VERSION}"
+
+      - name: Validate shell runner and workflow YAML syntax
+        run: |
+          bash -n scripts/run_blackbox_v2.sh
+          python3 -c 'import yaml; yaml.safe_load(open(".github/workflows/blackbox-v2-tiered.yml", encoding="utf-8"))'
+
+      - name: Run design matrix strict full-coverage gate
+        run: make test-v2-matrix
+
+      - name: Run Black & Pylint 10.00/10 gate
+        run: make test-v2-lint
+
+  foundation:
+    name: Foundation Suite
+    needs: static-gates
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'rewrite/blackbox-v2' || '' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download CKB binary
+        env:
+          CKB_VERSION_INPUT: ${{ inputs.ckb_version }}
+        run: |
+          CKB_VER="${CKB_VERSION_INPUT:-${DEFAULT_CKB_VERSION}}"
+          if ! [[ "${CKB_VER}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "[ERROR] Invalid CKB release tag: ${CKB_VER}" >&2
+            exit 2
+          fi
+          ARCHIVE="ckb_${CKB_VER}_x86_64-unknown-linux-gnu.tar.gz"
+          URL="https://github.com/nervosnetwork/ckb/releases/download/${CKB_VER}/${ARCHIVE}"
+          mkdir -p "${RUNNER_TEMP}/ckb-bin"
+          curl -fSL "${URL}" -o "${RUNNER_TEMP}/${ARCHIVE}"
+          tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${RUNNER_TEMP}/ckb-bin" --strip-components=1
+          chmod +x "${RUNNER_TEMP}/ckb-bin/ckb"
+          "${RUNNER_TEMP}/ckb-bin/ckb" --version
+          echo "CKB_BIN_PATH=${RUNNER_TEMP}/ckb-bin/ckb" >> "${GITHUB_ENV}"
+
+      - name: Run Foundation tests
+        run: make test-v2-foundation
+
+      - name: Upload failure reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: foundation-reports
+          path: report/
+          if-no-files-found: ignore
+
+  l0-smoke:
+    name: L0 Smoke (${{ matrix.domain }})
+    needs: static-gates
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        domain:
+          - chain_v2
+          - tx_pool_v2
+          - indexer_v2
+          - net_v2
+          - subscription_v2
+          - config_v2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'rewrite/blackbox-v2' || '' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download CKB binary
+        env:
+          CKB_VERSION_INPUT: ${{ inputs.ckb_version }}
+        run: |
+          CKB_VER="${CKB_VERSION_INPUT:-${DEFAULT_CKB_VERSION}}"
+          if ! [[ "${CKB_VER}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "[ERROR] Invalid CKB release tag: ${CKB_VER}" >&2
+            exit 2
+          fi
+          ARCHIVE="ckb_${CKB_VER}_x86_64-unknown-linux-gnu.tar.gz"
+          URL="https://github.com/nervosnetwork/ckb/releases/download/${CKB_VER}/${ARCHIVE}"
+          mkdir -p "${RUNNER_TEMP}/ckb-bin"
+          curl -fSL "${URL}" -o "${RUNNER_TEMP}/${ARCHIVE}"
+          tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${RUNNER_TEMP}/ckb-bin" --strip-components=1
+          chmod +x "${RUNNER_TEMP}/ckb-bin/ckb"
+          "${RUNNER_TEMP}/ckb-bin/ckb" --version
+          echo "CKB_BIN_PATH=${RUNNER_TEMP}/ckb-bin/ckb" >> "${GITHUB_ENV}"
+
+      - name: Run L0 Smoke for ${{ matrix.domain }}
+        run: bash scripts/run_blackbox_v2.sh l0 "${{ matrix.domain }}"
+
+      - name: Upload failure reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: l0-reports-${{ matrix.domain }}
+          path: report/
+          if-no-files-found: ignore
+
+  legacy-decoupled:
+    name: Decoupled Legacy Suites
+    needs: static-gates
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'rewrite/blackbox-v2' || '' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download CKB binary
+        env:
+          CKB_VERSION_INPUT: ${{ inputs.ckb_version }}
+        run: |
+          CKB_VER="${CKB_VERSION_INPUT:-${DEFAULT_CKB_VERSION}}"
+          if ! [[ "${CKB_VER}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "[ERROR] Invalid CKB release tag: ${CKB_VER}" >&2
+            exit 2
+          fi
+          ARCHIVE="ckb_${CKB_VER}_x86_64-unknown-linux-gnu.tar.gz"
+          URL="https://github.com/nervosnetwork/ckb/releases/download/${CKB_VER}/${ARCHIVE}"
+          mkdir -p "${RUNNER_TEMP}/ckb-bin"
+          curl -fSL "${URL}" -o "${RUNNER_TEMP}/${ARCHIVE}"
+          tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${RUNNER_TEMP}/ckb-bin" --strip-components=1
+          chmod +x "${RUNNER_TEMP}/ckb-bin/ckb"
+          "${RUNNER_TEMP}/ckb-bin/ckb" --version
+          echo "CKB_BIN_PATH=${RUNNER_TEMP}/ckb-bin/ckb" >> "${GITHUB_ENV}"
+
+      - name: Run decoupled lightweight legacy tests
+        run: make test-v2-legacy-decoupled
+
+      - name: Upload failure reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: legacy-decoupled-reports
+          path: report/
+          if-no-files-found: ignore
+
+  l1-core:
+    name: L1 Core (${{ matrix.domain }})
+    needs: [foundation, l0-smoke]
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.tier == 'l1' || inputs.tier == 'all'))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        domain:
+          - chain_v2
+          - tx_pool_v2
+          - indexer_v2
+          - net_v2
+          - subscription_v2
+          - config_v2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'rewrite/blackbox-v2' || '' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download CKB binary
+        env:
+          CKB_VERSION_INPUT: ${{ inputs.ckb_version }}
+        run: |
+          CKB_VER="${CKB_VERSION_INPUT:-${DEFAULT_CKB_VERSION}}"
+          if ! [[ "${CKB_VER}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "[ERROR] Invalid CKB release tag: ${CKB_VER}" >&2
+            exit 2
+          fi
+          ARCHIVE="ckb_${CKB_VER}_x86_64-unknown-linux-gnu.tar.gz"
+          URL="https://github.com/nervosnetwork/ckb/releases/download/${CKB_VER}/${ARCHIVE}"
+          mkdir -p "${RUNNER_TEMP}/ckb-bin"
+          curl -fSL "${URL}" -o "${RUNNER_TEMP}/${ARCHIVE}"
+          tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${RUNNER_TEMP}/ckb-bin" --strip-components=1
+          chmod +x "${RUNNER_TEMP}/ckb-bin/ckb"
+          "${RUNNER_TEMP}/ckb-bin/ckb" --version
+          echo "CKB_BIN_PATH=${RUNNER_TEMP}/ckb-bin/ckb" >> "${GITHUB_ENV}"
+
+      - name: Run L0+L1 Core for ${{ matrix.domain }}
+        run: bash scripts/run_blackbox_v2.sh l1 "${{ matrix.domain }}"
+
+      - name: Upload failure reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: l1-reports-${{ matrix.domain }}
+          path: report/
+          if-no-files-found: ignore
+
+  l2-full:
+    name: L2 Full (${{ matrix.domain }})
+    needs: [foundation, l0-smoke]
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' &&
+       (inputs.tier == 'l2' || inputs.tier == 'all'))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        domain:
+          - chain_v2
+          - tx_pool_v2
+          - indexer_v2
+          - net_v2
+          - subscription_v2
+          - config_v2
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'rewrite/blackbox-v2' || '' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Download CKB binary
+        env:
+          CKB_VERSION_INPUT: ${{ inputs.ckb_version }}
+        run: |
+          CKB_VER="${CKB_VERSION_INPUT:-${DEFAULT_CKB_VERSION}}"
+          if ! [[ "${CKB_VER}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z._-]+)?$ ]]; then
+            echo "[ERROR] Invalid CKB release tag: ${CKB_VER}" >&2
+            exit 2
+          fi
+          ARCHIVE="ckb_${CKB_VER}_x86_64-unknown-linux-gnu.tar.gz"
+          URL="https://github.com/nervosnetwork/ckb/releases/download/${CKB_VER}/${ARCHIVE}"
+          mkdir -p "${RUNNER_TEMP}/ckb-bin"
+          curl -fSL "${URL}" -o "${RUNNER_TEMP}/${ARCHIVE}"
+          tar -xzf "${RUNNER_TEMP}/${ARCHIVE}" -C "${RUNNER_TEMP}/ckb-bin" --strip-components=1
+          chmod +x "${RUNNER_TEMP}/ckb-bin/ckb"
+          "${RUNNER_TEMP}/ckb-bin/ckb" --version
+          echo "CKB_BIN_PATH=${RUNNER_TEMP}/ckb-bin/ckb" >> "${GITHUB_ENV}"
+
+      - name: Run L0+L1+L2 Full for ${{ matrix.domain }}
+        run: bash scripts/run_blackbox_v2.sh l2 "${{ matrix.domain }}"
+
+      - name: Upload failure reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: l2-reports-${{ matrix.domain }}
+          path: report/
+          if-no-files-found: ignore

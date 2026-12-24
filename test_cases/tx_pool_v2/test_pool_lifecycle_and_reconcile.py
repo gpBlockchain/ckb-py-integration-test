@@ -1205,7 +1205,8 @@ def _verify_dual_weight_non_additivity(lifecycle_env: LifecycleEnv) -> None:
     assert w_cyc > int(cyc_e["size"], 16)
     assert w_cyc == calc_tx_weight(int(cyc_e["size"], 16), int(cyc_e["cycles"], 16))
     anc_w = int(snap_w.details[h_cyc]["score_sortkey"]["ancestors_weight"], 16)
-    assert anc_w == calc_tx_weight(sum_size, sum_cyc) and anc_w < w_sz + w_cyc
+    assert anc_w == calc_tx_weight(sum_size, sum_cyc)
+    assert anc_w < w_sz + w_cyc
     assert int(snap_w.pool_info["total_tx_size"], 16) == sum_size
     assert int(snap_w.pool_info["total_tx_size"], 16) < w_sz + w_cyc
 

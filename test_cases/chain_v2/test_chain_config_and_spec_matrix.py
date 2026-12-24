@@ -2268,40 +2268,46 @@ def _assert_hardfork_features_map(
     assert actual_map == expected, f"hardfork mismatch: {actual_map} != {expected}"
 
 
+@dataclass(frozen=True)
+class _Rfc0043Spec:
+    """Parameter bundle for `_rfc0043_eval_state_oracle` (keeps <=5 args)."""
+
+    period: int
+    start: int
+    timeout: int
+    min_activation_epoch: int
+    threshold: Tuple[int, int] = (3, 4)
+
+
 def _rfc0043_eval_state_oracle(
-    *,
     epoch: int,
-    period: int,
-    start: int,
-    timeout: int,
-    min_activation_epoch: int,
-    threshold: Tuple[int, int],
+    spec: _Rfc0043Spec,
     period_signals: Dict[int, Tuple[int, int]],
 ) -> str:
     """Independent RFC0043 5-state machine oracle (`spec/src/versionbits/mod.rs`)."""
     # Align to last period boundary <= epoch.
-    target = epoch - ((epoch + 1) % period)
+    target = epoch - ((epoch + 1) % spec.period)
     if target < 0:
         return "defined"
     state = "defined"
-    boundary = period - 1
+    boundary = spec.period - 1
     while boundary <= target:
         if state == "defined":
-            if boundary >= timeout:
+            if boundary >= spec.timeout:
                 state = "failed"
-            elif boundary >= start:
+            elif boundary >= spec.start:
                 state = "started"
         elif state == "started":
-            if boundary >= timeout:
+            if boundary >= spec.timeout:
                 state = "failed"
             else:
-                signaled, total = period_signals.get(boundary, (0, period))
-                if signaled >= (total * threshold[0]) // threshold[1]:
+                signaled, total = period_signals.get(boundary, (0, spec.period))
+                if signaled >= (total * spec.threshold[0]) // spec.threshold[1]:
                     state = "locked_in"
         elif state == "locked_in":
-            if boundary >= min_activation_epoch:
+            if boundary >= spec.min_activation_epoch:
                 state = "active"
-        boundary += period
+        boundary += spec.period
     return state
 
 
@@ -2351,63 +2357,21 @@ def _verify_rfc0043_signal_and_oracle(client: RPCClient) -> None:
 
     # Independent RFC0043 5-state machine contract assertions (defined->started->locked_in->active
     # and defined->started->failed on timeout).
+    assert _rfc0043_eval_state_oracle(0, _Rfc0043Spec(10, 10, 50, 30), {}) == "defined"
+    assert _rfc0043_eval_state_oracle(19, _Rfc0043Spec(10, 10, 50, 30), {}) == "started"
     assert (
-        _rfc0043_eval_state_oracle(
-            epoch=0,
-            period=10,
-            start=10,
-            timeout=50,
-            min_activation_epoch=30,
-            threshold=(3, 4),
-            period_signals={},
-        )
-        == "defined"
-    )
-    assert (
-        _rfc0043_eval_state_oracle(
-            epoch=19,
-            period=10,
-            start=10,
-            timeout=50,
-            min_activation_epoch=30,
-            threshold=(3, 4),
-            period_signals={},
-        )
-        == "started"
-    )
-    assert (
-        _rfc0043_eval_state_oracle(
-            epoch=29,
-            period=10,
-            start=10,
-            timeout=50,
-            min_activation_epoch=35,
-            threshold=(3, 4),
-            period_signals={29: (8, 10)},
-        )
+        _rfc0043_eval_state_oracle(29, _Rfc0043Spec(10, 10, 50, 35), {29: (8, 10)})
         == "locked_in"
     )
     assert (
-        _rfc0043_eval_state_oracle(
-            epoch=39,
-            period=10,
-            start=10,
-            timeout=50,
-            min_activation_epoch=35,
-            threshold=(3, 4),
-            period_signals={29: (8, 10)},
-        )
+        _rfc0043_eval_state_oracle(39, _Rfc0043Spec(10, 10, 50, 35), {29: (8, 10)})
         == "active"
     )
     assert (
         _rfc0043_eval_state_oracle(
-            epoch=59,
-            period=10,
-            start=10,
-            timeout=50,
-            min_activation_epoch=35,
-            threshold=(3, 4),
-            period_signals={29: (6, 10), 39: (6, 10), 49: (6, 10)},
+            59,
+            _Rfc0043Spec(10, 10, 50, 35),
+            {29: (6, 10), 39: (6, 10), 49: (6, 10)},
         )
         == "failed"
     )

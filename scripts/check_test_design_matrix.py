@@ -24,7 +24,8 @@ Zero third-party dependencies (Python 3 stdlib only). Checks:
 
 Exit code:
 - 0: clean (or warnings only when `--strict` is not enabled)
-- 1: validation errors found (or any warning under `--strict`)
+- 1: validation errors found (or any warning under `--strict`, or missing
+  `decisions.tsv` / uncovered atomic IDs under `--require-full-coverage`)
 """
 
 import argparse
@@ -505,12 +506,31 @@ def scan_test_cases(root: Path, report: ValidationReport) -> None:
             )
 
 
-def run_validation(root: Path) -> ValidationReport:
+def run_validation(root: Path, require_full_coverage: bool = False) -> ValidationReport:
     """Run all test-design matrix checks rooted at `root`."""
     report = ValidationReport()
-    validate_decisions_tsv(root / "docs" / "test-design" / "decisions.tsv", report)
+    decisions_path = root / "docs" / "test-design" / "decisions.tsv"
+    validate_decisions_tsv(decisions_path, report)
     scan_design_docs(root, report)
     scan_test_cases(root, report)
+
+    if require_full_coverage:
+        if not report.decisions_checked:
+            report.errors.append(f"Missing required decisions ledger: {decisions_path}")
+        elif report.decisions_rows < 1:
+            report.errors.append(f"Decisions ledger has 0 data rows: {decisions_path}")
+        _, total, uncovered = summarize_coverage(report)
+        if total == 0:
+            report.errors.append(
+                "Full coverage required: 0 atomic IDs defined in docs/test-design/"
+            )
+        elif uncovered:
+            preview = ", ".join(uncovered[:20])
+            suffix = f" (+{len(uncovered) - 20} more)" if len(uncovered) > 20 else ""
+            report.errors.append(
+                f"Full coverage required: {len(uncovered)}/{total} atomic ID(s) "
+                f"uncovered: {preview}{suffix}"
+            )
     return report
 
 
@@ -562,12 +582,22 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
         action="store_true",
         help="Treat warnings (such as dangling atomic ID references) as failures.",
     )
+    parser.add_argument(
+        "--require-full-coverage",
+        action="store_true",
+        help=(
+            "Fail (exit 1) if docs/test-design/decisions.tsv is missing or any "
+            "defined atomic ID is uncovered."
+        ),
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: List[str] = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    report = run_validation(args.root.resolve())
+    report = run_validation(
+        args.root.resolve(), require_full_coverage=args.require_full_coverage
+    )
     print(format_report(report))
 
     if report.errors:
