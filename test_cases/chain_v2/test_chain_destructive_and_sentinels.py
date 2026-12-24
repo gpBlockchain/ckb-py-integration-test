@@ -1922,6 +1922,35 @@ def _prepare_freezer_six_in_one_node(
     return baseline
 
 
+_FIND_CH_02_EXACT_MSG = "target cellbase exist"
+_FIND_CH_02_CKB_LOGGER_RE = re.compile(
+    r"thread '[^'\n]+' panicked at '([^'\n]+)': ([^\n]*reward-calculator[^\n]*:\d+)"
+)
+_FIND_CH_02_RUST_STD_RE = re.compile(
+    r"thread '[^'\n]+' panicked at ([^\n]*reward-calculator[^\n]*:\d+:\d+):\r?\n([^\r\n]+)"
+)
+
+
+def _has_exact_find_ch_02_panic(log_delta: str) -> bool:
+    """Return True iff `log_delta` contains one panic event with exact FIND-CH-02 message.
+
+    Matches both CKB `ckb_logger_service` single-line format
+    (`thread '...' panicked at 'target cellbase exist': ...reward-calculator...:94`)
+    and Rust 1.75+ two-line stderr format
+    (`thread '...' panicked at ...reward-calculator...:94:14:\ntarget cellbase exist`),
+    comparing whitespace-normalized payload strictly equal to `"target cellbase exist"`.
+    """
+    for match in _FIND_CH_02_CKB_LOGGER_RE.finditer(log_delta):
+        normalized = " ".join(match.group(1).split())
+        if normalized == _FIND_CH_02_EXACT_MSG:
+            return True
+    for match in _FIND_CH_02_RUST_STD_RE.finditer(log_delta):
+        normalized = " ".join(match.group(2).split())
+        if normalized == _FIND_CH_02_EXACT_MSG:
+            return True
+    return False
+
+
 @pytest.mark.l2_full
 @pytest.mark.domain_chain
 class TestFreezerSixInOneSentinels:
@@ -2014,7 +2043,8 @@ class TestFreezerSixInOneSentinels:
         h_tx = freezer_env.tx_block_hash
         n_tx_hex = hex(freezer_env.tx_block_number)
 
-        # (a) Warm-cache FIND-CH-01: silently corrupted block with transactions == [].
+        # (a) Warm-cache FIND-CH-01: silently corrupted block with transactions == [],
+        # while unpacked header and recomputed header hash match pre-freeze block identically.
         warm_hex = assert_jsonrpc_result(freezer_env.warm_cache_v0_response)
         assert isinstance(warm_hex, str) and warm_hex.startswith("0x")
         warm_unpacked = unpack_block(bytes.fromhex(warm_hex[2:]))
@@ -2022,7 +2052,8 @@ class TestFreezerSixInOneSentinels:
             f"Expected FIND-CH-01 warm-cache empty transactions, "
             f"got {len(warm_unpacked['transactions'])} txs"
         )
-        assert warm_unpacked["header"]["number"] == n_tx_hex
+        assert warm_unpacked["header"] == freezer_env.pre_freeze_tx_block_v2["header"]
+        assert calc_header_hash(warm_unpacked["header"]) == h_tx
 
         # (b) Cold-cache FIND-CH-01: get_block(v=0) -> null; get_block_by_number(v=0) -> -201.
         cold_by_hash = client.call_full("get_block", [h_tx, "0x0", False])
@@ -2142,10 +2173,10 @@ class TestFreezerSixInOneSentinels:
         ]
 
         tip_hash = client.get_tip_header()["hash"]
-        dao_max = client.calculate_dao_maximum_withdraw(
+        dao_max_int = ChainAsserter(client).assert_inv_chain_09_dao_withdraw(
             {"tx_hash": freezer_env.dao_tx_hash, "index": "0x0"}, tip_hash
         )
-        assert assert_wire_hex_uint(dao_max, "frozen_dao_max_withdraw") > 0
+        assert dao_max_int > 0
 
         # 2. FINAL STEP: trigger FIND-CH-02 panic on get_block_economic_state(frozen).
         log_offset = len(freezer_env.sentinel.read_log())
@@ -2169,11 +2200,10 @@ class TestFreezerSixInOneSentinels:
             panicked = True
         assert panicked
         wait_until(
-            lambda: (
-                "panicked at" in freezer_env.sentinel.read_log()[log_offset:].lower()
-                and "cellbase" in freezer_env.sentinel.read_log()[log_offset:].lower()
+            lambda: _has_exact_find_ch_02_panic(
+                freezer_env.sentinel.read_log()[log_offset:]
             ),
             timeout=5.0,
             interval=0.05,
-            desc="FIND-CH-02 get_cellbase panic logged in node.log",
+            desc="FIND-CH-02 exact single-event get_cellbase panic logged in node.log",
         )

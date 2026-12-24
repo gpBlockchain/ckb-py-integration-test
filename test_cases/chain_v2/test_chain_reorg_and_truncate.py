@@ -322,8 +322,44 @@ def _wait_indexer_tip(
     return matched["tip"]
 
 
+def _diagnose_block_filter_timeout(
+    rpc: Any, target_h: str, node: Optional[CkbNode]
+) -> str:
+    """Collect tip, highest built filter height, and node.log tail on filter timeout."""
+    parts: List[str] = [f"target_hash={target_h}"]
+    try:
+        tip = rpc.get_tip_header("0x1")
+        tip_num = int(tip["number"], 16)
+        parts.append(f"tip={tip_num} ({tip['hash']})")
+        highest = -1
+        for h_num in range(tip_num, -1, -1):
+            blk_h = rpc.get_block_hash(hex(h_num))
+            if blk_h and isinstance(rpc.get_block_filter(blk_h), dict):
+                highest = h_num
+                break
+        parts.append(f"highest_built_filter_height={highest}")
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        parts.append(f"rpc_diag_err={exc!r}")
+    if node is not None:
+        log_path = Path(node.ckb_dir) / "node.log"
+        if log_path.is_file():
+            tail = [
+                line
+                for line in log_path.read_text(
+                    encoding="utf-8", errors="ignore"
+                ).splitlines()
+                if "block_filter" in line.lower() or "verify block" in line.lower()
+            ][-10:]
+            if tail:
+                parts.append("log_tail=\n" + "\n".join(tail))
+    return "; ".join(parts)
+
+
 def _wait_block_filter_tip(
-    rpc: Any, expected_hash: Optional[str] = None, timeout: float = 15.0
+    rpc: Any,
+    expected_hash: Optional[str] = None,
+    timeout: float = 15.0,
+    node: Optional[CkbNode] = None,
 ) -> Dict[str, Any]:
     """Poll `get_block_filter` until background Filter service catches up."""
     found: Dict[str, Any] = {}
@@ -336,7 +372,12 @@ def _wait_block_filter_tip(
             return True
         return False
 
-    wait_until(_ready, timeout=timeout, interval=0.05, desc="block filter catchup")
+    try:
+        wait_until(_ready, timeout=timeout, interval=0.05, desc="block filter catchup")
+    except TimeoutError as exc:
+        target_h = expected_hash or "<tip>"
+        diag = _diagnose_block_filter_timeout(rpc, target_h, node)
+        raise TimeoutError(f"{exc} [{diag}]") from exc
     return found["flt"]
 
 
@@ -807,19 +848,34 @@ def test_side_chain_fork_isolation_median_and_p2p_locality(
     chain_dual_nodes: Callable[..., Tuple[CkbNode, CkbNode]],
 ) -> None:
     """Verify `get_fork_block` mutual exclusion, v=0 Molecule, P2P locality & uncle median."""
-    # Start disconnected so local side-chain submissions stay local to A before B syncs.
+    # Sync A & B step-by-step up to height `tip-1` before disconnecting so that when B
+    # reconnects after A's local fork submission it syncs only 1 canonical block (avoiding
+    # CKB upstream `block-filter/src/filter.rs:58-63` where `borrow_and_update()` after
+    # `build_filter_data()` can swallow the final `notify_new_block` of a multi-block IBD burst).
     node_a, node_b = chain_dual_nodes(
-        spec=CustomNodeSpec(name="side_locality", premine_blocks=6), connect=False
+        spec=CustomNodeSpec(name="side_locality", premine_blocks=6), connect=True
     )
     rpc_a, rpc_b = node_a.getClient(), node_b.getClient()
     dev_ctx = discover_dev_context(rpc_a)
-    cells = _split_wallet_cells(rpc_a, dev_ctx, count=2)
-    tx_fork = _make_simple_tx(dev_ctx, cells[0], fee=5_000, data_hex="0xf04c")
+    tx_fork = _make_simple_tx(
+        dev_ctx,
+        _split_wallet_cells(rpc_a, dev_ctx, count=2)[0],
+        fee=5_000,
+        data_hex="0xf04c",
+    )
 
     _mine_explicit_block(
         rpc_a, extra_proposals=[proposal_short_id(calc_tx_hash(tx_fork))]
     )
-    mine_empty_blocks(rpc_a, 2)
+    _wait_synced_to_tip(rpc_a, rpc_b)
+    mine_empty_blocks(rpc_a, 1)
+    _wait_synced_to_tip(rpc_a, rpc_b)
+    _wait_block_filter_tip(rpc_a, rpc_a.get_tip_header("0x1")["hash"], node=node_a)
+    _wait_block_filter_tip(rpc_b, rpc_a.get_tip_header("0x1")["hash"], node=node_b)
+
+    # Disconnect before mining canonical tip and submitting local side-chain blocks on A.
+    disconnect_nodes(node_a, node_b)
+    mine_empty_blocks(rpc_a, 1)
     tip_num = rpc_a.get_tip_block_number()
     tip_hash = rpc_a.get_tip_header("0x1")["hash"]
 
@@ -828,14 +884,15 @@ def test_side_chain_fork_isolation_median_and_p2p_locality(
         rpc_a, tip_num, tip_hash, tx_fork
     )
 
-    # CBH-ST-07: connect B to A -> B syncs canonical 0..=tip identically, without A's local fork.
+    # CBH-ST-07: reconnect B to A -> B syncs canonical 0..=tip identically, without A's local fork.
     connect_nodes(node_a, node_b, wait_sync=True, timeout=20.0)
     _wait_synced_to_tip(rpc_a, rpc_b)
-    _wait_block_filter_tip(rpc_a, tip_hash)
-    _wait_block_filter_tip(rpc_b, tip_hash)
+    _wait_block_filter_tip(rpc_a, tip_hash, node=node_a)
+    _wait_block_filter_tip(rpc_b, tip_hash, node=node_b)
     _assert_canonical_8_rpcs_equal(rpc_a, rpc_b, tip_num)
     assert rpc_a.get_fork_block(fork_hash, "0x2") is not None
     assert rpc_b.get_fork_block(fork_hash, "0x2") is None
+    assert rpc_b.get_fork_block(bad_dao_hash, "0x2") is None
 
     # CES-OUT-17: get_block_median_time returns null for unknown, side-chain, and included uncle.
     uncle_blk_h = mine_block_pure(
@@ -848,10 +905,12 @@ def test_side_chain_fork_isolation_median_and_p2p_locality(
             nonce="0x11c1e",
         ),
     )
-    uncle_carrier = assert_block_view_schema(
-        rpc_a.get_block(uncle_blk_h, "0x2", False), uncle_blk_h
-    )
-    assert [u["header"]["hash"] for u in uncle_carrier["uncles"]] == [fork_hash]
+    assert [
+        u["header"]["hash"]
+        for u in assert_block_view_schema(
+            rpc_a.get_block(uncle_blk_h, "0x2", False), uncle_blk_h
+        )["uncles"]
+    ] == [fork_hash]
     assert rpc_a.get_block_median_time(_UNKNOWN_H256) is None
     assert rpc_a.get_block_median_time(bad_dao_hash) is None
     assert rpc_a.get_block_median_time(fork_hash) is None
@@ -1576,7 +1635,13 @@ def _assert_side_chain_pollutes_column_epoch(
     assert rpc_b.get_tip_block_number() == 7
     assert rpc_b.get_current_epoch() == ep1_b
     polluted_ep1 = assert_epoch_view_schema(rpc_b.get_epoch_by_number("0x1"))
-    assert polluted_ep1["compact_target"] == hex(exp_ct1)
+    expected_side_ep1 = {
+        "number": "0x1",
+        "start_number": "0x4",
+        "length": hex(exp_l1),
+        "compact_target": hex(exp_ct1),
+    }
+    assert polluted_ep1 == expected_side_ep1
     assert polluted_ep1 != rpc_b.get_current_epoch()
 
 
@@ -1697,6 +1762,7 @@ def test_shorter_higher_difficulty_and_cross_epoch_reorg_dirty_epoch_index(
 class _TruncateRichState:  # pylint: disable=too-many-instance-attributes
     hash_9: str
     old_hashes: Dict[int, str]
+    old_blocks_v2: Dict[int, Dict[str, Any]]
     old_block_10_payload: Dict[str, Any]
     c_old: InputCell
     tx_spend_hash: str
@@ -1704,6 +1770,7 @@ class _TruncateRichState:  # pylint: disable=too-many-instance-attributes
     w_proof_spend: Dict[str, Any]
     dep_pre_hash: str
     dep_post_hash: str
+    expected_dao_pre_15: int
     reject_tx_hash: str
     ep1_before: Dict[str, Any]
 
@@ -1753,15 +1820,24 @@ def _stage_pool_pending_reject_orphan(
 def _warm_cache_and_collect_pre_truncate(
     rpc_b: Any, tx_spend_hash: str, dep_pre_hash: str
 ) -> Tuple[
-    Dict[int, str], Dict[str, Any], Dict[str, Any], Dict[str, Any], Dict[str, Any]
+    Dict[int, str],
+    Dict[int, Dict[str, Any]],
+    Dict[str, Any],
+    Dict[str, Any],
+    Dict[str, Any],
+    Dict[str, Any],
+    int,
 ]:
     old_hashes = {h: rpc_b.get_block_hash(hex(h)) for h in range(10, 21)}
+    old_blocks_v2: Dict[int, Dict[str, Any]] = {}
     for h_num, blk_h in old_hashes.items():
-        assert_block_view_schema(rpc_b.get_block(blk_h, "0x2", False), blk_h)
+        blk_v2 = assert_block_view_schema(rpc_b.get_block(blk_h, "0x2", False), blk_h)
+        assert len(blk_v2["transactions"]) >= 1
+        old_blocks_v2[h_num] = blk_v2
         assert_header_view_schema(rpc_b.get_header(blk_h, "0x1"), blk_h)
         assert_block_filter_schema(rpc_b.get_block_filter(blk_h))
         assert rpc_b.get_block_by_number(hex(h_num), "0x2", False) is not None
-    old_blk10 = _strip_block_for_submit(rpc_b.get_block(old_hashes[10], "0x2", False))
+    old_blk10 = _strip_block_for_submit(old_blocks_v2[10])
     asserter_b = ChainAsserter(rpc_b)
     spend_blk_h = rpc_b.get_transaction(tx_spend_hash)["tx_status"]["block_hash"]
     proof_spend, w_proof_spend = asserter_b.assert_inv_chain_07_merkle_proofs(
@@ -1770,11 +1846,19 @@ def _warm_cache_and_collect_pre_truncate(
     assert_economic_state_schema(
         rpc_b.get_block_economic_state(rpc_b.get_block_hash("0x1"))
     )
-    asserter_b.assert_inv_chain_09_dao_withdraw(
+    expected_dao_pre_15 = asserter_b.assert_inv_chain_09_dao_withdraw(
         {"tx_hash": dep_pre_hash, "index": "0x0"}, old_hashes[15]
     )
     ep1_before = assert_epoch_view_schema(rpc_b.get_epoch_by_number("0x1"))
-    return old_hashes, old_blk10, proof_spend, w_proof_spend, ep1_before
+    return (
+        old_hashes,
+        old_blocks_v2,
+        old_blk10,
+        proof_spend,
+        w_proof_spend,
+        ep1_before,
+        expected_dao_pre_15,
+    )
 
 
 def _stage_truncate_rich_state(node_a: CkbNode, node_b: CkbNode) -> _TruncateRichState:
@@ -1827,15 +1911,17 @@ def _stage_truncate_rich_state(node_a: CkbNode, node_b: CkbNode) -> _TruncateRic
     return _TruncateRichState(
         hash_9=hash_9,
         old_hashes=cached[0],
-        old_block_10_payload=cached[1],
+        old_blocks_v2=cached[1],
+        old_block_10_payload=cached[2],
         c_old=c_old,
         tx_spend_hash=tx_spend_h,
-        proof_spend=cached[2],
-        w_proof_spend=cached[3],
+        proof_spend=cached[3],
+        w_proof_spend=cached[4],
         dep_pre_hash=dep_pre_h,
         dep_post_hash=dep_post_h,
+        expected_dao_pre_15=cached[6],
         reject_tx_hash=reject_h,
-        ep1_before=cached[4],
+        ep1_before=cached[5],
     )
 
 
@@ -1854,7 +1940,9 @@ def _assert_post_truncate_height9(rpc_b: Any, state: _TruncateRichState) -> None
         assert rpc_b.get_header(old_h, "0x1") is None
         assert rpc_b.get_block_filter(old_h) is None
         assert rpc_b.get_block_median_time(old_h) is None
-        assert rpc_b.get_fork_block(old_h, "0x2") is not None
+        fork_blk = assert_block_view_schema(rpc_b.get_fork_block(old_h, "0x2"), old_h)
+        assert fork_blk == state.old_blocks_v2[h_num]
+        assert len(fork_blk["transactions"]) >= 1
 
     # CPD-ST-05: LiveCell resurrection/disappearance, proof/econ/DAO checks.
     assert (
@@ -1893,14 +1981,18 @@ def _assert_post_truncate_height9(rpc_b: Any, state: _TruncateRichState) -> None
         -32602,
         "invalid out_point",
     )
-    # FIND-CH-04 + FIND-CH-11 sentinel: truncated header still in DB -> calc_dao passes!
+    # FIND-CH-04 + FIND-CH-11 sentinel: truncated header still in DB -> calc_dao passes
+    # and matches the exact independent pre-truncate oracle amount (not 0x0 or stale).
     res_trunc_dao = assert_jsonrpc_result(
         rpc_b.call_full(
             "calculate_dao_maximum_withdraw",
             [{"tx_hash": state.dep_pre_hash, "index": "0x0"}, state.old_hashes[15]],
         )
     )
-    assert_wire_hex_uint(res_trunc_dao, "truncated_header_dao_withdraw")
+    actual_trunc_dao = assert_wire_hex_uint(
+        res_trunc_dao, "truncated_header_dao_withdraw"
+    )
+    assert actual_trunc_dao == state.expected_dao_pre_15 and actual_trunc_dao > 0
 
     # CES-ST-02 & CMM-OUT-18: epoch/IBD latch, partial pool reset & Indexer stall at 20.
     assert int(rpc_b.get_current_epoch()["number"], 16) == 0

@@ -1,112 +1,126 @@
-from framework.basic import CkbTest
-from framework.util import *
+"""Feature `generate_epochs` dual-node sync test decoupled onto `light_dev_node`."""
+
+from contextlib import ExitStack
+from typing import Any, Dict, Iterator, Optional, Tuple
+
+import pytest
+
+from framework.helper.chain_builder import connect_nodes, wait_until
+from framework.light_fixture import (
+    DEFAULT_PREMINE_BLOCKS,
+    LightNodeOptions,
+    light_dev_node,
+)
+from framework.test_node import CkbNode
+from framework.tx_pool_asserter import assert_wire_hex_uint
+from framework.util import get_project_root, read_toml_file
+
+EpochSyncEnv = Tuple[CkbNode, CkbNode, Dict[str, Any]]
 
 
-class TestGenerateEpochs(CkbTest):
-
-    @classmethod
-    def setup_class(cls):
-        """
-        1. start 2 ckb node in tmp/feature/gene_rate_epochs node dir
-        2. link ckb node each other
-        3. miner 100block
-        Returns:
-
-        """
-        # 1. start 2 ckb node in tmp/feature/gene_rate_epochs node dir
-        nodes = [
-            cls.CkbNode.init_dev_by_port(
-                cls.CkbNodeConfigPath.CURRENT_TEST,
-                "feature/gene_rate_epochs/node{i}".format(i=i),
-                8114 + i,
-                8225 + i,
+@pytest.fixture(scope="module", name="epoch_sync_env")
+def fixture_epoch_sync_env(request: pytest.FixtureRequest) -> Iterator[EpochSyncEnv]:
+    """Two connected lightweight dev nodes (replaces hardcoded 100-block cluster)."""
+    with ExitStack() as stack:
+        node_a = stack.enter_context(
+            light_dev_node(
+                options=LightNodeOptions(
+                    name="feature_generate_epochs_a",
+                    premine_blocks=DEFAULT_PREMINE_BLOCKS,
+                    wait_indexer=True,
+                ),
+                keep_logs_on_error=True,
+                request=request,
             )
-            for i in range(0, 2)
-        ]
-        cls.cluster = cls.Cluster(nodes)
-        cls.cluster.prepare_all_nodes()
-        cls.ckb_spec_config_dict = read_toml_file(
-            get_project_root()
-            + "/"
-            + cls.cluster.ckb_nodes[0].ckb_config_path.ckb_spec_path
         )
-        cls.cluster.ckb_nodes[0].startWithRichIndexer()
-        cls.cluster.ckb_nodes[1].start()
-        cls.Miner.make_tip_height_number(nodes[0], 100)
-        # 2. link ckb node each other
-        cls.cluster.connected_all_nodes()
-        # 3. miner 100block
-        cls.Node.wait_cluster_height(cls.cluster, 100, 1000)
+        node_b = stack.enter_context(
+            light_dev_node(
+                options=LightNodeOptions(
+                    name="feature_generate_epochs_b",
+                    premine_blocks=0,
+                    wait_indexer=False,
+                ),
+                keep_logs_on_error=True,
+                request=request,
+            )
+        )
+        connect_nodes(node_a, node_b, wait_sync=True, timeout=30.0)
+        spec_dict = read_toml_file(
+            f"{get_project_root()}/{node_a.ckb_config_path.ckb_spec_path}"
+        )
+        yield (node_a, node_b, spec_dict)
 
-    @classmethod
-    def teardown_class(cls):
-        """
-        1. stop ckb node
-        2. clean ckb node  tmp dir
-        Returns:
 
-        """
-        print("\nTeardown TestClass1")
-        cls.cluster.stop_all_nodes()
-        cls.cluster.clean_all_nodes()
+class TestGenerateEpochs:
+    """Feature check for `generate_epochs("0x2")` encoding and peer synchronization."""
 
-    def test_01_generate_epochs_0x2(self):
-        """
-        调用generate_epochs 生成2个epoch 的number;
-        检验分母为0的情况，预期内部会把字母变成1，0x2会处理成0x10000000002
-        1. call generate_epochs generate 2 epoch
-            return  0x70800b4000002
-            length在开头，708（16进制）就是1800;index在中间，为0xb4; number在最后，0x2
-        2. call  get_tip_block_number
-                tip number > pre tip number
-        3. call get_current_epoch
-            epoch+= 2
-        4. other nodes can sync
-            sync successful
-        """
-        tip_number = self.cluster.ckb_nodes[0].getClient().get_tip_block_number()
-        pre_epoch = self.cluster.ckb_nodes[0].getClient().get_current_epoch()
-        print("pre epoch:", pre_epoch)
+    def test_01_generate_epochs_0x2(self, epoch_sync_env: EpochSyncEnv) -> None:
+        """Verify `generate_epochs("0x2")` advances 2 epochs and syncs same tip hash to peer."""
+        node_a, node_b, spec_dict = epoch_sync_env
+        client_a = node_a.getClient()
+        client_b = node_b.getClient()
 
-        result = self.cluster.ckb_nodes[0].getClient().generate_epochs("0x2")
+        tip_number = client_a.get_tip_block_number()
+        pre_epoch = client_a.get_current_epoch()
+        pre_epoch_num = assert_wire_hex_uint(pre_epoch["number"], "pre_epoch.number")
+
+        result = client_a.generate_epochs("0x2")
+        result_packed = assert_wire_hex_uint(result, "generate_epochs.result")
         epoch_info = parse_hex_string(result)
-        print(f"Number: 0x{epoch_info.number():06X}")
-        assert int(f"0x{epoch_info.number():06X}", 16) == int("0x2", 16)
-        print(f"Index: 0x{epoch_info.index():04X}")
-        print(f"Length: 0x{epoch_info.length():04X}")
+        assert epoch_info is not None
+        assert epoch_info.number() == 2
+        assert 0 <= epoch_info.index() < epoch_info.length()
         assert (
-            int(f"0x{epoch_info.length():04X}", 16)
-            == self.ckb_spec_config_dict.get("params", {}).get("epoch_duration_target")
-            / 8
+            epoch_info.length()
+            == spec_dict.get("params", {}).get("epoch_duration_target") // 8
         )
-        current_tip_number = (
-            self.cluster.ckb_nodes[0].getClient().get_tip_block_number()
-        )
-        epoch = self.cluster.ckb_nodes[0].getClient().get_current_epoch()
-        print("current epoch:", epoch)
-        assert "0x" in result
+
+        current_tip_number = client_a.get_tip_block_number()
+        tip_header_a = client_a.get_tip_header()
+        epoch = client_a.get_current_epoch()
+        cur_epoch_num = assert_wire_hex_uint(epoch["number"], "epoch.number")
         assert tip_number < current_tip_number
-        assert int(pre_epoch["number"], 16) + 2 == int(epoch["number"], 16)
-        self.Node.wait_cluster_height(self.cluster, current_tip_number, 1000)
+        assert pre_epoch_num + 2 == cur_epoch_num
+        assert result_packed == assert_wire_hex_uint(
+            tip_header_a["epoch"], "tip_a.epoch"
+        )
+
+        wait_until(
+            lambda: (
+                client_b.get_tip_block_number() == current_tip_number
+                and client_b.get_tip_header()["hash"] == tip_header_a["hash"]
+            ),
+            timeout=60.0,
+            interval=0.1,
+            desc=(
+                f"peer node sync to height {current_tip_number} "
+                f"and hash {tip_header_a['hash']}"
+            ),
+        )
 
 
 class EpochNumberWithFraction:
-    def __init__(self, value):
+    """Bitfield unpacker for packed CKB EpochNumberWithFraction."""
+
+    def __init__(self, value: int) -> None:
         self.value = value
 
-    def number(self):
+    def number(self) -> int:
+        """Return the 24-bit epoch number."""
         return (self.value >> 0) & ((1 << 24) - 1)
 
-    def index(self):
+    def index(self) -> int:
+        """Return the 16-bit block index within the epoch."""
         return (self.value >> 24) & ((1 << 16) - 1)
 
-    def length(self):
+    def length(self) -> int:
+        """Return the 16-bit epoch length."""
         return (self.value >> 40) & ((1 << 16) - 1)
 
 
-def parse_hex_string(hex_string):
-    hex_string = hex_string[2:]
-    if len(hex_string) < 12:
+def parse_hex_string(hex_string: str) -> Optional[EpochNumberWithFraction]:
+    """Parse a `0x`-prefixed EpochNumberWithFraction hex string."""
+    trimmed = hex_string[2:]
+    if len(trimmed) < 12:
         return None
-    value = int(hex_string, 16)
-    return EpochNumberWithFraction(value)
+    return EpochNumberWithFraction(int(trimmed, 16))

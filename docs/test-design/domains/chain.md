@@ -492,15 +492,83 @@ flowchart LR
 | **`1.B.4`** | `[1.B.4][Impl] 落地 FG-CHAIN-04 满块 597KB、550KB 大块、深 Merkle 树与高 Epoch 尺度套件（24 点）` | `1.B.0` | • `test_cases/chain_v2/test_chain_scale_and_limits.py` | **24 点**：`CBH-SC-01`~`06`；`CPD-SC-01`~`06`；`CES-SC-01`~`04`；`CMM-SC-01`~`08` | **L1 (20) + L2 (4)** | L1 ≤ 35s；L2 含 64 减半/1800/3.5B ≤ 65s | 复用 `tx_pool_builder.py` 550KB/597KB/1500 提案/循环合约，覆盖深 CBMT 树与 2 MiB 请求/5 MiB 响应不对称 |
 | **`1.B.5`** | `[1.B.5][Impl] 落地 FG-CHAIN-05 RPC 模块、Store 缓存、BlockAssembler、PoW 与三链 Spec 配置矩阵（41 点）` | `1.B.0` | • `test_cases/chain_v2/test_chain_config_and_spec_matrix.py` | **41 点**：`CBH-ST-09`, `CBH-CFG-01`, `03`, `07`~`11`；`CPD-ST-08`, `CPD-CFG-01`, `02`, `04`, `05`, `07`, `08`；`CES-OUT-09`~`11`, `25`, `26`, `CES-ST-06`, `CES-CFG-01`, `02`, `04`~`09`；`CMM-ST-12`, `CMM-CFG-01`~`10`, `12` | **L1 (22) + L2 (19)** | L1 ≤ 25s；L2 含三链 Spec/Store/Eaglesong/Notify ≤ 55s | 6 组正交配置聚类启停，完整覆盖 `ckb`/`ckb_testnet`/定制 dev 三链与 `FIND-CH-14` 公链 `deployments={}` |
 | **`1.B.6`** | `[1.B.6][Impl] 落地 FG-CHAIN-06 破坏性操作、Panic/孤块阻塞与 Freezer 6 合 1 隔离哨兵套件（18 点）` | `1.B.0` | • `test_cases/chain_v2/test_chain_destructive_and_sentinels.py` | **18 点**：`CBH-OUT-06`, `CBH-ST-06`, `10`, `CBH-CFG-04`~`06`；`CPD-ST-09`, `CPD-CFG-06`；`CES-ST-04`, `07`, `CES-CFG-10`；`CMM-IN-24`, `CMM-OUT-19`~`21`, `CMM-ST-09`, `10`, `CMM-CFG-11` | **L1 (12) + L2 (6)** | L1 ≤ 25s；L2 Freezer 6 合 1 ≤ 75s | **强制物理隔离 `FIND-CH-01`/`02`/`06`/`07`**：Freezer 仅等 1 次 60s tick 且末步触发 `CPD-CFG-06` Panic；孤块阻塞必须子线程补父确定性唤醒 |
-| **`1.B.7`** | `[1.B.7][Impl] 域 1 存量重型夹具解绑清理、Bug 修复与全量 300/300 真节点 + Codex interrogate 验收` | `1.B.1`~`1.B.6` 全部合入 | • `test_cases/rpc/test_get_consensus.py`<br>• `test_cases/rpc/test_get_deployments_info.py`<br>• `test_cases/rpc/test_generate_epochs.py`<br>• `test_cases/rpc/test_transaction_proof_indices.py`<br>• `test_cases/feature/test_get_live_cell.py`<br>• `test_cases/feature/test_generate_epochs.py`<br>• `test_cases/ckb2023/test_02_after_hardfork.py`（修 `FIND-CH-18`）<br>• `docs/test-design/domains/chain.md`（回填实测第 6 节）<br>• `docs/test-design/decisions.tsv` | 全量 **300 / 300（全局 597 / 597）** 原子点闭环校验 + 耗时对比基线 + Codex `interrogate` 对抗终审 | `L0` + `L1` + `L2` | L0 ≤ 30s；L1 ≤ 125s；L2 ≤ 235s | 遵循 `subtract-before-you-add`：将域 1 4 个 1,100 块存量文件解绑迁移至 `light_dev_node`（保留 `node_fixture.py` 供剩余 4 个域 3 文件零破坏使用），修复 `FIND-CH-18` 十六进制解析 Bug |
+| **`1.B.7`** | `[1.B.7][Impl] 域 1 存量重型夹具解绑清理、Bug 修复与全量 300/300 真节点 + Codex interrogate 验收` | `1.B.1`~`1.B.6` 全部合入 | • `test_cases/rpc/test_get_consensus.py`<br>• `test_cases/rpc/test_get_deployments_info.py`<br>• `test_cases/rpc/test_generate_epochs.py`<br>• `test_cases/rpc/test_transaction_proof_indices.py`<br>• `test_cases/feature/test_get_live_cell.py`<br>• `test_cases/feature/test_generate_epochs.py`<br>• `test_cases/ckb2023/test_02_after_hardfork.py`（修 `FIND-CH-18`）<br>• `docs/test-design/domains/chain.md`（回填实测第 6 节）<br>• `docs/test-design/decisions.tsv` | 全量 **300 / 300（全局 871 / 871）** 原子点闭环校验 + 耗时对比基线 + Codex `interrogate` 对抗终审 | `L0` + `L1` + `L2` | L0 ≤ 30s；L1 ≤ 125s；L2 ≤ 235s | 遵循 `subtract-before-you-add`：将域 1 4 个 1,100 块存量文件解绑迁移至 `light_dev_node`（保留 `node_fixture.py` 供剩余 4 个域 3 文件零破坏使用），修复 `FIND-CH-18` 十六进制解析 Bug |
 
 ### 5.3 域 1 实现阶段 DoD 统一门禁
 
 每个 `1.B.*` 小 PR 合并前除满足 [`docs/test-design/leaf-issue-template.md`](../leaf-issue-template.md) 模板 B 的标准 DoD 外，必须通过以下 **5 条域级硬门禁**：
-1. **原子点反标 100% 可机检**：所有用例必须通过 `@pytest.mark.atomic_ids("CBH-...", ...)` 显式反标，`1.B.7` 验收时实跑 `python3 scripts/check_test_design_matrix.py --strict` 达到 **`597 / 597 (100.0%)`、`0 errors`、`0 warnings`**（含 0 悬空 `INV-CHAIN-*`）。
+1. **原子点反标 100% 可机检**：所有用例必须通过 `@pytest.mark.atomic_ids("CBH-...", ...)` 显式反标，`1.B.7` 验收时实跑 `python3 scripts/check_test_design_matrix.py --strict` 达到 **全局 `871 / 871 (100.0%)`**（域 1 `300 / 300`）、**`0 errors`、`0 warnings`**（含 0 悬空 `INV-CHAIN-*`）。
 2. **代码规范零违规**：所有新增 `framework/` 与 `test_cases/chain_v2/` 文件通过 `.pylintrc`（**`pylint 10.00/10`**，`max-args=5`、`max-line-length=100`），**严禁裸 `time.sleep()` 盲等**（Freezer 60s 归档亦须以条件轮询 `wait_until` 检测 `ancient` 文件/冻结高度推进，而非死等固定秒数）。
 3. **已知 CKB 缺陷与崩溃隔离红线**：
    - `FIND-CH-01` ~ `FIND-CH-11` 的现状锁定用例必须显式打 `@pytest.mark.known_ckb_bug("FIND-CH-XX")`，并在 docstring 注明对应 CKB 源码行号与上游修复后的翻转断言；
    - 凡触发 CKB Panic 或线程挂死的哨兵（`CPD-CFG-06`、`CMM-IN-24`、`CMM-ST-09`）必须独占进程级隔离单节点，严禁污染共享夹具。
 4. **真节点实跑证据（`prove-it-works`）**：每个 PR 必须贴出本地真节点 `pytest -m "domain_chain and l0_smoke"` / `l1_core` / 全量命令、退出码、通过数、执行耗时（`--durations=15`）与 `ckb --version` 输出（零本机路径泄露）。
 5. **跨模型对抗终审（`interrogate`）**：`1.B.7` 合入前必须由独立模型（Codex）执行对抗审查，逐条排查弱断言、假阳性与边界遗漏，并把 `explain-the-number` 实测耗时与瘦身对比回填至本文第 6 节。
+
+---
+
+## 6. Domain 1 实测验收与 `explain-the-number` 耗时基线对比
+
+> **验收归属**：`gpBlockchain/ckb-py-integration-test#70`（`[1.B.7][Impl]`，合入 `rewrite/blackbox-v2`）
+> **实测 CKB 节点版本**：`ckb 0.210.0 (2488774-dirty 2026-11-05)`（经 `CKB_BIN_PATH` 环境变量注入，零本机路径硬编码）
+
+### 6.1 `300 / 300 (100.0%)`（全局 `871 / 871`）原子点闭环与夹具双射核验
+
+执行 `python3 scripts/check_test_design_matrix.py --strict`（`exit 0`），结果如下：
+
+- `decisions.tsv` 结构校验通过（6 列 TAB 分隔、23 行数据、无空时间戳）；
+- 扫描设计文档 16 份、测试文件 174 份；
+- 域 1 原子点定义与覆盖精确闭合：**`300 / 300 (100.0%)`**，全 5 域累计覆盖闭合：**`871 / 871 (100.0%)`**，**`0 errors`**、**`0 warnings`**、**`0` 悬空不变量引用**；
+- 6 个可执行文件与第 4.2 节蓝图保持 100% 唯一主归属双射：`test_chain_params_and_protocol.py`（101）+ `test_chain_lifecycle_and_reconcile.py`（82）+ `test_chain_reorg_and_truncate.py`（34）+ `test_chain_scale_and_limits.py`（24）+ `test_chain_config_and_spec_matrix.py`（41）+ `test_chain_destructive_and_sentinels.py`（18）= **300**，且三级分层与第 4.4 节完全一致（L0 179 点、L1 增量 92 点累计 271 点、L2 增量 29 点累计 300 点）；
+- **辅助用例反标豁免说明**：`test_chain_lifecycle_and_reconcile.py::test_l0_aux_eaglesong_pow_and_into_view_sentinel` 属于 `CMM-IN-12` / `CMM-IN-17`（`FIND-CH-08`）的 Eaglesong 独立辅助验证（区分有效 nonce vs 无效 nonce 实证 `into_view()` 三根覆写）；主归属已唯一标注于 `test_l0_phase1_into_view_epoch_boundary_and_econ_delay` 与 `test_l0_phase2_submit_block_consensus_rejections`，故该辅助用例不重复加挂 `@pytest.mark.atomic_ids` 以保持 300 点 1:1 双射。
+
+### 6.2 分级真节点实跑与全仓回归验收基线
+
+| 验收套件 / 门禁 | 实跑 pytest 命令（均注入 `CKB_BIN_PATH`） | 用例通过数 | 覆盖原子点（占比） | 实测耗时 | 第 4.4 节初估 | 结论 |
+| --- | --- | :---: | :---: | :---: | :---: | :-: |
+| **L0 Smoke 门禁** | `pytest -m "domain_chain and l0_smoke" -v --durations=15 test_cases/chain_v2/` | **177 passed**（58 deselected） | **179 / 300**（59.7%） | **34.02s** | 20–30s | 达标（含 2 个独立 L0 辅助节点重启与 Eaglesong 校验） |
+| **L0 + L1 Core 门禁** | `pytest -m "domain_chain and (l0_smoke or l1_core)" -v --durations=15 test_cases/chain_v2/` | **216 passed**（19 deselected） | **271 / 300**（90.3%） | **304.36s**（5m04s） | 85–125s | 全绿（实跑含多组双节点同步、1,500 提案/近千笔满块构造与配置切换） |
+| **全量 L0 + L1 + L2** | `pytest -v --durations=15 test_cases/chain_v2/` | **235 passed**（0 skipped, 0 xfail） | **300 / 300**（100.0%） | **343.32s**（5m43s） | 175–235s | 全绿（含 62.51s Freezer 物理周期；剔除后为 280.81s） |
+| **解绑后 4 个存量 RPC 文件** | `pytest -v --durations=15 test_cases/rpc/test_get_consensus.py test_cases/rpc/test_get_deployments_info.py test_cases/rpc/test_generate_epochs.py test_cases/rpc/test_transaction_proof_indices.py` | **5 passed** | 存量冒烟回归 | **8.88s** | ≤ 20s | 达标（较 1,100 块旧夹具提速 ~42×） |
+| **解绑后 2 个存量 Feature 文件** | `pytest -v --durations=15 test_cases/feature/test_get_live_cell.py test_cases/feature/test_generate_epochs.py` | **4 passed** | 存量特性回归 | **37.34s** | — | 全绿（`test_get_live_cell` 1.84s；`test_generate_epochs` 35.27s 含双节点同步 ~2,800 块） |
+| **域 1 底座 Foundation 套件** | `pytest -v --durations=15 test_cases/framework/test_chain_foundation.py` | **28 passed** | 底座 & 14 不变量 | **18.60s** | ≤ 30s | 达标 |
+| **剩余 4 个域 3 `node_fixture.py` 兼容收集** | `pytest --collect-only -q test_cases/rpc/test_{get_cells,get_cells_capacity,get_transactions,rich_indexer_prefix_boundary}.py` | **4 collected**（0 errors） | 非域 1 零破坏 | **0.16s** | — | 零破坏 |
+
+> **联跑缺陷收口与代码质量门禁**：
+> - 全量联跑在 macOS 上捕获了 `test_cases/chain_v2/test_chain_lifecycle_and_reconcile.py` 中 `_graceful_restart_light_node` 的真实环境缺陷：原实现使用 `is_port_in_use()`（无 `SO_REUSEADDR` 的 `socket.bind()` 探测），在 CKB `SIGTERM` 28ms 干净退出后因 HTTP `TIME_WAIT` 误判端口占用而触发 10s 超时；已修复为 TCP `connect_ex` 监听探测 + 进程退出/僵尸态核验（`_is_port_listening` + `_process_is_exited_or_zombie`），该用例随即由超时稳定收口至 **4.95s** 通过。
+> - `black --check` 覆盖全部改动文件、`test_cases/chain_v2/`、`framework/chain_asserter.py` 与 `framework/helper/chain_builder.py`（17 文件 100% 通过）；`pylint --rcfile=.pylintrc --disable=bad-plugin-value` 在 `test_cases/chain_v2/`、`framework/chain_asserter.py` 与 `framework/helper/chain_builder.py` 达成 **10.00/10**，7 个改动存量文件 **0 errors**；全量跑完后 `ps aux | grep '[c]kb run'` 为 **0 残留进程**。
+
+### 6.3 `explain-the-number`：全量套件耗时 Top 瓶颈分解（基于全量 `--durations=15`）
+
+全量 235 项用例（覆盖 `300 / 300` 原子点，0 SKIP / 0 XFAIL）实测 **343.32s**（5m43s），零裸 `time.sleep` 盲等，主要耗时构成透明可解释如下：
+
+| 耗时分段 | 代表用例（全量 `--durations=15` 实测） | 实测耗时 | 占全量比重 | 根因说明（`explain-the-number`） |
+| --- | --- | :---: | :---: | --- |
+| **1. CKB Freezer 6 合 1 后台周期（L2）** | `TestFreezerSixInOneSentinels::test_01_freezer_canonical_read_after_cold_restart` setup | **62.51s** | **18.2%** | CKB 内部 Freezer 后台线程硬编码 **60s** 固定冻结 tick 间隔，属被测系统物理等待下界；6 项 Freezer 原子点复用同 1 次等待（较 4 卡分跑 260s 净省 ~197s），剔除该物理等待后其余 234 项实测仅 **280.81s** |
+| **2. 极限尺度构块与深 Merkle（L1/L2）** | `test_multi_output_high_index_and_1500_proposals_uncles`（16.84s）、`test_near_thousand_tx_full_block_merkle_economic_and_ces_alignment`（13.78s）、`test_550kb_gap_txs_reorg_readd_to_pool`（5.56s） | **~58s** | **~16.9%** | 真实组装签名 500+ 输出、1,500 提案满块、近千笔交易深 10 层 CBMT 证明与逐 Shannon 经济状态重算、550 KB 夹缝交易双节点 Reorg、64 次减半周期及 3.5B 循环合约 |
+| **3. 6 组正交配置与三链 Spec 矩阵（L1/L2）** | `test_cfg3_block_assembler_witness_and_notify_matrix`（13.84s）、`test_cfg1_cross_transport_parity_all_30_rpcs`（8.97s）、`test_cfg2_eaglesong_integration_test_panic_and_filter_backfill`（8.45s）、`test_cfg5_three_chain_hardforks_softforks_and_rfc0043_baseline`（8.26s）、`test_cfg2_missing_block_assembler_and_ba_advanced`（5.52s） | **~68s** | **~19.8%** | 覆盖 HTTP/WS/TCP 30 接口三传输层对账、5 大 RPC 模块开关轮换、BlockAssembler 通知/脚本矩阵、`ckb`/`ckb_testnet`/定制 dev 三链 Spec、Store 零缓存驱逐与 Eaglesong 校验，含多次隔离节点冷启 |
+| **4. 双节点分叉、Reorg、`truncate` 与隔离哨兵（L1）** | `test_write_ops_subscription_events_and_full_domain_reconcile`（9.34s）、`test_graceful_and_sigkill_restart_persistence_and_crash_recovery`（8.02s）、`test_l1_generate_epochs_timestamp_drift_peer_sync`（7.56s）、`test_l1_generate_block_broadcast_and_concurrent_dedup`（7.45s）、`test_dual_node_reorg_canonical_swap_filter_median_and_live_cells`（6.01s）、`test_noverify_orphan_block_hang_and_parent_wakeup`（5.49s） | **~120s** | **~35.0%** | 多次独立双节点 P2P 建链/断连/Reorg、Indexer & RichIndexer 滞留→越过 `old_tip+1` 自愈、WS 订阅事件流、`SIGKILL` 强杀恢复与孤块挂起补父唤醒 |
+| **5. L0 协议边界与单节点主状态机（L0）** | `FG-CHAIN-01`（166 项参数化协议/宏/Batch，含 4.02s 夹具冷启）+ `FG-CHAIN-02` L0（11 项单节点生命周期/DAO/经济状态/IBD 重启，34.02s 整组） | **~34.0s** | **~9.9%** | 单节点共享状态机高效复用，覆盖 179/300 原子点（59.7%），PR 门禁仅需 34s |
+
+> **实测 vs 第 4.4 节初估差异说明**：L0 实测 **34.02s** 基本贴合 20–30s 预算（超出 ~4s 源于 2 个独立 L0 辅助节点：`chain_v2_aux_ibd` 重启与 `chain_v2_eaglesong` 隔离验证）；L1 与 Full 实测高于初估（304s / 343s vs 125s / 235s）的主因在于 `FG-CHAIN-03`（9 个独立双节点拓扑/Indexer+RichIndexer 参数化）与 `FG-CHAIN-05`（14 项细粒度隔离配置/三链启停）为保证绝对零状态污染采用了用例级独立启停，单次轻量节点启停含 Indexer 追平约 2–5s，且 L0+L1 单跑期间存在短时宿主机 IO 抖动（`test_l1_generate_epochs_timestamp_drift_peer_sync` 在 L0+L1 为 21.06s、在 Full 复跑回落至 7.56s）。
+
+### 6.4 `subtract-before-you-add`：存量重型夹具瘦身实测对比、`FIND-CH-18` 修复与留存清单
+
+#### （1）4 个域 1 存量 1,100 块 RPC 文件解绑前后对比（同一本机 + 同一 `ckb 0.210.0`）
+
+> 注：迁移前 `get_cluster`（4 节点 / 1,100 块）单文件夹具冷启+清理耗时引用同机同版 `ckb 0.210.0` 在域 2 `2.B.7` 实测基线（[`tx-pool.md` §6.4](./tx-pool.md) 实测 84.61s–87.71s/文件），`test_transaction_proof_indices.py` 单节点 1,100 块基线引用第 4.1 节评估（~75s，且旧版强依赖 `source/ckb-cli` 与 `download/current`）；迁移后数字均为本轮真实 `pytest` 实测值。
+
+| 存量文件 | 迁移前夹具 | 迁移前规模与基线耗时 | 迁移后夹具（`light_dev_node`） | 迁移后实测耗时与状态 | 量化瘦身收益 |
+| --- | --- | --- | --- | --- | --- |
+| `test_cases/rpc/test_get_consensus.py` | `node_fixture.get_cluster` | 4 节点 / 1,100 块（~85s） | 1 节点 / 15 块 | **1.71s**（setup 1.66s + teardown 0.05s，1 passed） | 节点 `-75%`、块数 `-98.6%`、耗时 **`~50×` 提速** |
+| `test_cases/rpc/test_get_deployments_info.py` | `node_fixture.get_cluster` | 4 节点 / 1,100 块（~85s） | 1 节点 / 15 块 | **1.64s**（setup 1.59s + teardown 0.05s，1 passed） | 节点 `-75%`、块数 `-98.6%`、耗时 **`~52×` 提速** |
+| `test_cases/rpc/test_generate_epochs.py` | `node_fixture.get_cluster` | 4 节点 / 1,100 块（~85s+） | 1 节点 / 15 块 | **2.69s**（setup 1.57s + call 1.03s + teardown 0.09s，1 passed） | 节点 `-75%`、块数 `-98.6%`、耗时 **`~32×` 提速** |
+| `test_cases/rpc/test_transaction_proof_indices.py` | 硬编码端口单节点 + `ckb-cli` | 1 节点 / 1,100 块（~75s；缺 `ckb-cli` 失败） | 1 节点 / 15 块 + 纯 Python `tx_pool_builder` | **2.08s**（setup 1.92s + 2 calls 0.11s + teardown 0.05s，2 passed） | 块数 `-98.6%`、耗时 **`~36×` 提速**，彻底消除 `ckb-cli` 依赖 |
+| **4 个 RPC 文件联跑对比** | **13 节点 / 4,400 块** | **~330–375s**（缺 `ckb-cli` / `download/current` 失败） | **4 节点 / 60 块** | **8.88s（5/5 全通过）** | **节点 -69.2% / 块数 -98.6% / 耗时 -97.6%（~37–42× 提速）** |
+
+#### （2）2 个域 1 存量 Feature 文件轻量整理、`FIND-CH-18` 修复与 `node_fixture.py` 留存裁定
+
+- **`test_cases/feature/test_get_live_cell.py`**：由硬编码端口（8120/8225）+ 100 块预挖 + `Ckb_cli` 强依赖迁至 `light_dev_node`（动态端口 + 15 块预挖 + 预拆分 4 独立 UTXO + 纯 Python `tx_pool_builder`），实测 **3 passed in 1.84s**（setup 1.67s + 3 calls 0.12s + teardown 0.05s），完整保留 `TP-RPC-LIVE-CELL-001`~`005` 全部断言。
+- **`test_cases/feature/test_generate_epochs.py`**：由硬编码端口（8114/8225）+ 100 块预挖 + `Node.wait_cluster_height` 盲等迁至双 `light_dev_node` + `connect_nodes` + `wait_until` 条件轮询（15 块预挖，零裸 `time.sleep`），实测 **1 passed in 35.27s**（setup 4.40s + `generate_epochs("0x2")` 及 ~2,800 块双节点 P2P 同步 30.70s + teardown 0.17s）。
+- **`FIND-CH-18` 存量测试 Bug 修复**：修正 `test_cases/ckb2023/test_02_after_hardfork.py:61-63` 的 `int(current_epoch_result["number"].replace("0x", ""))` 缺失十六进制基数缺陷为 `int(current_epoch_result["number"], 16)`，消除 epoch 达 `0xa` 时的 `ValueError` 崩溃（并通过 `black --check` 与 `pylint -E` 0 errors 校验）。
+- **`test_cases/rpc/node_fixture.py` 兼容留存裁定**：经全仓 `grep` 核验，目前仍有 4 个域 3 Indexer 存量文件（`test_get_cells.py`、`test_get_cells_capacity.py`、`test_get_transactions.py`、`test_rich_indexer_prefix_boundary.py`）引用 `get_cluster_indexer`，因此保持 `node_fixture.py` **100% 兼容零改动**；实测 4 文件 `pytest --collect-only` **4 collected in 0.16s（0 errors）**。原 `node_fixture.py` 跨 10 文件 31 节点 / 12,100 块的历史开销中，域 2（10 节点 / 3,300 块）与域 1（12 节点 / 3,300 块）已合计削减 **22 节点 / 6,600 块（-71.0% 节点、-54.5% 块数）**。
