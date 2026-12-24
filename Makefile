@@ -90,3 +90,29 @@ clean:
 
 docs:
 	python -m pytest --docs=docs/soft.md --doc-type=md test_cases/soft_fork
+
+.PHONY: test-v2-matrix test-v2-lint test-v2-foundation test-v2-l0 test-v2-l1 test-v2-l2 test-v2-legacy-decoupled test-v2-all
+
+test-v2-matrix:
+	bash scripts/run_blackbox_v2.sh matrix
+
+test-v2-lint:
+	bash scripts/run_blackbox_v2.sh lint
+
+test-v2-foundation:
+	bash scripts/run_blackbox_v2.sh foundation
+
+test-v2-l0:
+	bash scripts/run_blackbox_v2.sh l0
+
+test-v2-l1:
+	bash scripts/run_blackbox_v2.sh l1
+
+test-v2-l2:
+	bash scripts/run_blackbox_v2.sh l2
+
+test-v2-legacy-decoupled:
+	bash scripts/run_blackbox_v2.sh legacy-decoupled
+
+test-v2-all:
+	bash scripts/run_blackbox_v2.sh all

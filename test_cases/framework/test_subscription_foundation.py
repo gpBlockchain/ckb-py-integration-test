@@ -1077,9 +1077,9 @@ def test_ws_server_close_zero_fd_leak_across_eight_cycles():
             pass
 
     fd_dir = Path("/dev/fd")
+    gc.collect()
+    baseline_fds = len(os.listdir(fd_dir)) if fd_dir.is_dir() else 0
     with _mock_tcp_server(_close_immediately) as (host, port):
-        gc.collect()
-        baseline_fds = len(os.listdir(fd_dir)) if fd_dir.is_dir() else 0
         for _ in range(8):
             ws_client = WsSubscriptionClient(host, port, timeout=5.0)
             assert ws_client.wait_closed(timeout=3.0) is True
@@ -1092,12 +1092,12 @@ def test_ws_server_close_zero_fd_leak_across_eight_cycles():
             reader_thread.join(timeout=1.0)
             assert not reader_thread.is_alive()
             assert ws_client._ws.sock is None
-        gc.collect()
-        if fd_dir.is_dir():
-            after_fds = len(os.listdir(fd_dir))
-            assert (
-                after_fds <= baseline_fds
-            ), f"WS socket FD leak detected: before={baseline_fds}, after={after_fds}"
+    gc.collect()
+    if fd_dir.is_dir():
+        after_fds = len(os.listdir(fd_dir))
+        assert (
+            after_fds <= baseline_fds
+        ), f"WS socket FD leak detected: before={baseline_fds}, after={after_fds}"
 
 
 @pytest.mark.parametrize(

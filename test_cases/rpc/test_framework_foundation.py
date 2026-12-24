@@ -87,10 +87,12 @@ def _is_valid_uint(value, max_val):
     return int(value, 16) <= max_val
 
 
-def _run_matrix(root_dir, strict=True):
+def _run_matrix(root_dir, strict=True, require_full_coverage=False):
     cmd = [sys.executable, str(MATRIX_SCRIPT), "--root", str(root_dir)]
     if strict:
         cmd.append("--strict")
+    if require_full_coverage:
+        cmd.append("--require-full-coverage")
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
@@ -496,6 +498,82 @@ def test_matrix_script_domain_rollup_validation(tmp_path):
     unlinked_fake = _run_matrix(tmp_path, strict=True)
     assert unlinked_fake.returncode == 1
     assert "actual rollup count (0)" in unlinked_fake.stdout
+
+
+def test_matrix_script_require_full_coverage_gate(tmp_path):
+    # 0. Repository itself passes --strict --require-full-coverage at 100.0%
+    repo_proc = _run_matrix(
+        Path(get_project_root()), strict=True, require_full_coverage=True
+    )
+    assert repo_proc.returncode == 0, repo_proc.stdout
+    assert "100.0%" in repo_proc.stdout
+
+    design_dir = tmp_path / "docs" / "test-design"
+    rpc_dir = design_dir / "rpc"
+    tests_dir = tmp_path / "test_cases"
+    rpc_dir.mkdir(parents=True)
+    tests_dir.mkdir(parents=True)
+
+    decisions_file = design_dir / "decisions.tsv"
+    decisions_file.write_text(
+        "ts\tphase\tdecision\twhy\tevidence\tresult\n"
+        "2026-12-24T00:00:00Z\tphase-f2\tgate\tno blind spot\tPR\tadopted\n",
+        encoding="utf-8",
+    )
+
+    # 1. Zero defined IDs under --require-full-coverage -> exit 1
+    zero_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert zero_proc.returncode == 1, zero_proc.stdout
+    assert "0 atomic IDs defined" in zero_proc.stdout
+
+    # 2. Full 2/2 coverage + valid decisions.tsv -> exit 0
+    (rpc_dir / "sample.md").write_text(
+        "| ID | Desc |\n"
+        "| --- | --- |\n"
+        "| `GT-IN-01` | first |\n"
+        "| `GT-IN-02` | second |\n"
+        "**覆盖率统计汇总（共 2 个原子测试点）**：\n",
+        encoding="utf-8",
+    )
+    test_file = tests_dir / "test_sample.py"
+    test_file.write_text(
+        "import pytest\n"
+        "@pytest.mark.atomic_ids('GT-IN-01', 'GT-IN-02')\n"
+        "def test_all(): pass\n",
+        encoding="utf-8",
+    )
+    full_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert full_proc.returncode == 0, full_proc.stdout
+    assert "2/2 (100.0%)" in full_proc.stdout
+
+    # 3. Drop the sole coverage mark for GT-IN-02:
+    #    --strict alone stays backward-compatible (exit 0),
+    #    --require-full-coverage MUST fail (exit 1)
+    test_file.write_text(
+        "import pytest\n"
+        "@pytest.mark.atomic_ids('GT-IN-01')\n"
+        "def test_partial(): pass\n",
+        encoding="utf-8",
+    )
+    compat_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=False)
+    assert compat_proc.returncode == 0, compat_proc.stdout
+    assert "1/2 (50.0%)" in compat_proc.stdout
+
+    uncovered_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert uncovered_proc.returncode == 1, uncovered_proc.stdout
+    assert "1/2 atomic ID(s) uncovered: GT-IN-02" in uncovered_proc.stdout
+
+    # 4. Restore full coverage but delete decisions.tsv -> MUST fail (exit 1)
+    test_file.write_text(
+        "import pytest\n"
+        "@pytest.mark.atomic_ids('GT-IN-01', 'GT-IN-02')\n"
+        "def test_all(): pass\n",
+        encoding="utf-8",
+    )
+    decisions_file.unlink()
+    missing_ledger = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert missing_ledger.returncode == 1, missing_ledger.stdout
+    assert "Missing required decisions ledger" in missing_ledger.stdout
 
 
 def test_light_fixture_rejects_conflicting_rpc_overrides():

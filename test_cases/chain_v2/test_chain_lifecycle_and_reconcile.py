@@ -253,6 +253,21 @@ def _wait_template_uncles(
     return holder[-1]
 
 
+def _wait_template_empty(client: RPCClient, timeout: float = 15.0) -> Dict[str, Any]:
+    """Wait until `get_block_template()` reflects an empty pool after `clear_tx_pool`."""
+    holder: List[Dict[str, Any]] = []
+
+    def _ready() -> bool:
+        tpl = client.get_block_template()
+        if tpl["proposals"] == [] and tpl["transactions"] == []:
+            holder.append(tpl)
+            return True
+        return False
+
+    wait_until(_ready, timeout=timeout, interval=0.05, desc="empty block template")
+    return holder[-1]
+
+
 def _strip_block_hashes(block_view: Dict[str, Any]) -> Dict[str, Any]:
     """Remove computed `hash` keys from a `BlockView` to produce a `Block`."""
     clean = deepcopy(block_view)
@@ -2143,7 +2158,7 @@ def _assert_template_work_id_dedup_and_find02(env: LifecycleEnv) -> None:
     assert pid_not_u in tpl_stale["proposals"], "FIND-02 expected stale proposal"
     assert client.remove_transaction(h_in_u) is True
     client.clear_tx_pool()
-    tpl_reset = assert_block_template_schema(client.get_block_template())
+    tpl_reset = assert_block_template_schema(_wait_template_empty(client))
     assert tpl_reset["proposals"] == [] and tpl_reset["transactions"] == []
     assert int(tpl_reset["work_id"], 16) > int(tpl_stale["work_id"], 16)
 
@@ -2183,7 +2198,7 @@ def _assert_template_cpfp_ordering(env: LifecycleEnv) -> None:
     assert client.remove_transaction(h_low) is True
     assert h_low in {e["hash"] for e in client.get_block_template()["transactions"]}
     client.clear_tx_pool()
-    assert client.get_block_template()["transactions"] == []
+    assert _wait_template_empty(client)["transactions"] == []
 
 
 def _assert_dao_field_deposit_commit(
