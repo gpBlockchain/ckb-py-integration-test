@@ -41,12 +41,15 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 DECISIONS_COLUMNS = 6
 
 ATOMIC_CATEGORIES = r"(?:IN|OUT|SC|ST|CFG)"
-ATOMIC_ID_EXACT = re.compile(rf"^[A-Z][A-Z0-9]{{1,7}}-{ATOMIC_CATEGORIES}-\d{{2,3}}$")
+_NON_ATOMIC_PREFIXES = r"(?!(?:INV|FIND|FG)-)"
+ATOMIC_ID_EXACT = re.compile(
+    rf"^{_NON_ATOMIC_PREFIXES}[A-Z][A-Z0-9]{{1,7}}-{ATOMIC_CATEGORIES}-\d{{2,3}}$"
+)
 ATOMIC_ID_SEARCH = re.compile(
-    rf"\b([A-Z][A-Z0-9]{{1,7}}-{ATOMIC_CATEGORIES}-\d{{2,3}})\b"
+    rf"\b({_NON_ATOMIC_PREFIXES}[A-Z][A-Z0-9]{{1,7}}-{ATOMIC_CATEGORIES}-\d{{2,3}})\b"
 )
 ATOMIC_ID_LOOSE = re.compile(
-    rf"^[A-Za-z][A-Za-z0-9]{{1,7}}-{ATOMIC_CATEGORIES}-[A-Za-z0-9]+$",
+    rf"^{_NON_ATOMIC_PREFIXES}[A-Za-z][A-Za-z0-9]{{1,7}}-{ATOMIC_CATEGORIES}-[A-Za-z0-9]+$",
     re.IGNORECASE,
 )
 
