@@ -3,14 +3,18 @@
 Guarantees:
 - Zero hardcoded local binary paths (resolves `CKB_BIN_PATH` or repo default only).
 - Zero bare `time.sleep()` calls (strict monotonic deadline polling via `threading.Event`).
-- Strict `try/finally` + `BaseException` child process & temp directory cleanup with zero
-  leaked `ckb` processes (including safe reaping of `FIND-CFG-06` shutdown deadlocks).
+- Strict `try/finally` + `BaseException` child process & temp directory cleanup:
+  - Every `Popen` is registered before use and cleared ONLY after `wait()` reaps it.
+  - Every subprocess runs with an isolated per-node / per-call `TMPDIR` cleaned on exit.
+  - All P2P listeners bind `127.0.0.1` with bounded `AddrInUse` retry on dynamic starts.
+  - All JSON-RPC probes enforce explicit per-request HTTP timeouts.
 """
 
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -62,6 +66,9 @@ DEFAULT_BA_ARGS = "0xc8328aabcd9b9e8e64fbc566c4385c3bdeb219d7"
 TOKIO_WAIT_MARKER = "Waiting for all tokio tasks to exit..."
 _SHANNON_PER_CKB = 10**8
 _MAX_PROBE_HTTP_TIMEOUT = 0.5
+_DEFAULT_RPC_TIMEOUT = 5.0
+_ADDR_IN_USE_PATTERNS = ("addrinuse", "address already in use")
+_P2P_ANY_RE = re.compile(r"/ip4/0\.0\.0\.0/tcp/(\d+)")
 
 
 @dataclass(frozen=True)
@@ -71,6 +78,20 @@ class CliResult:
     returncode: int
     stdout: str
     stderr: str
+
+    @property
+    def combined(self) -> str:
+        return f"{self.stdout}\n{self.stderr}"
+
+
+@dataclass(frozen=True)
+class BoundedCliResult:
+    """Result from a bounded-timeout CLI run that safely reaps hung processes."""
+
+    returncode: Optional[int]
+    stdout: str
+    stderr: str
+    timed_out: bool
 
     @property
     def combined(self) -> str:
@@ -147,6 +168,23 @@ def wait_until(
         waiter.wait(min(interval, remaining))
 
 
+def rpc_call(
+    client: RPCClient,
+    method: str,
+    params: Sequence[Any] = (),
+    *,
+    timeout: float = _DEFAULT_RPC_TIMEOUT,
+) -> Any:
+    """Execute a JSON-RPC call with an explicit HTTP timeout and single-shot semantics."""
+    return client.call(
+        method,
+        list(params),
+        try_count=1,
+        timeout=timeout,
+        verbose=False,
+    )
+
+
 def allocate_port_pair() -> Tuple[int, int]:
     """Allocate two distinct free loopback TCP ports `(rpc_port, p2p_port)`."""
     first = find_free_port("127.0.0.1")
@@ -156,21 +194,55 @@ def allocate_port_pair() -> Tuple[int, int]:
     return first, second
 
 
-def allocate_distinct_ports(count: int) -> List[int]:
-    """Allocate `count` distinct free loopback TCP ports."""
-    ports: List[int] = []
-    while len(ports) < count:
-        port = find_free_port("127.0.0.1")
-        if port not in ports:
-            ports.append(port)
-    return ports
-
-
 def is_tcp_listening(host: str, port: int) -> bool:
     """Return True if a local TCP socket accepts connections on `(host, port)`."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.settimeout(0.25)
         return probe.connect_ex((host, port)) == 0
+
+
+def _reap_process_strict(
+    proc: subprocess.Popen,
+    *,
+    graceful: bool = False,
+    timeout: float = 10.0,
+) -> Optional[int]:
+    """Stop and reap `proc`; escalate to `SIGKILL` on timeout or `BaseException`."""
+    if proc.poll() is not None:
+        return proc.returncode
+    try:
+        if graceful:
+            proc.terminate()
+            try:
+                return proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                pass
+        if proc.poll() is None:
+            proc.kill()
+        return proc.wait(timeout=max(timeout, 10.0))
+    except BaseException:
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                pass
+        raise
+
+
+def _make_subprocess_env(
+    tmpdir: Path,
+    extra_env: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    effective = os.environ.copy()
+    if extra_env:
+        effective.update(extra_env)
+    effective["TMPDIR"] = str(tmpdir)
+    return effective
 
 
 def run_ckb_cli(
@@ -181,38 +253,75 @@ def run_ckb_cli(
     stdin_text: Optional[str] = None,
     timeout: float = 30.0,
 ) -> CliResult:
-    """Run a one-shot `ckb` subcommand and return captured stdout/stderr/exit code."""
+    """Run a one-shot `ckb` subcommand with isolated `TMPDIR` and guaranteed cleanup."""
     cmd = [str(resolve_ckb_binary()), *args]
-    effective_env = os.environ.copy()
-    if env:
-        effective_env.update(env)
-    proc = subprocess.run(
-        cmd,
-        cwd=str(cwd) if cwd is not None else None,
-        env=effective_env,
-        input=stdin_text,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
-    return CliResult(
-        returncode=proc.returncode,
-        stdout=proc.stdout,
-        stderr=proc.stderr,
-    )
+    isolated_tmp = Path(tempfile.mkdtemp(prefix="cfg_cli_tmp_"))
+    try:
+        effective_env = _make_subprocess_env(isolated_tmp, env)
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd is not None else None,
+            env=effective_env,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return CliResult(
+            returncode=proc.returncode,
+            stdout=proc.stdout,
+            stderr=proc.stderr,
+        )
+    finally:
+        shutil.rmtree(isolated_tmp, ignore_errors=True)
 
 
-def _terminate_and_reap(proc: subprocess.Popen) -> int:
-    """Terminate or kill `proc` and wait until fully reaped."""
-    if proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=8.0)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5.0)
-    return int(proc.returncode) if proc.returncode is not None else -9
+def run_ckb_cli_bounded(
+    args: Sequence[str],
+    *,
+    timeout: float = 6.0,
+    cwd: Optional[Path] = None,
+    env: Optional[Dict[str, str]] = None,
+    tmpdir: Optional[Path] = None,
+) -> BoundedCliResult:
+    """Run a `ckb` CLI command that may hang; kill with `-9`, reap, and clean `TMPDIR`."""
+    owns_tmp = tmpdir is None
+    isolated_tmp = tmpdir or Path(tempfile.mkdtemp(prefix="cfg_bounded_tmp_"))
+    stdout_path = isolated_tmp / "_bounded_stdout.log"
+    stderr_path = isolated_tmp / "_bounded_stderr.log"
+    proc: Optional[subprocess.Popen] = None
+    timed_out = False
+    returncode: Optional[int] = None
+    try:
+        with (
+            open(stdout_path, "wb") as out_f,
+            open(stderr_path, "wb") as err_f,
+            subprocess.Popen(
+                [str(resolve_ckb_binary()), *args],
+                cwd=str(cwd) if cwd is not None else None,
+                env=_make_subprocess_env(isolated_tmp, env),
+                stdout=out_f,
+                stderr=err_f,
+            ) as proc,
+        ):
+            try:
+                returncode = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _reap_process_strict(proc, graceful=False, timeout=10.0)
+                returncode = proc.returncode
+        return BoundedCliResult(
+            returncode=returncode,
+            stdout=stdout_path.read_text(encoding="utf-8", errors="ignore"),
+            stderr=stderr_path.read_text(encoding="utf-8", errors="ignore"),
+            timed_out=timed_out,
+        )
+    finally:
+        if proc is not None and proc.poll() is None:
+            _reap_process_strict(proc, graceful=False, timeout=10.0)
+        if owns_tmp:
+            shutil.rmtree(isolated_tmp, ignore_errors=True)
 
 
 def _inject_modules(ckb_toml_path: Path, modules_to_add: Sequence[str]) -> None:
@@ -228,8 +337,9 @@ def _inject_modules(ckb_toml_path: Path, modules_to_add: Sequence[str]) -> None:
 
 
 def _set_isolated_network_defaults(ckb_toml_path: Path) -> None:
-    """Keep local test nodes isolated from ambient discovery/outbound dials."""
+    """Bind P2P strictly to `127.0.0.1` and disable ambient outbound auto-dial."""
     text = ckb_toml_path.read_text(encoding="utf-8")
+    text = _P2P_ANY_RE.sub(r"/ip4/127.0.0.1/tcp/\1", text)
     text = text.replace(
         "connect_outbound_interval_secs = 15",
         "connect_outbound_interval_secs = 0",
@@ -237,17 +347,32 @@ def _set_isolated_network_defaults(ckb_toml_path: Path) -> None:
     ckb_toml_path.write_text(text, encoding="utf-8")
 
 
-class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
-    """Managed single `ckb` instance with full TOML control and guaranteed cleanup."""
+def _is_addr_in_use_text(log_text: str) -> bool:
+    lowered = log_text.lower()
+    return any(token in lowered for token in _ADDR_IN_USE_PATTERNS)
 
-    def __init__(self, root_dir: Path, rpc_port: int, p2p_port: int) -> None:
+
+class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
+    """Managed single `ckb` instance with leak-proof reaping, isolated `TMPDIR` & retries."""
+
+    def __init__(
+        self,
+        root_dir: Path,
+        rpc_port: int,
+        p2p_port: int,
+        *,
+        dynamic_ports: bool = True,
+    ) -> None:
         self.root_dir = root_dir
         self.rpc_port = rpc_port
         self.p2p_port = p2p_port
+        self._dynamic_ports = dynamic_ports
         self.rpc_url = f"http://127.0.0.1:{rpc_port}"
         self.client = RPCClient(self.rpc_url)
         self.log_path = root_dir / "node_stdout.log"
+        self.proc_tmpdir = root_dir / "_proc_tmp"
         self._process: Optional[subprocess.Popen] = None
+        self._tracked_processes: List[subprocess.Popen] = []
         self._log_handle = None
         self._run_log_offset = 0
 
@@ -273,6 +398,13 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
         """Overwrite `ckb.toml` with raw TOML text."""
         self.ckb_toml.write_text(content, encoding="utf-8")
 
+    def _register_proc(self, proc: subprocess.Popen) -> None:
+        self._tracked_processes.append(proc)
+
+    def _unregister_proc(self, proc: subprocess.Popen) -> None:
+        if proc.poll() is not None and proc in self._tracked_processes:
+            self._tracked_processes.remove(proc)
+
     def _close_log_handle(self) -> None:
         if self._log_handle is not None:
             try:
@@ -280,18 +412,63 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
             finally:
                 self._log_handle = None
 
-    def _probe_tip(self) -> Optional[int]:
+    def _reallocate_dynamic_ports(self) -> None:
+        """Replace current RPC & P2P ports in `ckb.toml` after a dynamic bind race."""
+        old_rpc = self.rpc_port
+        old_p2p = self.p2p_port
+        new_rpc, new_p2p = allocate_port_pair()
+        text = self.read_toml_text()
+        text = text.replace(f"127.0.0.1:{old_rpc}", f"127.0.0.1:{new_rpc}")
+        text = text.replace(f"/tcp/{old_p2p}", f"/tcp/{new_p2p}")
+        self.write_toml_text(text)
+        self.rpc_port = new_rpc
+        self.p2p_port = new_p2p
+        self.rpc_url = f"http://127.0.0.1:{new_rpc}"
+        self.client = RPCClient(self.rpc_url)
+
+    def _probe_tip(self, timeout: float = _MAX_PROBE_HTTP_TIMEOUT) -> Optional[int]:
         try:
             resp = self.client.call_full(
                 "get_tip_block_number",
                 [],
-                timeout=_MAX_PROBE_HTTP_TIMEOUT,
+                timeout=max(0.05, min(_MAX_PROBE_HTTP_TIMEOUT, timeout)),
             )
             if isinstance(resp, dict) and "result" in resp:
                 return int(resp["result"], 16)
         except (requests.RequestException, ValueError, KeyError):
             return None
         return None
+
+    def _start_single_attempt(
+        self,
+        *,
+        extra_args: Sequence[str],
+        env: Optional[Dict[str, str]],
+        timeout: float,
+        cwd: Optional[Path],
+    ) -> int:
+        assert self._process is None, "ManagedConfigNode process is already running"
+        cmd = [str(resolve_ckb_binary()), "run", "-C", str(self.root_dir), *extra_args]
+        effective_env = _make_subprocess_env(self.proc_tmpdir, env)
+        run_log = self.root_dir / "data" / "logs" / "run.log"
+        self._run_log_offset = run_log.stat().st_size if run_log.is_file() else 0
+
+        # pylint: disable=consider-using-with
+        self._log_handle = open(self.log_path, "wb")
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(cwd) if cwd is not None else str(self.root_dir),
+            env=effective_env,
+            stdout=self._log_handle,
+            stderr=subprocess.STDOUT,
+        )
+        self._register_proc(proc)
+        self._process = proc
+        try:
+            return self.wait_ready(timeout=timeout)
+        except BaseException:
+            self.stop_graceful()
+            raise
 
     def start(
         self,
@@ -301,28 +478,26 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
         timeout: float = 20.0,
         cwd: Optional[Path] = None,
     ) -> int:
-        """Launch `ckb run` and wait until JSON-RPC answers `get_tip_block_number`."""
-        assert self._process is None, "ManagedConfigNode process is already running"
-        cmd = [str(resolve_ckb_binary()), "run", "-C", str(self.root_dir), *extra_args]
-        effective_env = os.environ.copy()
-        if env:
-            effective_env.update(env)
-        run_log = self.root_dir / "data" / "logs" / "run.log"
-        self._run_log_offset = run_log.stat().st_size if run_log.is_file() else 0
-        # pylint: disable=consider-using-with
-        self._log_handle = open(self.log_path, "wb")
-        self._process = subprocess.Popen(
-            cmd,
-            cwd=str(cwd) if cwd is not None else str(self.root_dir),
-            env=effective_env,
-            stdout=self._log_handle,
-            stderr=subprocess.STDOUT,
-        )
-        try:
-            return self.wait_ready(timeout=timeout)
-        except BaseException:
-            self.stop_graceful()
-            raise
+        """Launch `ckb run` and wait until ready; retries dynamic-port `AddrInUse` races."""
+        max_attempts = 3 if self._dynamic_ports else 1
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return self._start_single_attempt(
+                    extra_args=extra_args,
+                    env=env,
+                    timeout=timeout,
+                    cwd=cwd,
+                )
+            except RuntimeError as exc:
+                if (
+                    self._dynamic_ports
+                    and attempt < max_attempts
+                    and _is_addr_in_use_text(str(exc))
+                ):
+                    self._reallocate_dynamic_ports()
+                    continue
+                raise
+        raise RuntimeError("Failed to start ManagedConfigNode after bind retries")
 
     def _is_ctrlc_ready(self) -> bool:
         """Return True once CKB has installed its `ctrlc` handler (`Waiting exit signal...`)."""
@@ -352,6 +527,7 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
     def wait_ready(self, timeout: float = 20.0) -> int:
         """Poll until JSON-RPC and graceful shutdown handler are ready."""
         assert self._process is not None
+        deadline = time.monotonic() + timeout
 
         def _ready() -> Optional[Tuple[bool, int]]:
             assert self._process is not None
@@ -360,7 +536,8 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
                     f"CKB exited early with code {self._process.returncode}.\n"
                     f"Log:\n{self.read_log()[-2000:]}"
                 )
-            tip = self._probe_tip()
+            remaining = max(0.05, deadline - time.monotonic())
+            tip = self._probe_tip(timeout=remaining)
             if tip is not None and self._is_ctrlc_ready():
                 return (True, tip)
             return None
@@ -370,35 +547,29 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
         return matched[1]
 
     def stop_graceful(self, timeout: float = 15.0) -> Optional[int]:
-        """Send `SIGTERM` and wait for clean shutdown, preserving `root_dir` on disk."""
+        """Send `SIGTERM` and wait for clean shutdown; clears handle only after reaping."""
         proc = self._process
-        self._process = None
         exit_code: Optional[int] = None
         try:
             if proc is not None:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        exit_code = proc.wait(timeout=timeout)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        exit_code = proc.wait(timeout=5.0)
-                else:
-                    exit_code = proc.returncode
+                exit_code = _reap_process_strict(proc, graceful=True, timeout=timeout)
+                if proc.poll() is not None:
+                    self._unregister_proc(proc)
+                    self._process = None
         finally:
             self._close_log_handle()
         return exit_code
 
     def kill_hard(self) -> Optional[int]:
-        """Send `SIGKILL` immediately (simulates hard power loss), keeping `root_dir`."""
+        """Send `SIGKILL` immediately; clears handle only after process is reaped."""
         proc = self._process
-        self._process = None
         exit_code: Optional[int] = None
         try:
             if proc is not None:
-                if proc.poll() is None:
-                    proc.kill()
-                exit_code = proc.wait(timeout=5.0)
+                exit_code = _reap_process_strict(proc, graceful=False, timeout=10.0)
+                if proc.poll() is not None:
+                    self._unregister_proc(proc)
+                    self._process = None
         finally:
             self._close_log_handle()
         return exit_code
@@ -410,19 +581,31 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
         expected_markers: Sequence[str],
         timeout: float,
     ) -> Tuple[Optional[int], bool, bool]:
+        """Observe failure process without skipping RPC check after Tokio hang log."""
         deadline = time.monotonic() + timeout
         waiter = threading.Event()
+        tokio_observed_at: Optional[float] = None
+        hang_observe_window = 1.5
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 return proc.returncode, False, False
+            remaining = max(0.05, deadline - time.monotonic())
+            if self._probe_tip(timeout=remaining) is not None:
+                return None, False, True
             text = probe_log.read_text(encoding="utf-8", errors="ignore")
             has_markers = bool(expected_markers) and all(
                 marker in text for marker in expected_markers
             )
             if has_markers and TOKIO_WAIT_MARKER in text:
-                return None, True, False
-            if self._probe_tip() is not None:
-                return None, False, True
+                if tokio_observed_at is None:
+                    tokio_observed_at = time.monotonic()
+                elif time.monotonic() - tokio_observed_at >= hang_observe_window:
+                    # Confirmed still alive & RPC unreachable across the observation window.
+                    if proc.poll() is not None:
+                        return proc.returncode, False, False
+                    if self._probe_tip(timeout=0.3) is not None:
+                        return None, False, True
+                    return None, True, False
             waiter.wait(0.05)
         final_text = probe_log.read_text(encoding="utf-8", errors="ignore")
         return proc.poll(), TOKIO_WAIT_MARKER in final_text, False
@@ -433,43 +616,46 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
         extra_args: Sequence[str] = (),
         expected_markers: Sequence[str] = (),
         env: Optional[Dict[str, str]] = None,
-        timeout: float = 10.0,
+        timeout: float = 15.0,
     ) -> StartupProbeResult:
-        """Launch `ckb run` expected to reject startup; safely reaps hung processes.
-
-        Handles both clean fast exit (e.g. exit 65 / 101) and `FIND-CFG-06` where CKB
-        prints the mismatch error and blocks on `Waiting for all tokio tasks to exit...`.
-        """
+        """Launch `ckb run` expected to reject startup; registers & reaps process safely."""
         assert self._process is None, "Stop existing process before probing failure"
         cmd = [str(resolve_ckb_binary()), "run", "-C", str(self.root_dir), *extra_args]
-        effective_env = os.environ.copy()
-        if env:
-            effective_env.update(env)
+        effective_env = _make_subprocess_env(self.proc_tmpdir, env)
 
         probe_log = self.root_dir / "probe_failure.log"
         # pylint: disable=consider-using-with
         handle = open(probe_log, "wb")
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(self.root_dir),
-            env=effective_env,
-            stdout=handle,
-            stderr=subprocess.STDOUT,
-        )
+        proc: Optional[subprocess.Popen] = None
         try:
-            returncode, hung_on_tokio, rpc_reachable = self._poll_failure_process(
-                proc, probe_log, expected_markers, timeout
-            )
-            if proc.poll() is None:
-                if rpc_reachable:
-                    _terminate_and_reap(proc)
-                else:
-                    proc.kill()
-                    proc.wait(timeout=5.0)
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(self.root_dir),
+                    env=effective_env,
+                    stdout=handle,
+                    stderr=subprocess.STDOUT,
+                )
+                self._register_proc(proc)
+                returncode, hung_on_tokio, rpc_reachable = self._poll_failure_process(
+                    proc, probe_log, expected_markers, timeout
+                )
+                if proc.poll() is None:
+                    _reap_process_strict(
+                        proc,
+                        graceful=rpc_reachable,
+                        timeout=10.0,
+                    )
+                    if not hung_on_tokio and not rpc_reachable:
+                        returncode = proc.returncode
+                self._unregister_proc(proc)
+            finally:
+                if proc is not None and proc.poll() is None:
+                    try:
+                        _reap_process_strict(proc, graceful=False, timeout=10.0)
+                    finally:
+                        self._unregister_proc(proc)
         finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=5.0)
             handle.close()
 
         output = probe_log.read_text(encoding="utf-8", errors="ignore")
@@ -487,8 +673,17 @@ class ManagedConfigNode:  # pylint: disable=too-many-instance-attributes
         return hashes
 
     def cleanup(self) -> None:
-        """Stop any running process cleanly and close handles."""
-        self.stop_graceful()
+        """Reap main and all tracked helper processes, close logs, and remove `proc_tmpdir`."""
+        try:
+            self.stop_graceful()
+        finally:
+            for proc in list(self._tracked_processes):
+                try:
+                    _reap_process_strict(proc, graceful=False, timeout=10.0)
+                finally:
+                    self._unregister_proc(proc)
+            self._close_log_handle()
+            shutil.rmtree(self.proc_tmpdir, ignore_errors=True)
 
 
 class ConfigNodeFactory:
@@ -549,7 +744,10 @@ class ConfigNodeFactory:
         _set_isolated_network_defaults(root_dir / "ckb.toml")
 
         node = ManagedConfigNode(
-            root_dir=root_dir, rpc_port=rpc_port, p2p_port=p2p_port
+            root_dir=root_dir,
+            rpc_port=rpc_port,
+            p2p_port=p2p_port,
+            dynamic_ports=True,
         )
         return self.register(node)
 
@@ -612,7 +810,10 @@ class ConfigNodeFactory:
             root_dir / "default.db-options",
         )
         node = ManagedConfigNode(
-            root_dir=root_dir, rpc_port=rpc_port, p2p_port=p2p_port
+            root_dir=root_dir,
+            rpc_port=rpc_port,
+            p2p_port=p2p_port,
+            dynamic_ports=True,
         )
         return self.register(node)
 
@@ -644,9 +845,7 @@ def send_and_optionally_commit_transfer(
         )
     )
     tx_hash = calc_tx_hash(transfer_tx)
-    sent_hash = node.client.call(
-        "send_transaction", [transfer_tx, "passthrough"], verbose=False
-    )
+    sent_hash = rpc_call(node.client, "send_transaction", [transfer_tx, "passthrough"])
     assert sent_hash == tx_hash
 
     if commit:

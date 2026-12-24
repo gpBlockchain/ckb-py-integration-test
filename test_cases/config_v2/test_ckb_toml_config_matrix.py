@@ -4,14 +4,14 @@
 Covers all 23 atomic test points assigned to `FG-CFG-01` in
 `docs/test-design/domains/config_and_cli.md` and
 `docs/test-design/rpc/config_and_cli_lifecycle.md`:
-- L0 Smoke (12): `CFG-IN-01`..`CFG-IN-05`, `CFG-CFG-01`, `CFG-CFG-02`,
+- L0 Smoke (11): `CFG-IN-01`..`CFG-IN-05`, `CFG-CFG-01`, `CFG-CFG-02`,
                  `CFG-CFG-11`..`CFG-CFG-14`
-- L1 Core  (10): `CFG-OUT-10`, `CFG-SC-01`, `CFG-SC-02`, `CFG-CFG-03`..`CFG-CFG-10`
+- L1 Core  (11): `CFG-OUT-10`, `CFG-SC-01`, `CFG-SC-02`, `CFG-CFG-03`..`CFG-CFG-10`
 - L2 Full   (1): `CFG-ST-10`
 
 All assertions verify real CKB node behavior (HTTP Prometheus metrics, RocksDB files,
-log files/ANSI sequences, RPC responses, exact `ExitCode` & diagnostics) with dynamic
-free ports, zero bare `time.sleep()`, and guaranteed process/temp-dir cleanup.
+log files/ANSI sequences, RPC responses, exact `ExitCode` & field/path diagnostics) with
+dynamic free ports, zero bare `time.sleep()`, and guaranteed process/temp-dir cleanup.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 import socket
 import sys
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 import requests
@@ -27,7 +27,8 @@ import toml
 
 from framework.config_asserter import (
     assert_chain_snapshots_equal,
-    assert_prometheus_matches_node,
+    assert_h256,
+    assert_prometheus_http_matches_node,
     capture_chain_snapshot,
 )
 from framework.helper.tx_pool_builder import (
@@ -41,6 +42,7 @@ from test_cases.config_v2.conftest import (
     InitNodeOptions,
     ManagedConfigNode,
     is_tcp_listening,
+    rpc_call,
     run_ckb_cli,
     send_and_optionally_commit_transfer,
     wait_until,
@@ -59,6 +61,11 @@ def _write_toml_dict(path: Path, data: Dict[str, Any]) -> None:
     path.write_text(toml.dumps(data), encoding="utf-8")
 
 
+def _format_toml_key_path(segments: Tuple[str, ...]) -> str:
+    quoted = ", ".join(f'"{seg}"' for seg in segments)
+    return f"key: [{quoted}]"
+
+
 # ---------------------------------------------------------------------------
 # L0 Smoke: TOML parsing, required fields, type checks, deny_unknown_fields
 # ---------------------------------------------------------------------------
@@ -68,17 +75,36 @@ def _write_toml_dict(path: Path, data: Dict[str, Any]) -> None:
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-IN-01", "INV-CFG-01")
 @pytest.mark.parametrize(
-    "case_name,bad_toml",
+    "case_name,bad_toml,expected_kind,expected_line",
     [
-        ("unterminated_string", 'data_dir = "unterminated\n'),
-        ("malformed_section_header", "[chain\nspec = { file = 'specs/dev.toml' }\n"),
-        ("truncated_key_value", 'data_dir = "data"\n[rpc]\nlisten_address =\n'),
+        (
+            "unterminated_string",
+            'data_dir = "unterminated\n',
+            "NewlineInString",
+            "line: Some(0)",
+        ),
+        (
+            "malformed_section_header",
+            "[chain\nspec = { file = 'specs/dev.toml' }\n",
+            "Wanted",
+            "line: Some(0)",
+        ),
+        (
+            "truncated_key_value",
+            'data_dir = "data"\n[rpc]\nlisten_address =\n',
+            'Wanted { expected: "a value", found: "a newline" }',
+            "line: Some(2)",
+        ),
     ],
 )
 def test_cfg_in_01_corrupted_toml_syntax_fail_fast(
-    tmp_path: Path, case_name: str, bad_toml: str
+    tmp_path: Path,
+    case_name: str,
+    bad_toml: str,
+    expected_kind: str,
+    expected_line: str,
 ) -> None:
-    """Syntax-corrupted `ckb.toml` must fail fast with `ExitCode::Config (65)`."""
+    """Syntax-corrupted `ckb.toml` fails fast with exit 65 & exact TOML kind/location."""
     node_dir = tmp_path / f"bad_syntax_{case_name}"
     node_dir.mkdir()
     (node_dir / "ckb.toml").write_text(bad_toml, encoding="utf-8")
@@ -87,9 +113,10 @@ def test_cfg_in_01_corrupted_toml_syntax_fail_fast(
     assert (
         res.returncode == EXIT_CONFIG
     ), f"[{case_name}] expected exit {EXIT_CONFIG}, got {res.returncode}: {res.combined}"
+    assert "Config Error:" in res.stderr, f"[{case_name}] missing prefix: {res.stderr}"
     assert (
-        "Config Error" in res.stderr
-    ), f"[{case_name}] unexpected stderr: {res.stderr}"
+        expected_kind in res.stderr and expected_line in res.stderr
+    ), f"[{case_name}] expected {expected_kind!r} & {expected_line!r}, got: {res.stderr}"
 
 
 @pytest.mark.domain_config
@@ -114,7 +141,7 @@ def test_cfg_in_02_missing_required_fields_fail_fast(
     missing_path: Tuple[str, ...],
     expected_field: str,
 ) -> None:
-    """Omitting any required top-level or nested field fails fast with exact field name."""
+    """Omitting any required field fails fast with exact backtick field & parent path."""
     node = cfg_node_factory.init_node(name="req_field")
     parsed = _load_toml_dict(node.ckb_toml)
     target: Dict[str, Any] = parsed
@@ -128,9 +155,11 @@ def test_cfg_in_02_missing_required_fields_fail_fast(
         f"Missing {missing_path}: expected exit {EXIT_CONFIG}, "
         f"got {res.returncode}: {res.combined}"
     )
-    assert "missing field" in res.stderr and expected_field in res.stderr, (
-        f"Missing {missing_path}: expected `missing field` mentioning "
-        f"{expected_field!r}, got: {res.stderr}"
+    expected_msg = f"missing field `{expected_field}`"
+    expected_parent = _format_toml_key_path(missing_path[:-1])
+    assert expected_msg in res.stderr and expected_parent in res.stderr, (
+        f"Missing {missing_path}: expected {expected_msg!r} & {expected_parent!r}, "
+        f"got: {res.stderr}"
     )
 
 
@@ -145,57 +174,67 @@ def _set_nested(data: Dict[str, Any], key_path: Tuple[str, ...], value: Any) -> 
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-IN-03", "INV-CFG-01")
 @pytest.mark.parametrize(
-    "case_name,key_path,bad_value,expected_hint",
+    "case_name,key_path,bad_value,expected_msg",
     [
         (
             "memory_tracker_negative",
             ("memory_tracker", "interval"),
             -1,
-            "invalid value",
+            "invalid value: integer `-1`, expected u64",
         ),
         (
             "memory_tracker_string",
             ("memory_tracker", "interval"),
             "abc",
-            "invalid type",
+            'invalid type: string "abc", expected u64',
         ),
-        ("db_cache_size_negative", ("db", "cache_size"), -1, "invalid value"),
-        ("rpc_threads_string", ("rpc", "threads"), "two", "invalid type"),
+        (
+            "db_cache_size_negative",
+            ("db", "cache_size"),
+            -1,
+            "invalid value: integer `-1`, expected usize",
+        ),
+        (
+            "rpc_threads_string",
+            ("rpc", "threads"),
+            "two",
+            'invalid type: string "two", expected usize',
+        ),
         (
             "logger_emit_sentry_non_bool",
             ("logger", "emit_sentry_breadcrumbs"),
             "yes",
-            "invalid type",
+            'invalid type: string "yes", expected a boolean',
         ),
         (
             "network_reuse_port_non_bool",
             ("network", "reuse_port_on_linux"),
             "yes",
-            "invalid type",
+            'invalid type: string "yes", expected a boolean',
         ),
         (
             "proxy_random_auth_non_bool",
             ("network", "proxy", "proxy_random_auth"),
             "yes",
-            "invalid type",
+            'invalid type: string "yes", expected a boolean',
         ),
         (
             "onion_port_u16_overflow",
             ("network", "onion", "onion_external_port"),
             70000,
-            "invalid value",
+            "invalid value: integer `70000`, expected u16",
         ),
         (
             "fee_estimator_invalid_enum",
             ("fee_estimator", "algorithm"),
             "InvalidAlgo",
-            "unknown variant",
+            "unknown variant `InvalidAlgo`",
         ),
         (
             "rpc_unknown_module",
             ("rpc", "modules"),
             ["Chain", "UnknownMod"],
-            "unknown variant",
+            "unknown variant `UnknownMod`",
         ),
     ],
 )
@@ -204,9 +243,9 @@ def test_cfg_in_03_type_mismatch_overflow_and_invalid_enum(
     case_name: str,
     key_path: Tuple[str, ...],
     bad_value: Any,
-    expected_hint: str,
+    expected_msg: str,
 ) -> None:
-    """Type errors, unsigned overflows, and invalid enums fail fast with exit code 65."""
+    """Type errors, unsigned overflows, and invalid enums fail fast with exact key path."""
     node = cfg_node_factory.init_node(name="type_err")
     parsed = _load_toml_dict(node.ckb_toml)
     _set_nested(parsed, key_path, bad_value)
@@ -216,9 +255,12 @@ def test_cfg_in_03_type_mismatch_overflow_and_invalid_enum(
     assert (
         res.returncode == EXIT_CONFIG
     ), f"[{case_name}] expected exit {EXIT_CONFIG}, got {res.returncode}: {res.combined}"
+    expected_key = _format_toml_key_path(key_path)
+    # TOML deserialization reports escaped quotes inside the Rust debug string.
+    normalized_err = res.stderr.replace('\\"', '"')
     assert (
-        expected_hint in res.stderr.lower()
-    ), f"[{case_name}] expected {expected_hint!r} in stderr, got: {res.stderr}"
+        expected_msg in normalized_err and expected_key in res.stderr
+    ), f"[{case_name}] expected {expected_msg!r} & {expected_key!r}, got: {res.stderr}"
 
 
 @pytest.mark.domain_config
@@ -227,11 +269,11 @@ def test_cfg_in_03_type_mismatch_overflow_and_invalid_enum(
 def test_cfg_in_04_deny_unknown_fields_strict_vs_lenient_matrix(
     cfg_node_factory: ConfigNodeFactory,
 ) -> None:
-    """Verify exact `#[serde(deny_unknown_fields)]` dichotomy across all config sections."""
+    """Verify exact `#[serde(deny_unknown_fields)]` dichotomy across all 21 sections."""
     node = cfg_node_factory.init_node(name="unk_matrix")
     base_cfg = _load_toml_dict(node.ckb_toml)
 
-    # 1. Strict sections (`#[serde(deny_unknown_fields)]` -> exit 65 + exact unknown key).
+    # 1. Strict sections (16 sections with `#[serde(deny_unknown_fields)]` -> exit 65).
     strict_cases: List[Tuple[str, Tuple[str, ...], str]] = [
         ("root", (), "unknown_root_key"),
         ("chain", ("chain",), "unknown_chain_key"),
@@ -262,11 +304,14 @@ def test_cfg_in_04_deny_unknown_fields_strict_vs_lenient_matrix(
             f"Strict section {label!r}: expected exit {EXIT_CONFIG}, "
             f"got {res.returncode}: {res.combined}"
         )
-        assert (
-            "unknown field" in res.stderr and bad_key in res.stderr
-        ), f"Strict section {label!r}: expected unknown field {bad_key!r}, got: {res.stderr}"
+        exact_msg = f"unknown field `{bad_key}`"
+        exact_path = _format_toml_key_path(path_keys)
+        assert exact_msg in res.stderr and exact_path in res.stderr, (
+            f"Strict section {label!r}: expected {exact_msg!r} & {exact_path!r}, "
+            f"got: {res.stderr}"
+        )
 
-    # 2. Lenient sections (no `deny_unknown_fields` or `Option<Value>` -> exit 0).
+    # 2. Lenient sections (5 sections without `deny_unknown_fields` -> exit 0 + H256).
     lenient = toml.loads(toml.dumps(base_cfg))
     lenient["indexer_v2"] = {
         "unknown_idx_key": 1,
@@ -280,9 +325,8 @@ def test_cfg_in_04_deny_unknown_fields_strict_vs_lenient_matrix(
     res = run_ckb_cli(["list-hashes", "-C", str(node.root_dir), "-f", "json"])
     assert res.returncode == 0, f"Lenient sections failed: {res.combined}"
     parsed_hashes = json.loads(res.stdout)
-    assert "ckb_dev" in parsed_hashes and parsed_hashes["ckb_dev"][
-        "spec_hash"
-    ].startswith("0x")
+    assert "ckb_dev" in parsed_hashes
+    assert_h256(parsed_hashes["ckb_dev"]["spec_hash"], "lenient.spec_hash")
 
 
 @pytest.mark.domain_config
@@ -291,12 +335,12 @@ def test_cfg_in_04_deny_unknown_fields_strict_vs_lenient_matrix(
 def test_cfg_in_05_missing_ckb_toml_and_missing_chain_spec_fail_fast(
     cfg_node_factory: ConfigNodeFactory, tmp_path: Path
 ) -> None:
-    """Missing `ckb.toml` or missing `specs/dev.toml` fails fast with `ExitCode::Config (65)`."""
+    """Missing `ckb.toml` or missing `specs/dev.toml` fails fast with exit code 65."""
     empty_dir = tmp_path / "uninitialized_dir"
     empty_dir.mkdir()
     res_no_toml = run_ckb_cli(["run", "-C", str(empty_dir)])
     assert res_no_toml.returncode == EXIT_CONFIG
-    assert "Not a CKB directory" in res_no_toml.stderr
+    assert "Not a CKB directory; initialize one with `ckb init`." in res_no_toml.stderr
 
     node = cfg_node_factory.init_node(name="missing_spec")
     node.dev_spec_toml.unlink()
@@ -342,7 +386,6 @@ def test_cfg_cfg_01_data_dir_tmp_dir_relative_absolute_and_dash_c(
     assert (node_rel.root_dir / "custom_rel_data" / "tx_pool").is_dir()
     assert not (other_cwd / "custom_rel_data").exists()
     assert not (node_rel.root_dir / "data" / "db" / "CURRENT").exists()
-    # Lock FIND-CFG-08: relative `tmp_dir` created under `other_cwd` instead of `root_dir`.
     assert (other_cwd / "custom_rel_tmp").is_dir()
     assert not (node_rel.root_dir / "custom_rel_tmp").exists()
     assert node_rel.stop_graceful() == 0
@@ -370,39 +413,37 @@ def test_cfg_cfg_01_data_dir_tmp_dir_relative_absolute_and_dash_c(
 def test_cfg_cfg_02_custom_db_path_relative_and_absolute(
     cfg_node_factory: ConfigNodeFactory, tmp_path: Path
 ) -> None:
-    """Custom relative & absolute `db.path` stores RocksDB files at the configured path."""
-    # Relative `db.path`
-    node_rel = cfg_node_factory.init_node(name="db_rel")
-    cfg_rel = _load_toml_dict(node_rel.ckb_toml)
-    cfg_rel["db"]["path"] = "custom_rocksdb_rel"
-    _write_toml_dict(node_rel.ckb_toml, cfg_rel)
-
-    node_rel.start()
-    node_rel.mine_blocks(2)
-    expected_tip_hash = node_rel.client.call("get_block_hash", ["0x2"], verbose=False)
-    assert (node_rel.root_dir / "custom_rocksdb_rel" / "CURRENT").is_file()
-    assert not (node_rel.root_dir / "data" / "db" / "CURRENT").exists()
-    assert node_rel.stop_graceful() == 0
-
-    # Restart and verify height & hash persist from custom `db.path`
-    assert node_rel.start() == 2
-    assert (
-        node_rel.client.call("get_block_hash", ["0x2"], verbose=False)
-        == expected_tip_hash
-    )
-    assert node_rel.stop_graceful() == 0
-
-    # Absolute `db.path`
+    """Custom relative & absolute `db.path` stores & reloads RocksDB files accurately."""
     abs_db_dir = tmp_path / "external_rocksdb_abs"
-    node_abs = cfg_node_factory.init_node(name="db_abs")
-    cfg_abs = _load_toml_dict(node_abs.ckb_toml)
-    cfg_abs["db"]["path"] = str(abs_db_dir)
-    _write_toml_dict(node_abs.ckb_toml, cfg_abs)
+    cases = (
+        ("db_rel", "custom_rocksdb_rel", None),
+        ("db_abs", str(abs_db_dir), abs_db_dir),
+    )
+    for name, configured_path, explicit_dir in cases:
+        node = cfg_node_factory.init_node(name=name)
+        cfg = _load_toml_dict(node.ckb_toml)
+        cfg["db"]["path"] = configured_path
+        _write_toml_dict(node.ckb_toml, cfg)
 
-    node_abs.start()
-    assert (abs_db_dir / "CURRENT").is_file()
-    assert not (node_abs.root_dir / "data" / "db" / "CURRENT").exists()
-    assert node_abs.stop_graceful() == 0
+        target_db_dir = (
+            explicit_dir
+            if explicit_dir is not None
+            else node.root_dir / configured_path
+        )
+        node.start()
+        node.mine_blocks(2)
+        expected_tip_hash = rpc_call(node.client, "get_block_hash", ["0x2"])
+        assert (target_db_dir / "CURRENT").is_file()
+        assert list(
+            target_db_dir.glob("MANIFEST-*")
+        ), f"Missing MANIFEST in {target_db_dir}"
+        assert not (node.root_dir / "data" / "db" / "CURRENT").exists()
+        assert node.stop_graceful() == 0
+
+        # Restart and verify height & hash persist cleanly from custom `db.path`.
+        assert node.start() == 2
+        assert rpc_call(node.client, "get_block_hash", ["0x2"]) == expected_tip_hash
+        assert node.stop_graceful() == 0
 
 
 @pytest.mark.domain_config
@@ -420,13 +461,13 @@ def test_cfg_cfg_11_legacy_store_cellbase_cache_size_compat(
     res = run_ckb_cli(["list-hashes", "-C", str(node.root_dir)])
     assert res.returncode == 0, f"list-hashes failed: {res.combined}"
     assert (
-        'the option "store.cellbase_cache_size" in configuration files is deprecated '
-        "since v0.100.0." in res.stderr
+        'WARN: the option "store.cellbase_cache_size" in configuration files is '
+        "deprecated since v0.100.0." in res.stderr
     ), f"Missing deprecation warning: {res.stderr}"
 
     node.start()
     node.mine_blocks(1)
-    assert int(node.client.call("get_tip_block_number", [], verbose=False), 16) == 1
+    assert int(rpc_call(node.client, "get_tip_block_number"), 16) == 1
     assert node.stop_graceful() == 0
 
 
@@ -457,13 +498,17 @@ def test_cfg_cfg_12_legacy_tx_pool_five_keys_compat(
         "tx_pool.max_conflict_cache_size",
         "tx_pool.max_committed_txs_hash_cache_size",
     ):
+        expected_warn = (
+            f'WARN: the option "{key}" in configuration files is deprecated '
+            "since v0.100.0."
+        )
         assert (
-            f'"{key}"' in res.stderr and "deprecated since v0.100.0." in res.stderr
-        ), f"Expected deprecation warning for {key}: {res.stderr}"
+            expected_warn in res.stderr
+        ), f"Missing warning {expected_warn!r}: {res.stderr}"
 
     node.start()
     node.mine_blocks(1)
-    assert int(node.client.call("get_tip_block_number", [], verbose=False), 16) == 1
+    assert int(rpc_call(node.client, "get_tip_block_number"), 16) == 1
     assert node.stop_graceful() == 0
 
 
@@ -477,7 +522,6 @@ def test_cfg_cfg_13_legacy_notify_alert_keys_and_timeout_floor(
     node = cfg_node_factory.init_node(name="legacy_notify")
     cfg = _load_toml_dict(node.ckb_toml)
 
-    # Boundary failure: `notify_alert_timeout = 99` must still be rejected by `at_least_100`.
     cfg["notify"] = {
         "network_alert_notify_script": "echo ignored",
         "notify_alert_timeout": 99,
@@ -485,13 +529,15 @@ def test_cfg_cfg_13_legacy_notify_alert_keys_and_timeout_floor(
     _write_toml_dict(node.ckb_toml, cfg)
     res_bad = run_ckb_cli(["list-hashes", "-C", str(node.root_dir)])
     assert res_bad.returncode == EXIT_CONFIG
-    assert "a value at least 100" in res_bad.stderr
+    assert (
+        "invalid value: integer `99`, expected a value at least 100" in res_bad.stderr
+        and 'key: ["notify", "notify_alert_timeout"]' in res_bad.stderr
+    ), f"Unexpected notify_alert_timeout diagnostic: {res_bad.stderr}"
 
-    # Legal boundary: `notify_alert_timeout = 100` boots cleanly.
     cfg["notify"]["notify_alert_timeout"] = 100
     _write_toml_dict(node.ckb_toml, cfg)
     node.start()
-    assert int(node.client.call("get_tip_block_number", [], verbose=False), 16) == 0
+    assert int(rpc_call(node.client, "get_tip_block_number"), 16) == 0
     assert node.stop_graceful() == 0
 
 
@@ -516,7 +562,7 @@ def test_cfg_cfg_14_legacy_alert_signature_and_indexer_sections_compat(
 
     node.start()
     node.mine_blocks(1)
-    assert int(node.client.call("get_tip_block_number", [], verbose=False), 16) == 1
+    assert int(rpc_call(node.client, "get_tip_block_number"), 16) == 1
     assert node.stop_graceful() == 0
 
 
@@ -567,7 +613,7 @@ def test_cfg_sc_01_db_cache_size_zero_and_small_value_persistence(
 def test_cfg_cfg_03_db_options_and_options_file_matrix(
     cfg_node_factory: ConfigNodeFactory,
 ) -> None:
-    """Verify valid `db.options`/`options_file`, auto-recreate default, and `FIND-CFG-07`."""
+    """Verify valid `db.options`/`options_file`, auto-recreate, missing & corrupt fail-fast."""
     node = cfg_node_factory.init_node(name="db_opts")
     custom_opts_file = node.root_dir / "custom.db-options"
     custom_opts_file.write_text(
@@ -575,7 +621,7 @@ def test_cfg_cfg_03_db_options_and_options_file_matrix(
         encoding="utf-8",
     )
 
-    # 1. Valid RocksDB CF `db.options` + custom `db.options_file` + deleted `default.db-options`.
+    # 1. Valid RocksDB CF `db.options` + custom `db.options_file` + deleted default auto-recreate.
     (node.root_dir / "default.db-options").unlink()
     cfg = _load_toml_dict(node.ckb_toml)
     cfg["db"]["options"] = {"write_buffer_size": "16777216"}
@@ -593,22 +639,80 @@ def test_cfg_cfg_03_db_options_and_options_file_matrix(
     cfg_bad_opt = _load_toml_dict(node.ckb_toml)
     cfg_bad_opt["db"]["options"] = {"nonexistent_rocksdb_option_xyz": "123"}
     _write_toml_dict(node.ckb_toml, cfg_bad_opt)
-    probe_bad_opt = node.probe_startup_failure(timeout=8.0)
+    probe_bad_opt = node.probe_startup_failure(timeout=15.0)
     assert not probe_bad_opt.rpc_reachable
-    assert (
-        probe_bad_opt.returncode == EXIT_PANIC
-    ), f"FIND-CFG-07: expected exit {EXIT_PANIC}, got {probe_bad_opt}"
+    assert probe_bad_opt.returncode == EXIT_PANIC
     assert "failed to set database option" in probe_bad_opt.output
 
-    # 3. Missing `db.options_file` fails fast with panic (`FIND-CFG-07`, exit 101).
+    # 3. Missing `db.options_file` fails fast with exact filename + `No such file`.
     cfg_missing = _load_toml_dict(node.ckb_toml)
     cfg_missing["db"]["options"] = {}
     cfg_missing["db"]["options_file"] = "does_not_exist.db-options"
     _write_toml_dict(node.ckb_toml, cfg_missing)
-    probe_missing = node.probe_startup_failure(timeout=8.0)
+    probe_missing = node.probe_startup_failure(timeout=15.0)
     assert not probe_missing.rpc_reachable
     assert probe_missing.returncode == EXIT_PANIC
-    assert "failed to load the options file" in probe_missing.output
+    assert (
+        "failed to load the options file" in probe_missing.output
+        and "does_not_exist.db-options" in probe_missing.output
+        and "No such file" in probe_missing.output
+    ), f"Unexpected missing options_file output: {probe_missing.output}"
+
+    # 4. Corrupted `db.options_file` on disk fails fast with `RocksDBOptionsParser Error`.
+    corrupt_opts = node.root_dir / "corrupt.db-options"
+    corrupt_opts.write_text(
+        "[InvalidSection\nnot_a_valid_option===???\n", encoding="utf-8"
+    )
+    cfg_corrupt = _load_toml_dict(node.ckb_toml)
+    cfg_corrupt["db"]["options"] = {}
+    cfg_corrupt["db"]["options_file"] = "corrupt.db-options"
+    _write_toml_dict(node.ckb_toml, cfg_corrupt)
+    probe_corrupt = node.probe_startup_failure(timeout=15.0)
+    assert not probe_corrupt.rpc_reachable
+    assert probe_corrupt.returncode == EXIT_PANIC
+    assert (
+        "failed to load the options file" in probe_corrupt.output
+        and "RocksDBOptionsParser Error" in probe_corrupt.output
+    ), f"Unexpected corrupt options_file output: {probe_corrupt.output}"
+
+
+def _assert_metrics_disabled_and_fail_fast(
+    cfg_node_factory: ConfigNodeFactory, prev_metrics_port: int
+) -> None:
+    """Verify omitted `[metrics]` binds no port and invalid addr/name fail fast with exit 65."""
+    node_off = cfg_node_factory.init_node(name="metrics_off")
+    node_off.start()
+    assert "Start prometheus exporter" not in node_off.read_log()
+    assert not is_tcp_listening("127.0.0.1", prev_metrics_port)
+    assert node_off.stop_graceful() == 0
+
+    node_bad = cfg_node_factory.init_node(name="metrics_bad")
+    bad_addr_cfg = _load_toml_dict(node_bad.ckb_toml)
+    bad_addr_cfg["metrics"] = {
+        "exporter": {
+            "prom": {"target": {"type": "prometheus", "listen_address": "not-an-addr"}}
+        }
+    }
+    _write_toml_dict(node_bad.ckb_toml, bad_addr_cfg)
+    probe_addr = node_bad.probe_startup_failure(timeout=15.0)
+    assert probe_addr.returncode == EXIT_CONFIG
+    assert (
+        "failed to parse listen_address" in probe_addr.output
+        and "invalid socket address syntax" in probe_addr.output
+    )
+
+    bad_name_cfg = _load_toml_dict(node_bad.ckb_toml)
+    bad_name_cfg["metrics"] = {
+        "exporter": {
+            "bad name!": {
+                "target": {"type": "prometheus", "listen_address": "127.0.0.1:0"}
+            }
+        }
+    }
+    _write_toml_dict(node_bad.ckb_toml, bad_name_cfg)
+    probe_name = node_bad.probe_startup_failure(timeout=15.0)
+    assert probe_name.returncode == EXIT_CONFIG
+    assert 'Invalid identifier "bad name!"' in probe_name.output.replace('\\"', '"')
 
 
 @pytest.mark.domain_config
@@ -618,7 +722,6 @@ def test_cfg_out_10_and_cfg_04_metrics_prometheus_live_and_fail_fast(
     cfg_node_factory: ConfigNodeFactory,
 ) -> None:
     """Verify live Prometheus `GET /` parity, `GET /metrics` 404, disabled mode & fail-fast."""
-    # 1. Enabled Prometheus exporter on random free port.
     metrics_port = find_free_port("127.0.0.1")
     node = cfg_node_factory.init_node(name="metrics_on")
     cfg = _load_toml_dict(node.ckb_toml)
@@ -641,68 +744,54 @@ def test_cfg_out_10_and_cfg_04_metrics_prometheus_live_and_fail_fast(
         desc="Prometheus exporter TCP listen",
     )
 
-    # Confirm `GET /` matches tip=0, pending=0, then mine & submit pending tx and re-verify!
-    resp_0 = requests.get(f"http://127.0.0.1:{metrics_port}/", timeout=3.0)
-    assert resp_0.status_code == 200
-    assert "text/plain" in resp_0.headers.get("content-type", "")
-    assert_prometheus_matches_node(resp_0.text, expected_tip=0, expected_pending=0)
+    # Reconcile initial HTTP 200 + Content-Type + metrics against live RPC values.
+    init_tip = int(rpc_call(node.client, "get_tip_block_number"), 16)
+    init_pending = int(rpc_call(node.client, "tx_pool_info")["pending"], 16)
+    assert init_tip == 0 and init_pending == 0
+    assert_prometheus_http_matches_node(
+        requests.get(f"http://127.0.0.1:{metrics_port}/", timeout=3.0),
+        init_tip,
+        init_pending,
+    )
 
     # Lock FIND-CFG-04: `/metrics` and `POST /` return `404 Page Not Found`.
-    resp_404 = requests.get(f"http://127.0.0.1:{metrics_port}/metrics", timeout=3.0)
-    assert resp_404.status_code == 404 and resp_404.text == "Page Not Found"
-    resp_post = requests.post(f"http://127.0.0.1:{metrics_port}/", timeout=3.0)
-    assert resp_post.status_code == 404 and resp_post.text == "Page Not Found"
+    for resp in (
+        requests.get(f"http://127.0.0.1:{metrics_port}/metrics", timeout=3.0),
+        requests.post(f"http://127.0.0.1:{metrics_port}/", timeout=3.0),
+    ):
+        assert resp.status_code == 404 and resp.text == "Page Not Found"
 
+    # Mine 3 blocks & submit 1 pending tx, then dynamically reconcile Prometheus vs RPC!
     node.mine_blocks(3)
-    ctx = discover_dev_context(node.client)
-    send_and_optionally_commit_transfer(
-        node, ctx.account1_cell, amount_ckb=100, commit=False
+    pending_hash, _, _ = send_and_optionally_commit_transfer(
+        node,
+        discover_dev_context(node.client).account1_cell,
+        amount_ckb=100,
+        commit=False,
     )
     wait_tx_pool_synced(node.client)
+    wait_until(
+        lambda: pending_hash in rpc_call(node.client, "get_raw_tx_pool")["pending"],
+        timeout=10.0,
+        desc="pending tx visible in get_raw_tx_pool",
+    )
+    live_tip = int(rpc_call(node.client, "get_tip_block_number"), 16)
+    live_pending = int(rpc_call(node.client, "tx_pool_info")["pending"], 16)
+    assert live_tip == 3 and live_pending >= 1
 
     def _metrics_synced() -> bool:
-        body = requests.get(f"http://127.0.0.1:{metrics_port}/", timeout=2.0).text
+        resp = requests.get(f"http://127.0.0.1:{metrics_port}/", timeout=2.0)
         try:
-            assert_prometheus_matches_node(body, expected_tip=3, expected_pending=1)
+            assert_prometheus_http_matches_node(resp, live_tip, live_pending)
             return True
         except AssertionError:
             return False
 
-    wait_until(_metrics_synced, timeout=10.0, desc="Prometheus tip=3 pending=1")
+    wait_until(_metrics_synced, timeout=10.0, desc="Prometheus synced with live RPC")
     assert node.stop_graceful() == 0
     assert not is_tcp_listening("127.0.0.1", metrics_port)
 
-    # 2. Omitted `[metrics]` starts without launching any Prometheus exporter.
-    node_off = cfg_node_factory.init_node(name="metrics_off")
-    node_off.start()
-    assert "Start prometheus exporter" not in node_off.read_log()
-    assert node_off.stop_graceful() == 0
-
-    # 3. Fail-fast: invalid `listen_address` and invalid exporter identifier name -> exit 65.
-    node_bad = cfg_node_factory.init_node(name="metrics_bad")
-    bad_addr_cfg = _load_toml_dict(node_bad.ckb_toml)
-    bad_addr_cfg["metrics"] = {
-        "exporter": {
-            "prom": {"target": {"type": "prometheus", "listen_address": "not-an-addr"}}
-        }
-    }
-    _write_toml_dict(node_bad.ckb_toml, bad_addr_cfg)
-    probe_addr = node_bad.probe_startup_failure(timeout=8.0)
-    assert probe_addr.returncode == EXIT_CONFIG
-    assert "failed to parse listen_address" in probe_addr.output
-
-    bad_name_cfg = _load_toml_dict(node_bad.ckb_toml)
-    bad_name_cfg["metrics"] = {
-        "exporter": {
-            "bad name!": {
-                "target": {"type": "prometheus", "listen_address": "127.0.0.1:0"}
-            }
-        }
-    }
-    _write_toml_dict(node_bad.ckb_toml, bad_name_cfg)
-    probe_name = node_bad.probe_startup_failure(timeout=8.0)
-    assert probe_name.returncode == EXIT_CONFIG
-    assert "Invalid identifier" in probe_name.output
+    _assert_metrics_disabled_and_fail_fast(cfg_node_factory, metrics_port)
 
 
 @pytest.mark.domain_config
@@ -730,7 +819,7 @@ def test_cfg_cfg_05_memory_tracker_interval_disabled_and_enabled(
             timeout=10.0,
             desc=f"log contains {expected_marker!r}",
         )
-        assert int(node.client.call("get_tip_block_number", [], verbose=False), 16) == 1
+        assert int(rpc_call(node.client, "get_tip_block_number"), 16) == 1
         assert node.stop_graceful() == 0
 
 
@@ -774,12 +863,9 @@ def test_cfg_cfg_06_sentry_dsn_org_fields_and_logger_breadcrumbs(
 
         node.start()
         node.mine_blocks(1)
-        assert int(node.client.call("get_tip_block_number", [], verbose=False), 16) == 1
+        assert int(rpc_call(node.client, "get_tip_block_number"), 16) == 1
         assert node.stop_graceful() == 0
 
-        # Non-`run` subcommands (like `replay`) initialize logger inside `SetupGuard` so
-        # `sentry` status is observable; on dev / dirty builds CKB keeps sentry disabled
-        # while still validating `[sentry]` fields and booting offline cleanly.
         replay_tmp = node.root_dir / "replay_check"
         replay_tmp.mkdir()
         rep = run_ckb_cli(
@@ -810,8 +896,8 @@ def test_cfg_cfg_06_sentry_dsn_org_fields_and_logger_breadcrumbs(
 def test_cfg_cfg_07_logger_file_stdout_color_extra_and_env_override(
     cfg_node_factory: ConfigNodeFactory,
 ) -> None:
-    """Verify `log_to_file`, `log_to_stdout`, `color`, `[logger.extra.*]`, and `CKB_LOG`."""
-    # Case A: `log_to_file = false`, `log_to_stdout = true`, `color = false` -> no run.log, no ANSI
+    """Verify `log_to_file`, `log_to_stdout`, `color` (false vs true), `extra` & `CKB_LOG`."""
+    # Case A: `color = false`, `log_to_file = false`, `log_to_stdout = true` -> no ANSI, no run.log
     node_no_file = cfg_node_factory.init_node(name="log_no_file")
     cfg_a = _load_toml_dict(node_no_file.ckb_toml)
     cfg_a["logger"].update(
@@ -827,12 +913,26 @@ def test_cfg_cfg_07_logger_file_stdout_color_extra_and_env_override(
     wait_until(
         lambda: "CKB service started" in node_no_file.read_log(),
         timeout=10.0,
-        desc="stdout info log",
+        desc="stdout info log with color=false",
     )
     assert (
         _ANSI_ESC not in node_no_file.read_log()
     ), "Expected no ANSI escape codes when `logger.color = false`"
     assert not (node_no_file.root_dir / "data" / "logs" / "run.log").exists()
+    assert node_no_file.stop_graceful() == 0
+
+    # Contrast with `color = true` on stdout to confirm ANSI escape codes appear.
+    cfg_a["logger"]["color"] = True
+    _write_toml_dict(node_no_file.ckb_toml, cfg_a)
+    node_no_file.start()
+    wait_until(
+        lambda: "CKB service started" in node_no_file.read_log(),
+        timeout=10.0,
+        desc="stdout info log with color=true",
+    )
+    assert (
+        _ANSI_ESC in node_no_file.read_log()
+    ), "Expected ANSI escape codes when `logger.color = true`"
     assert node_no_file.stop_graceful() == 0
 
     # Case B: `log_to_stdout = false`, `log_to_file = true`, `filter = "off"`,
@@ -864,20 +964,24 @@ def test_cfg_cfg_07_logger_file_stdout_color_extra_and_env_override(
         timeout=10.0,
         desc="extra logger audit.log populated",
     )
-    # stdout only receives pre-logger lines (if any) and must NOT contain `CKB service started`.
+    # `log_to_stdout = false` suppresses main-logger lines on stdout while `run.log` captures them.
     assert "CKB service started" not in node_file.read_log()
     assert node_file.stop_graceful() == 0
 
 
 def _assert_rpc_address_failures(node: ManagedConfigNode) -> None:
-    """Assert invalid `rpc.listen_address` and occupied port both fail fast."""
+    """Assert invalid `rpc.listen_address` and occupied port fail fast with exact exit 101."""
     cfg_bad_addr = _load_toml_dict(node.ckb_toml)
     cfg_bad_addr["rpc"].pop("threads", None)
     cfg_bad_addr["rpc"]["listen_address"] = "not-a-valid-host:port"
     _write_toml_dict(node.ckb_toml, cfg_bad_addr)
-    probe_bad = node.probe_startup_failure(timeout=8.0)
+    probe_bad = node.probe_startup_failure(timeout=15.0)
     assert not probe_bad.rpc_reachable
-    assert probe_bad.returncode not in (None, 0)
+    assert probe_bad.returncode == EXIT_PANIC
+    assert (
+        "config listen_address parsed" in probe_bad.output
+        and "invalid port value" in probe_bad.output
+    ), f"Unexpected invalid rpc.listen_address output: {probe_bad.output}"
 
     blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -887,11 +991,13 @@ def _assert_rpc_address_failures(node: ManagedConfigNode) -> None:
         cfg_busy = _load_toml_dict(node.ckb_toml)
         cfg_busy["rpc"]["listen_address"] = f"127.0.0.1:{busy_port}"
         _write_toml_dict(node.ckb_toml, cfg_busy)
-        probe_busy = node.probe_startup_failure(timeout=8.0)
+        probe_busy = node.probe_startup_failure(timeout=15.0)
         assert not probe_busy.rpc_reachable
-        assert probe_busy.returncode not in (None, 0)
-        lowered = probe_busy.output.lower()
-        assert "address already in use" in lowered or "addrinuse" in lowered
+        assert probe_busy.returncode == EXIT_PANIC
+        assert (
+            "AddrInUse" in probe_busy.output
+            and "Address already in use" in probe_busy.output
+        ), f"Unexpected busy rpc.listen_address output: {probe_busy.output}"
     finally:
         blocker.close()
 
@@ -904,7 +1010,7 @@ def test_cfg_sc_02_and_cfg_08_rpc_threads_and_listen_address_boundaries(
     cfg_node_factory: ConfigNodeFactory,
 ) -> None:
     """Verify `rpc.threads` (`1`, `2`, `0` panic) and `rpc.listen_address` fail-fast."""
-    # 1. `rpc.threads = 1` logs exact count and handles 16 concurrent RPC calls cleanly.
+    # 1. `rpc.threads = 1` logs exact count and serves 16 requests from an 8-worker client pool.
     node_t1 = cfg_node_factory.init_node(name="rpc_t1")
     cfg_t1 = _load_toml_dict(node_t1.ckb_toml)
     cfg_t1["rpc"]["threads"] = 1
@@ -919,9 +1025,7 @@ def test_cfg_sc_02_and_cfg_08_rpc_threads_and_listen_address_boundaries(
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(
             pool.map(
-                lambda _: int(
-                    node_t1.client.call("get_tip_block_number", [], verbose=False), 16
-                ),
+                lambda _: int(rpc_call(node_t1.client, "get_tip_block_number"), 16),
                 range(16),
             )
         )
@@ -945,12 +1049,12 @@ def test_cfg_sc_02_and_cfg_08_rpc_threads_and_listen_address_boundaries(
     cfg_t0 = _load_toml_dict(node_t2.ckb_toml)
     cfg_t0["rpc"]["threads"] = 0
     _write_toml_dict(node_t2.ckb_toml, cfg_t0)
-    probe_t0 = node_t2.probe_startup_failure(timeout=8.0)
+    probe_t0 = node_t2.probe_startup_failure(timeout=15.0)
     assert not probe_t0.rpc_reachable
     assert probe_t0.returncode == EXIT_PANIC
     assert "Worker threads cannot be set to 0" in probe_t0.output
 
-    # 4. Invalid `rpc.listen_address` and port-in-use conflict both fail fast.
+    # 4. Invalid `rpc.listen_address` and port-in-use conflict both fail fast with exit 101.
     _assert_rpc_address_failures(node_t2)
 
 
@@ -982,19 +1086,14 @@ def test_cfg_cfg_09_fee_estimator_algorithms_and_none_mode(
         resp = node.client.call_full(
             "estimate_fee_rate", ["medium_priority"], timeout=3.0
         )
-        assert isinstance(resp, dict), f"[{label}] unexpected response: {resp!r}"
-        if algo is None:
-            # When fee_estimator is disabled, CKB returns a JSON-RPC error or default estimate.
-            assert "error" in resp or "result" in resp
-            if "error" in resp:
-                assert (
-                    resp["error"]["code"] != -32601
-                ), "Experiment module must be enabled"
-        else:
-            assert "result" in resp and isinstance(
-                resp["result"], str
-            ), f"[{label}] expected valid hex fee_rate result, got {resp!r}"
-            assert int(resp["result"], 16) >= 1_000
+        assert (
+            isinstance(resp, dict) and "error" not in resp
+        ), f"[{label}] unexpected JSON-RPC error from estimate_fee_rate: {resp!r}"
+        assert "result" in resp and isinstance(
+            resp["result"], str
+        ), f"[{label}] expected valid hex fee_rate result, got {resp!r}"
+        # On a short dev chain with no congestion, all modes floor at `min_fee_rate = 1000`.
+        assert int(resp["result"], 16) >= 1_000
         assert node.stop_graceful() == 0
 
 
@@ -1021,15 +1120,71 @@ def test_cfg_cfg_10_remaining_network_reuse_port_proxy_and_onion_keys(
         _write_toml_dict(node.ckb_toml, cfg)
 
         node.start()
-        info = node.client.call("local_node_info", [], verbose=False)
+        info = rpc_call(node.client, "local_node_info")
         assert isinstance(info["node_id"], str) and len(info["node_id"]) >= 20
         assert len(info["addresses"]) >= 1
         assert node.stop_graceful() == 0
 
 
 # ---------------------------------------------------------------------------
-# L2 Full: Custom `tx_pool.persisted_data` path graceful persistence roundtrip
+# L2 Full: Custom `tx_pool.persisted_data` (absolute + relative) graceful restart
 # ---------------------------------------------------------------------------
+
+
+def _verify_custom_persisted_data_case(
+    cfg_node_factory: ConfigNodeFactory,
+    label: str,
+    configured_path: str,
+    explicit_path: Optional[Path],
+) -> None:
+    """Verify one custom `tx_pool.persisted_data` path survives `SIGTERM` and restart."""
+    node = cfg_node_factory.init_node(name=f"pool_persist_{label}")
+    target_path = (
+        explicit_path if explicit_path is not None else node.root_dir / configured_path
+    )
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cfg = _load_toml_dict(node.ckb_toml)
+    cfg["tx_pool"]["persisted_data"] = configured_path
+    _write_toml_dict(node.ckb_toml, cfg)
+
+    node.start()
+    node.mine_blocks(2)
+    tx_hash, recipient, _ = send_and_optionally_commit_transfer(
+        node,
+        discover_dev_context(node.client).account1_cell,
+        amount_ckb=120,
+        commit=False,
+    )
+    wait_until(
+        lambda: tx_hash in rpc_call(node.client, "get_raw_tx_pool")["pending"],
+        timeout=10.0,
+        desc=f"[{label}] tx enters pending pool",
+    )
+
+    assert node.stop_graceful() == 0
+    persisted_v1 = target_path.with_suffix(".v1")
+    assert (
+        persisted_v1.is_file() and persisted_v1.stat().st_size > 0
+    ), f"[{label}] expected non-empty persisted tx_pool file {persisted_v1}"
+    assert not list(
+        (node.root_dir / "data" / "tx_pool").glob("persisted_data*")
+    ), f"[{label}] default persisted_data should not exist"
+
+    node.start()
+    wait_until(
+        lambda: tx_hash in rpc_call(node.client, "get_raw_tx_pool")["pending"],
+        timeout=10.0,
+        desc=f"[{label}] persisted tx restored into pending pool after restart",
+    )
+    mine_tx_to_state(node.client, tx_hash, "committed")
+    live_cell = rpc_call(
+        node.client,
+        "get_live_cell",
+        [{"tx_hash": recipient.tx_hash, "index": hex(recipient.index)}, True],
+    )
+    assert live_cell["status"] == "live"
+    assert node.stop_graceful() == 0
 
 
 @pytest.mark.domain_config
@@ -1038,51 +1193,12 @@ def test_cfg_cfg_10_remaining_network_reuse_port_proxy_and_onion_keys(
 def test_cfg_st_10_custom_tx_pool_persisted_data_path_graceful_restart(
     cfg_node_factory: ConfigNodeFactory, tmp_path: Path
 ) -> None:
-    """Custom `tx_pool.persisted_data` persists pending tx on `SIGTERM` and restores on restart."""
-    custom_persisted = tmp_path / "custom_pool_store" / "pool_dump.bin"
-    custom_persisted.parent.mkdir(parents=True, exist_ok=True)
-
-    node = cfg_node_factory.init_node(name="pool_persist_path")
-    cfg = _load_toml_dict(node.ckb_toml)
-    cfg["tx_pool"]["persisted_data"] = str(custom_persisted)
-    _write_toml_dict(node.ckb_toml, cfg)
-
-    node.start()
-    node.mine_blocks(2)
-    ctx = discover_dev_context(node.client)
-    tx_hash, recipient, _ = send_and_optionally_commit_transfer(
-        node, ctx.account1_cell, amount_ckb=120, commit=False
+    """Both absolute and relative `tx_pool.persisted_data` persist & restore pending txs."""
+    abs_persisted = tmp_path / "custom_pool_store" / "pool_dump"
+    abs_persisted.parent.mkdir(parents=True, exist_ok=True)
+    _verify_custom_persisted_data_case(
+        cfg_node_factory, "abs", str(abs_persisted), abs_persisted
     )
-    wait_until(
-        lambda: tx_hash
-        in node.client.call("get_raw_tx_pool", [], verbose=False)["pending"],
-        timeout=10.0,
-        desc="tx enters pending pool",
+    _verify_custom_persisted_data_case(
+        cfg_node_factory, "rel", "custom_rel_pool/pool_rel", None
     )
-
-    assert node.stop_graceful() == 0
-    persisted_files = list(custom_persisted.parent.glob("pool_dump*"))
-    assert persisted_files and any(
-        item.stat().st_size > 0 for item in persisted_files
-    ), f"Expected non-empty persisted tx_pool under {custom_persisted.parent}"
-    default_matches = list((node.root_dir / "data" / "tx_pool").glob("persisted_data*"))
-    assert (
-        not default_matches
-    ), f"Default persisted_data should not exist when custom path is set: {default_matches}"
-
-    # Restart in-place: pending tx must be restored and subsequently committable.
-    node.start()
-    wait_until(
-        lambda: tx_hash
-        in node.client.call("get_raw_tx_pool", [], verbose=False)["pending"],
-        timeout=10.0,
-        desc="persisted tx restored into pending pool after restart",
-    )
-    mine_tx_to_state(node.client, tx_hash, "committed")
-    live_cell = node.client.call(
-        "get_live_cell",
-        [{"tx_hash": recipient.tx_hash, "index": hex(recipient.index)}, True],
-        verbose=False,
-    )
-    assert live_cell["status"] == "live"
-    assert node.stop_graceful() == 0

@@ -34,7 +34,7 @@
 | **`FIND-CFG-06`** | **真实 CKB 高危死锁 Bug** | **P0** | `ckb-bin/src/lib.rs:180-198`、`ckb-bin/src/subcommand/run.rs:260` | **`ckb run` 在 `chain_spec_hash mismatch` 或 `GenesisMismatch` 失败后死锁挂起**：`build_shared()` 返回 `Err(ExitCode::Config)` 时未调用 `broadcast_exit_signals()`，而 `run_app_inner` 无条件阻塞于 `handle_stop_rx.blocking_recv()`（打印 `Waiting for all tokio tasks to exit...` 后永久挂起无法退出） | `CFG-ST-05`, `CFG-ST-08` | 标记 `@pytest.mark.known_ckb_bug("FIND-CFG-06")`：轮询 stderr 捕获精确错误与挂起特征、确认 RPC 不可达，并在 `finally` 中可靠终止子进程零泄露 |
 | **`FIND-CFG-07`** | **运行期 Panic 替代配置错** | **P1** | `util/runtime/src/native.rs:88`、`db/src/db.rs:122` | `rpc.threads = 0`、非法 `db.options` 键与缺失/损坏 `db.options_file` 触发 Rust `panic!`（退出码 `101`）而非受控 `ExitCode::Config (65)` | `CFG-CFG-03`, `CFG-CFG-08` | 显式断言退出码 `101` 与精确 panic 诊断消息 |
 | **`FIND-CFG-08`** | **真实 CKB 路径解析 Bug** | **P2** | `util/app-config/src/app_config.rs:293-318` | **相对 `tmp_dir` 忽略 `-C <root_dir>`**：`derive_options` 对相对 `data_dir`、`db.path` 均按 `root_dir` 拼接，却对显式配置的相对 `tmp_dir` 直接调用 `mkdir(tmp_dir)`，导致其落盘于进程 `cwd` 而非 `-C` 目录 | `CFG-CFG-01` | 标记 `@pytest.mark.known_ckb_bug("FIND-CFG-08")`：断言相对 `data_dir` 锚定 `root_dir` 而相对 `tmp_dir` 落于 `cwd`，绝对 `tmp_dir` 精确生效 |
-| **`FIND-CFG-09`** | **真实 CKB `import` 无限等待与 Panic Bug** | **P1** | `util/instrument/src/import.rs:94, 174, 219-227` | ① 首行非法/截断 JSON 直接 `expect("parse first block from json")` 触发退出码 `101`；② 导入含创世块（高度 0）的异链 JSONL 或中间行失败时，`verify_callback` 报错拒绝所有块后主循环 `while get_block_hash(largest_block_number).is_none()` 永久死循环挂起；仅非创世起始区间导出可经 L111 父块缺失检查快速退出 `113` | `CFG-IN-08` | 在 `CFG-IN-08` 中分别校验首行损坏/截断退出 `101`、空文件退出 `113` 与异链区间导出退出 `113` 且保持空白目标库 `tip == 0` 零污染 |
+| **`FIND-CFG-09`** | **真实 CKB `import` 无限等待、部分落库与 Panic Bug** | **P1** | `util/instrument/src/import.rs:94, 174, 219-227` | ① 首行非法/截断 JSON 直接 `expect("parse first block from json")` 退出 `101`；② 异链全量 `#0..12` 导入在 `verify_callback` 拒收后主循环 `while get_block_hash(largest_block_number).is_none()` 静默挂起（`import` 未初始化 logger，无 `After import` 输出；`-9` 收尸重启后 `tip == 0` 零污染）；③ 同链 `#0..3` 后 `#4` 坏 JSON 致工作线程 panic `parse block from json` 却因主循环以 `largest_block_number=3` 退出而误返退出码 `0`（重启后 `tip == 3` 部分落库）；④ 同链 `#0..3` 后换入异链合法 `#4` 静默挂起并部分落库至 `tip == 3`；仅空文件与非创世异链 `#1..3` 可快退 `113` | `CFG-IN-08` | 标记 `@pytest.mark.known_ckb_bug("FIND-CFG-09")`：覆检 4 条快退路径 + 3 条限时哨兵（覆盖静默挂起 `-9` 收尸与工作线程 panic 误退 `0`），全部核验目标链 `genesis_hash` 身份与实际落库高度 |
 
 ---
 
@@ -42,24 +42,27 @@
 
 | 不变量 ID | 名称 | 参与校验对象 | 必须成立的精确数学与状态不变量（基于冻结源码与实证） |
 | --- | --- | --- | --- |
-| **`INV-CFG-01`** | **TOML 解析、必填校验与 `deny_unknown_fields` 二分守恒** | `ckb.toml` 全部 21 个配置分组 | 语法错误、缺失必填字段、类型/无符号溢出、非法枚举及 14 个严格段未知键必以 `ExitCode::Config (65)` 拒绝；6 个宽容段与 10 项遗留兼容键静默/告警放行且不影响正常启动出块；`notify_alert_timeout < 100` 依然强制拒绝 |
-| **`INV-CFG-02`** | **目录与路径锚定守恒** | `-C`、`data_dir`、`tmp_dir`、`db.path`、`tx_pool.persisted_data` | 相对路径相对 `-C` 指定的 `root_dir` 解析、绝对路径按原值解析；`db.path`、`tmp_dir` 与 `tx_pool.persisted_data` 精确创建并持久化于目标路径（区别于域 4 `NET-CFG-13` 已实证的 `network.path` 锚定行为） |
-| **`INV-CFG-03`** | **可观测性与子系统配置真状态对账守恒** | `[metrics]`、`[logger]`、`[memory_tracker]`、`[sentry]`、`[rpc]`、`[fee_estimator]`、`[network]` 横切项 | Prometheus `GET /` 的 `ckb_chain_tip` 与 `get_tip_block_number()` 严格相等、`ckb_tx_pool_entry{type="pending"}` 与 `tx_pool_info().pending` 一致、`GET /metrics` 返 `404`；`rpc.threads` 与启动日志线程数精确匹配；`logger` 开关与 `CKB_LOG` 准确反映至 stdout/文件/ANSI 码 |
-| **`INV-CFG-04`** | **CLI 初始化、元数据与离线维护确定性守恒** | `--version`、`init`、`list-hashes`、`stats`、`replay`、`migrate`、`--assume-valid-target` | `list-hashes` 输出的 `genesis` 与实跑节点 `get_block_hash("0x0")` 逐字节相等；无 `--force` 的重复 `init` 退出 `113` 且原 `ckb.toml` SHA256 不变；最新库 `migrate --check` 精确返回 `64`；`stats`/`replay` 参数与边界错误码严格对齐 `ExitCode` |
-| **`INV-CFG-05`** | **数据导出/导入闭环全状态等价守恒** | `ckb export` ↔ `ckb import` ↔ 节点 RPC 状态 | `export` 生成的 JSONL 行数严格等于 `to - from + 1`；全新同规格节点 `import` 后，`tip_number`、`tip_hash`、全高度 `get_block_hash(h)`、全部用户交易与 `get_live_cell`（`live`/`dead`）与源节点 100% 逐字段相等；损坏或异链导出 `import` 必返 `113` 且目标库保持 `tip == 0` 零污染 |
-| **`INV-CFG-06`** | **进程启停、崩溃自愈与细粒度清理隔离守恒** | `SIGTERM`、`SIGKILL`、`ckb reset-data` | `SIGTERM` 返回退出码 `0` 且完整持久化主链与 `tx_pool.persisted_data` 待确认交易；`SIGKILL`（`-9`）重启后 RocksDB 无需干预自动自愈，已落盘主链区块与 Cell 零回退、零损坏且可持续出块；`reset-data --force <flag>` 精确删除指定目标并 100% 保留其余所有子目录 |
-| **`INV-CFG-07`** | **跨版本模板兼容与链规格校验门禁守恒** | `v200`/`v210` 模板、`--skip-spec-check`、`--overwrite-spec`、`GenesisMismatch` | `v200` 与 `v210` 模板均可在 `0.210.0` 干净启动并双向 P2P 同步一致区块；非创世 spec 漂移默认报 `chain_spec_hash mismatch`、`--skip-spec-check` 临时放行不改库、`--overwrite-spec` 持久化覆写后默认启动恢复；创世漂移无论任何 flag 均被 `GenesisMismatch` 阻断 |
+| **`INV-CFG-01`** | **TOML 解析、必填校验与 `deny_unknown_fields` 二分守恒** | `ckb.toml` 全部 21 个配置分组 | 语法错误、缺失必填字段、类型/无符号溢出、非法枚举及 **16 个严格段**未知键必以 `ExitCode::Config (65)` 拒绝；**5 个宽容段**与 10 项遗留兼容键静默/告警放行且不影响正常启动出块；`notify_alert_timeout < 100` 依然强制拒绝 |
+| **`INV-CFG-02`** | **目录与路径锚定守恒** | `-C`、`data_dir`、`tmp_dir`、`db.path`、`tx_pool.persisted_data` | `data_dir`、`db.path`、绝对/相对 `tx_pool.persisted_data` 相对 `-C` 指定 `root_dir` 解析、绝对路径按原值解析并持久化于目标路径（区别于域 4 `NET-CFG-13` 已实证的 `network.path` 锚定行为；相对 `tmp_dir` 存在已知偏差 `FIND-CFG-08`：未拼接 `root_dir` 而落盘于 `cwd`） |
+| **`INV-CFG-03`** | **可观测性与子系统配置真状态对账守恒** | `[metrics]`、`[logger]`、`[memory_tracker]`、`[sentry]`、`[rpc]`、`[fee_estimator]`、`[network]` 横切项 | Prometheus `GET /` 严格返 `200` + `text/plain; version=0.0.4`，`ckb_chain_tip` 与 `get_tip_block_number()`、`ckb_tx_pool_entry{type="pending"}` 与 `tx_pool_info().pending` 动态整数精确相等（拒小数截断/重复样本/`NaN`/`Inf`），`GET /metrics` 返 `404`；`rpc.threads` 与启动日志线程数精确匹配；`logger` 开关与 `CKB_LOG` 准确反映至 stdout/文件/ANSI 码 |
+| **`INV-CFG-04`** | **CLI 初始化、元数据与离线维护确定性守恒** | `--version`、`init`、`list-hashes`、`stats`、`replay`、`migrate`、`--assume-valid-target` | `list-hashes` 输出的 `genesis` 与实跑节点 `get_block_hash("0x0")` 逐字节相等、`-b` 覆盖全部 5 条内置链且无 `null` 元素；无 `--force` 的重复 `init` 退出 `113` 且原 `ckb.toml` SHA256 不变；最新库 `migrate --check` 精确返回 `64`；`stats`/`replay` 参数、列值与边界错误码严格对齐 `ExitCode` |
+| **`INV-CFG-05`** | **数据导出/导入闭环全状态等价守恒** | `ckb export` ↔ `ckb import` ↔ 节点 RPC 状态 | `export` 生成精确文件名与精确物理行数（无空行）的完整区块 JSONL；全新同规格节点 `import` 后，`tip_number`、`tip_hash`、全高度 `get_block_hash(h)`、全部用户交易（含 `tx_status.tx_index` 与消费输入）及 `get_live_cell`（新输出 `live`、已花费输入在 `0.210.0` 返回 `unknown`）与源节点 100% 逐字段相等。**负向期望契约**：非法导入拒收且零污染；**`0.210.0` 实测现状（`FIND-CFG-09`）**：首行损坏 `101`、空文件/异链 `#1..3` `113`、全量异链 `#0..12` 挂起但 `tip == 0`、中段 `#4` 失败挂起并部分落库至 `tip == 3`（所有路径均保持目标 `genesis_hash` 不变） |
+| **`INV-CFG-06`** | **进程启停、崩溃自愈与细粒度清理隔离守恒** | `SIGTERM`、`SIGKILL`、`ckb reset-data` | `SIGTERM` 返回退出码 `0` 且完整持久化已确认主链与 `tx_pool.persisted_data` 待确认交易；`SIGKILL`（`-9`）重启后 RocksDB 无需干预自动自愈，已确认主链区块与 Cell 零回退、零损坏且可持续出块（不要求未落盘 pending 交易保留）；`reset-data --force <flag>`（含 `--rich-indexer`）执行前后全树 `(rel_path, kind, sha256)` 精确等于 `before - target_subtree`，不支持的 `--tx-pool` 退出 `2` 且零变更 |
+| **`INV-CFG-07`** | **跨版本模板兼容与链规格校验门禁守恒** | `v200`/`v210` 模板、`--skip-spec-check`、`--overwrite-spec`、`GenesisMismatch` | `v200` 与 `v210` 模板均可在 `0.210.0` 干净启动并双向 P2P 同步一致区块（含反向递增与逐高度哈希核验）；非创世 spec 漂移默认报有序 `chain_spec_hash mismatch: Config(new), storage(old)`、`--skip-spec-check` 临时放行不改库、`--overwrite-spec` 持久化覆写后默认启动恢复；创世漂移无论任何 flag 均被有序 `GenesisMismatch` 阻断 |
 
 ---
 
 ## 3. 125 项 `ckb.toml` 全量配置键覆盖追溯矩阵（125 / 125 = 100.0%）
 
-> **核验说明**：下表逐项对应 [`docs/test-design/inventory-and-domain-map.md`](../inventory-and-domain-map.md) 第 3 节全部 **115 个现役键（#1–#115）+ 10 个遗留兼容键（L1–L10）= 125 项**，精确标注每项在 5 大 RPC 域（域 1–5）与本域（`CFG-*`）的原子测试点归属；对依赖外部远端服务（Sentry 远端、PostgreSQL、Tor 守护进程、SOCKS5 代理、IGD 路由器、外网 DNS）的项标注外部依赖原因，同时均已在本地完成配置解析、非法值 fail-fast 与安全启停验证。
+> **核验说明**：下表逐项对应 [`docs/test-design/inventory-and-domain-map.md`](../inventory-and-domain-map.md) 第 3 节全部 **115 个现役键（#1–#115）+ 10 个遗留兼容键（L1–L10）= 125 项**，按三类验证层级清晰标注：
+> 1. **本地真节点行为实测**：直接在本地 CKB `0.210.0` 节点端到端验证运行时状态/RPC/磁盘产物；
+> 2. **本地解析/fail-fast/安全启停（远端能力外部待验）**：对依赖外部远端服务（Sentry 远端、PostgreSQL、Tor 守护进程、SOCKS5 代理、IGD 路由器、外网 DNS、Linux 内核 `SO_REUSEPORT`）的键，完成本地配置解析、非法值 fail-fast 与安全启停验证，并明确标注远端行为受外部依赖限制；
+> 3. **Section 级未知键门禁（独立于键级功能）**：`CFG-IN-04` 覆盖全部 21 个 Section 的 `#[serde(deny_unknown_fields)]` 二分行为（16 严格段拒启 vs 5 宽容段静默忽略），仅对无固定子键的宽容占位 Section（`[indexer]`、`[alert_signature]`）记作键级引用，不冒充单个业务键的运行时功能覆盖。
 
 | 编号 | Section.Key | 归属域 | 精确覆盖原子点 ID | 本地验证口径 / 外部依赖说明 |
 | :-: | --- | --- | --- | --- |
-| 1 | `data_dir` | `CFG` + 域 1–5 | `CFG-IN-02`, `CFG-CFG-01`, `NET-CFG-13` | 相对/绝对路径解析、缺失必填 fail-fast 与落盘位置全实测 |
-| 2 | `ancient` | 域 1 + `CFG` | `CBH-CFG-06`, `CPD-CFG-06` | 自定义路径 + Freezer 归档回读全实测 |
+| 1 | `data_dir` | 域 4 + **`CFG` 协同** | `CFG-IN-02`, `CFG-CFG-01`, `NET-CFG-13` | 相对/绝对路径解析、缺失必填 fail-fast 与落盘位置全实测 |
+| 2 | `ancient` | 域 1 | `CBH-CFG-06`, `CPD-CFG-06` | 自定义路径 + Freezer 归档回读已由域 1 全实测 |
 | 3 | `tmp_dir` | **`CFG` 补齐** | `CFG-CFG-01` | 自定义相对/绝对路径目录自动创建与解析实测 |
 | 4 | `chain.spec` | 域 1 + **`CFG` 补齐** | `CES-CFG-05`, `CES-CFG-06`, `CES-CFG-07`, `CES-CFG-08`, `CES-CFG-09`, `CFG-IN-02`, `CFG-IN-05`, `CFG-ST-05`, `CFG-ST-06`, `CFG-ST-07`, `CFG-ST-08` | 3 链规格、缺失文件、非创世/创世漂移门禁全实测 |
 | 5 | `logger.filter` | 域 5 + **`CFG` 补齐** | `SUB-CFG-10`, `SUB-CFG-11`, `CFG-CFG-07` | 日志过滤级别与 `CKB_LOG` 环境变量覆盖全实测 |
@@ -68,11 +71,11 @@
 | 8 | `logger.log_to_stdout` | 域 5 + **`CFG` 补齐** | `SUB-CFG-11`, `CFG-CFG-07` | `false` 静默 stdout vs `true` 输出全实测 |
 | 9 | `logger.emit_sentry_breadcrumbs` | **`CFG` 补齐** | `CFG-IN-03`, `CFG-CFG-06` | 本地 `true`/`false`/非法类型 fail-fast 全实测（远端 Sentry 上报依赖外部 Sentry 服务） |
 | 10 | `logger.extra` | 域 5 + **`CFG` 补齐** | `SUB-CFG-11`, `CFG-CFG-07` | 静态 `[logger.extra.<name>]` 独立日志文件生成与过滤实测 |
-| 11 | `sentry.dsn` | **`CFG` 补齐** | `CFG-IN-04`, `CFG-CFG-06` | 空串/本地不可达合法 DSN/畸形 DSN 降级与安全启停实测（远端上报依赖外部 Sentry 服务） |
-| 12 | `sentry.org_ident` | **`CFG` 补齐** | `CFG-IN-04`, `CFG-CFG-06` | 配置解析与本地安全启停实测（远端标签依赖外部 Sentry 服务） |
-| 13 | `sentry.org_contact` | **`CFG` 补齐** | `CFG-IN-04`, `CFG-CFG-06` | 配置解析与本地安全启停实测（远端附加信息依赖外部 Sentry 服务） |
-| 14 | `metrics.exporter` | **`CFG` 补齐** | `CFG-IN-04`, `CFG-OUT-10`, `CFG-CFG-04` | 本地随机端口 Prometheus `GET /` 真实指标对账、`GET /metrics` 404、省略关闭与非法名称/地址 fail-fast 全实测 |
-| 15 | `memory_tracker.interval` | **`CFG` 补齐** | `CFG-IN-03`, `CFG-IN-04`, `CFG-CFG-05` | `0`/`1` 真节点启停与平台日志实测（`FIND-CFG-05`）+ 非法类型 fail-fast |
+| 11 | `sentry.dsn` | **`CFG` 补齐** | `CFG-CFG-06` | 本地空串/不可达合法 DSN/畸形 DSN 降级与安全启停实测（远端上报外部待验） |
+| 12 | `sentry.org_ident` | **`CFG` 补齐** | `CFG-CFG-06` | 本地配置解析与安全启停实测（远端标签外部待验） |
+| 13 | `sentry.org_contact` | **`CFG` 补齐** | `CFG-CFG-06` | 本地配置解析与安全启停实测（远端附加信息外部待验） |
+| 14 | `metrics.exporter` | **`CFG` 补齐** | `CFG-OUT-10`, `CFG-CFG-04` | 本地随机端口 Prometheus `GET /` 真实指标对账、`GET /metrics` 404、省略关闭与非法名称/地址 fail-fast 全实测 |
+| 15 | `memory_tracker.interval` | **`CFG` 补齐** | `CFG-IN-03`, `CFG-CFG-05` | `0`/`1` 真节点启停与平台日志实测（`FIND-CFG-05`）+ 非法类型 fail-fast |
 | 16 | `db.path` | **`CFG` 补齐** | `CFG-CFG-02` | 自定义相对/绝对 RocksDB 路径创建与重启恢复实测 |
 | 17 | `db.cache_size` | **`CFG` 补齐** | `CFG-IN-03`, `CFG-SC-01` | `0`（8MB 回退）与小值读写持久化 + 非法类型 fail-fast 全实测 |
 | 18 | `db.options` | **`CFG` 补齐** | `CFG-CFG-03` | 合法 RocksDB option 启动 vs 非法 option 触发 `FIND-CFG-07` fail-fast 全实测 |
@@ -84,7 +87,7 @@
 | 24 | `store.block_uncles_cache_size` | 域 1 | `CBH-CFG-08`, `CPD-CFG-07` | 缓存配置一致性已由域 1 全实测 |
 | 25 | `store.block_extensions_cache_size` | 域 1 | `CBH-CFG-08` | 缓存配置一致性已由域 1 全实测 |
 | 26 | `store.freezer_enable` | 域 1 + 域 2 | `CBH-CFG-04`, `CBH-CFG-05`, `CBH-CFG-06`, `CES-CFG-10`, `CMM-CFG-11`, `CPD-CFG-06`, `GT-CFG-13` | Freezer 归档、侧链清除、`verbosity=0` 缺陷哨兵与 `truncate` 已全实测 |
-| L1 | `store.cellbase_cache_size` | **`CFG` 补齐** | `CFG-IN-04`, `CFG-CFG-11` | 遗留键兼容加载、`deprecated since v0.100.0` 告警与正常出块全实测 |
+| L1 | `store.cellbase_cache_size` | **`CFG` 补齐** | `CFG-CFG-11` | 遗留键兼容加载、`deprecated since v0.100.0` 告警与正常出块全实测 |
 | 27 | `network.whitelist_only` | 域 4 | `NET-CFG-05` | 双节点非白名单拒连与白名单放行已由域 4 全实测 |
 | 28 | `network.max_peers` | 域 4 | `NET-CFG-03`, `NET-CFG-05`, `NET-CFG-12` | 入站配额与超限拒连已由域 4 全实测 |
 | 29 | `network.max_outbound_peers` | 域 4 | `NET-CFG-03`, `NET-CFG-04`, `NET-CFG-05`, `NET-CFG-12` | 出站配额与 `BlockRelayOnly` 协同已由域 4 全实测 |
@@ -112,7 +115,7 @@
 | 51 | `network.sync.header_map.backend_close_threshold` | 域 4 | `NET-CFG-14` | `header_map` 参数解析与同步已由域 4 全实测 |
 | 52 | `network.sync.header_map.memory_limit` | 域 4 | `NET-CFG-14` | 合法 `ByteUnit` 与非法单位拒启已由域 4 全实测 |
 | 53 | `network.proxy.proxy_url` | 域 4 | `NET-CFG-16` | 合法/非法 URL 容错边界已由域 4 实测（真实代理转发依赖外部 SOCKS5 服务） |
-| 54 | `network.proxy.proxy_random_auth` | **`CFG` 补齐** | `CFG-IN-03`, `CFG-IN-04`, `CFG-CFG-10` | `true`/`false` 本地解析启动与非布尔 fail-fast 全实测（实际鉴权头依赖外部 SOCKS5 代理） |
+| 54 | `network.proxy.proxy_random_auth` | **`CFG` 补齐** | `CFG-IN-03`, `CFG-CFG-10` | `true`/`false` 本地解析启动与非布尔 fail-fast 实测（实际鉴权头依赖外部 SOCKS5 代理，外部待验） |
 | 55 | `network.onion.listen_on_onion` | 域 4 + `CFG` | `NET-CFG-16`, `CFG-CFG-10` | 本地开关与无 Tor 容错降级已实测（真实隐藏服务依赖外部 Tor ControlPort） |
 | 56 | `network.onion.onion_server` | 域 4 | `NET-CFG-16` | 本地配置解析容错已由域 4 实测（真实隐藏服务依赖外部 Tor） |
 | 57 | `network.onion.p2p_listen_address` | 域 4 | `NET-CFG-16` | 端口 0 优雅降级与本地解析已由域 4 实测 |
@@ -120,7 +123,7 @@
 | 59 | `network.onion.tor_controller` | 域 4 | `NET-CFG-16` | 控制器地址配置解析与无 Tor 降级已由域 4 实测 |
 | 60 | `network.onion.tor_password` | **`CFG` 补齐** | `CFG-CFG-10` | 控制口令配置解析与安全启停全实测（真实认证依赖外部 Tor ControlPort） |
 | 61 | `network.onion.onion_external_port` | **`CFG` 补齐** | `CFG-IN-03`, `CFG-CFG-10` | 合法端口解析启停与 `u16` 溢出（`70000`）fail-fast 全实测 |
-| 62 | `rpc.listen_address` | 域 1/2/4/5 + **`CFG` 补齐** | `CBH-CFG-11`, `SUB-CFG-02`, `CFG-IN-02`, `CFG-CFG-08` | 必填校验、非法地址与端口占用 fail-fast 全实测 |
+| 62 | `rpc.listen_address` | 域 1/5 + **`CFG` 协同** | `CFG-IN-02`, `CFG-CFG-08`, `CBH-CFG-11`, `SUB-CFG-02` | 主由 `CFG-IN-02`/`CFG-CFG-08` 完成必填校验、非法端口与占用 fail-fast 全实测；域 1/5 辅助覆盖监听联动 |
 | 63 | `rpc.tcp_listen_address` | 域 1/2/5 | `CBH-CFG-11`, `SUB-CFG-03`, `SUB-CFG-04`, `SUB-CFG-05` | TCP 开关、单通道启用与端口冲突降级已由域 5 全实测 |
 | 64 | `rpc.ws_listen_address` | 域 1/2/5 | `CBH-CFG-11`, `SUB-CFG-02`, `SUB-CFG-04`, `SUB-CFG-05` | WS 开关、单通道启用与端口冲突降级已由域 5 全实测 |
 | 65 | `rpc.max_request_body_size` | 域 1 + 域 2 | `CBH-CFG-11`, `CMM-CFG-10`, `STX-CFG-05` | 配置解析与 axum 2 MiB 实际体长上限已由域 1/2 全实测 |
@@ -139,7 +142,7 @@
 | 78 | `tx_pool.max_ancestors_count` | 域 2 | `STX-CFG-09` | `max(1000, cfg)` 下界抬升与祖先链上限已由域 2 全实测 |
 | 79 | `tx_pool.keep_rejected_tx_hashes_days` | 域 2 | `GT-CFG-10` | 拒绝记录保留天数与下限钳制已由域 2 全实测 |
 | 80 | `tx_pool.keep_rejected_tx_hashes_count` | 域 2 | `GT-CFG-09` | 拒绝记录容量缩容边界已由域 2 全实测 |
-| 81 | `tx_pool.persisted_data` | 域 2 + **`CFG` 补齐** | `CFG-ST-02`, `CFG-ST-10` | 默认路径与自定义路径 `SIGTERM` 优雅持久化 + 原地重启恢复 pending 交易全实测 |
+| 81 | `tx_pool.persisted_data` | **`CFG` 补齐** | `CFG-ST-02`, `CFG-ST-10` | 默认路径与自定义绝对/相对路径 `SIGTERM` 优雅持久化 + 原地重启恢复 pending 交易全实测 |
 | 82 | `tx_pool.recent_reject` | 域 2 | `GT-CFG-06`, `GT-CFG-09`, `GT-CFG-10`, `STX-CFG-10` | 拒绝库持久化与自定义路径已由域 2 全实测 |
 | 83 | `tx_pool.expiry_hours` | 域 2 | `GT-CFG-08`, `TPQ-CFG-07` | 过期边界与配置解析已由域 2 全实测 |
 | L2 | `tx_pool.max_mem_size` | **`CFG` 补齐** | `CFG-CFG-12` | 遗留静默丢弃键兼容加载与正常出块全实测 |
@@ -157,7 +160,7 @@
 | 91 | `block_assembler.notify_scripts` | 域 1 | `CMM-CFG-05` | 外部回调脚本触发已由域 1 全实测 |
 | 92 | `block_assembler.notify_timeout_millis` | 域 1 | `CMM-CFG-05` | 慢 HTTP 回调超时控制已由域 1 全实测 |
 | 93 | `block_assembler.notify_auth_token` | 域 1 | `CMM-CFG-05` | Bearer 鉴权与首尾空白拒启已由域 1 全实测 |
-| 94 | `fee_estimator.algorithm` | **`CFG` 补齐** | `CFG-IN-03`, `CFG-IN-04`, `CFG-CFG-09` | `ConfirmationFraction`/`WeightUnitsFlow`/`None` 三态启停与 `estimate_fee_rate` 联动 + 非法枚举 fail-fast 全实测 |
+| 94 | `fee_estimator.algorithm` | **`CFG` 补齐** | `CFG-IN-03`, `CFG-CFG-09` | `ConfirmationFraction`/`WeightUnitsFlow`/`None` 三态启停与 `estimate_fee_rate` 联动 + 非法枚举 fail-fast 全实测 |
 | 95 | `notify.new_block_notify_script` | 域 1 + 域 5 | `CMM-CFG-12`, `SUB-CFG-09` | 新块脚本回调入参已由域 1/5 全实测 |
 | 96 | `notify.notify_tx_timeout` | 域 5 | `SUB-CFG-08` | `99` 拒启 / `100` 下界已由域 5 全实测 |
 | 97 | `notify.script_timeout` | 域 5 | `SUB-CFG-09` | `99` 拒启 / `100` 下界与脚本超时已由域 5 全实测 |
@@ -188,10 +191,10 @@
 
 | 归属分类 | 键数量 | 占比 | 说明 |
 | --- | :-: | :-: | --- |
-| 域 1–5 原已覆盖（无需重复） | 84 | 67.2% | 含 `chain`/`store`/`tx_pool`/`block_assembler`/`network`/`indexer_v2`/`rpc`/`notify` 主业务键 |
-| 本域 `CFG-*` 新补齐（原未覆盖） | 25 | 20.0% | `tmp_dir`、`logger.emit_sentry_breadcrumbs`、`sentry.*`(3)、`metrics.exporter`、`memory_tracker.interval`、`db.{cache_size,options,options_file}`、`store.cellbase_cache_size`、`network.reuse_port_on_linux`、`network.proxy.proxy_random_auth`、`network.onion.{onion_private_key_path,tor_password,onion_external_port}`、`rpc.threads`、`tx_pool.{max_mem_size,max_verify_cache_size,max_conflict_cache_size,max_committed_txs_hash_cache_size}`、`fee_estimator.algorithm`、`notify.{network_alert_notify_script,notify_alert_timeout}`、`[alert_signature]` |
-| 域 1–5 与 `CFG-*` 协同加固（补齐路径/边界/持久化盲区） | 16 | 12.8% | `data_dir`、`chain.spec`、`logger.{filter,color,log_to_file,log_to_stdout,extra}`、`db.path`、`network.onion.listen_on_onion`、`rpc.{listen_address,modules}`、`tx_pool.{persisted_data,max_cycles}`、`block_assembler.args`、`[indexer]` 等 |
-| **125 键全量覆盖闭环** | **125 / 125** | **100.0%** | **零遗漏；所有外部服务依赖键均已完成本地解析/fail-fast/安全启停验证** |
+| 域 1–5 原已覆盖（无需重复） | 85 | 68.0% | 含 `ancient`、`store`、`network`、`rpc`、`tx_pool`、`block_assembler`、`notify`、`indexer_v2` 主业务键（表中仅引用域 1–5 原子点） |
+| 本域 `CFG-*` 新补齐（原未覆盖） | 28 | 22.4% | `tmp_dir`、`logger.emit_sentry_breadcrumbs`、`sentry.*`(3)、`metrics.exporter`、`memory_tracker.interval`、`db.{path,cache_size,options,options_file}`、`store.cellbase_cache_size`、`network.reuse_port_on_linux`、`network.proxy.proxy_random_auth`、`network.onion.{onion_private_key_path,tor_password,onion_external_port}`、`rpc.threads`、`tx_pool.persisted_data`、`tx_pool.{max_mem_size,max_cycles,max_verify_cache_size,max_conflict_cache_size,max_committed_txs_hash_cache_size}`、`fee_estimator.algorithm`、`notify.{network_alert_notify_script,notify_alert_timeout}`、`[alert_signature]`（表中仅引用 `CFG-*` 原子点） |
+| 域 1–5 与 `CFG-*` 协同加固（补齐路径/边界/持久化盲区） | 12 | 9.6% | `data_dir`、`chain.spec`、`logger.{filter,color,log_to_file,log_to_stdout,extra}`、`network.onion.listen_on_onion`、`rpc.{listen_address,modules}`、`block_assembler.args`、`[indexer]`（表中同时引用域 1–5 与 `CFG-*` 原子点） |
+| **125 键全量覆盖闭环** | **125 / 125** | **100.0%** | **零遗漏（`85 + 28 + 12 = 125`）；外部服务依赖键均已完成本地解析/fail-fast/安全启停验证并单列标注远端待验** |
 
 ---
 
@@ -199,17 +202,17 @@
 
 | 场景组 | 落地文件 | 共享夹具与进程安全策略 | 覆盖原子点 | 数量 | 分级分布 |
 | --- | --- | --- | --- | :-: | --- |
-| **`FG-CFG-01`**<br>Layer 1 `ckb.toml` 配置矩阵与 Fail-Fast | `test_cases/config_v2/test_ckb_toml_config_matrix.py` | `ConfigTestEnv`（按用例 `tmp_path` 隔离 + 动态空闲端口 + `try/finally BaseException` 强杀回收 + 零裸 `time.sleep()`） | `CFG-IN-01` ~ `CFG-IN-05`、`CFG-OUT-10`、`CFG-SC-01`、`CFG-SC-02`、`CFG-ST-10`、`CFG-CFG-01` ~ `CFG-CFG-14` | **23** | `L0 (12)` + `L1 (10)` + `L2 (1)` |
-| **`FG-CFG-02`**<br>CLI 生命周期、导出导入、崩溃自愈与跨版本兼容 | `test_cases/config_v2/test_cli_lifecycle_and_compat.py` | 独立轻量 `ConfigNodeRunner` + 预置源链模块级只读模板（复用于 `export`/`stats`/`replay`/`migrate`）+ 独立破坏性沙箱（`reset-data`/`SIGTERM`/`SIGKILL`/spec 漂移/`v200`↔`v210`） | `CFG-IN-06` ~ `CFG-IN-10`、`CFG-OUT-01` ~ `CFG-OUT-09`、`CFG-SC-03`、`CFG-SC-04`、`CFG-ST-01` ~ `CFG-ST-09` | **25** | `L0 (5)` + `L1 (17)` + `L2 (3)` |
+| **`FG-CFG-01`**<br>Layer 1 `ckb.toml` 配置矩阵与 Fail-Fast | `test_cases/config_v2/test_ckb_toml_config_matrix.py` | `ConfigNodeFactory` + `ManagedConfigNode`（按用例 `tmp_path` + 独占 `TMPDIR` 隔离 + 动态空闲端口 + `AddrInUse` 有界重试 + `BaseException` 严格收尸 + 零裸 `time.sleep()`） | `CFG-IN-01` ~ `CFG-IN-05`、`CFG-OUT-10`、`CFG-SC-01`、`CFG-SC-02`、`CFG-ST-10`、`CFG-CFG-01` ~ `CFG-CFG-14` | **23** | `L0 (11)` + `L1 (11)` + `L2 (1)` |
+| **`FG-CFG-02`**<br>CLI 生命周期、导出导入、崩溃自愈与跨版本兼容 | `test_cases/config_v2/test_cli_lifecycle_and_compat.py` | `ConfigNodeFactory` + `ManagedConfigNode` + 预置源链模块级只读模板（复用于 `export`/`stats`/`replay`/`migrate`）+ 独立破坏性沙箱（`reset-data`/`SIGTERM`/`SIGKILL`/spec 漂移/`v200`↔`v210`） | `CFG-IN-06` ~ `CFG-IN-10`、`CFG-OUT-01` ~ `CFG-OUT-09`、`CFG-SC-03`、`CFG-SC-04`、`CFG-ST-01` ~ `CFG-ST-09` | **25** | `L0 (6)` + `L1 (16)` + `L2 (3)` |
 
-> **双向精确校验**：`23 (FG-CFG-01) + 25 (FG-CFG-02) = 48`；`L0: 12 + 5 = 17`，`L1: 10 + 17 = 27`，`L2: 1 + 3 = 4`。
+> **双向精确校验**：`23 (FG-CFG-01) + 25 (FG-CFG-02) = 48`；`L0: 11 + 6 = 17`，`L1: 11 + 16 = 27`，`L2: 1 + 3 = 4`。
 
 ---
 
 ## 5. 复用断言器 `framework/config_asserter.py` 与夹具 `test_cases/config_v2/conftest.py`
 
-- `framework/config_asserter.py`：提供 Prometheus 文本解析与真状态对账器（`parse_prometheus_metrics`、`assert_prometheus_matches_node`）、`ckb list-hashes` / `ckb stats` / `ckb export` JSONL 强结构断言器，以及跨节点/跨重启全状态逐字段对账器（`capture_chain_snapshot`、`assert_chain_snapshots_equal`），严格遵守 `.pylintrc`（`max-args=5`、`max-line-length=100`）。
-- `test_cases/config_v2/conftest.py`：提供 `resolve_ckb_binary()`（仅经 `CKB_BIN_PATH` 环境变量或默认回退解析，严禁硬编码本地绝对路径）、`run_ckb_cli()`、`ManagedConfigNode`（支持 `SIGTERM`/`SIGKILL`/自定义 CLI 参数/hang 死锁安全探针与 `BaseException` 绝对回收）、以及零裸 `time.sleep()` 的 `wait_until()` 单调截止时间轮询器。
+- `framework/config_asserter.py`：提供 Prometheus 文本解析与 HTTP 200/`Content-Type` 精确整数对账器（`parse_prometheus_metrics`、`assert_prometheus_http_matches_node`）、`ckb list-hashes` / `ckb stats` / `ckb replay` / `ckb export` JSONL 强结构断言器（含精确文件名、物理行数与完整块对账），以及跨节点/跨重启全状态逐字段对账器（`capture_chain_snapshot`、`assert_chain_snapshots_equal`，覆盖 `tx_index` 与 `get_live_cell`），严格遵守 `.pylintrc`（`max-args=5`、`max-line-length=100`）。
+- `test_cases/config_v2/conftest.py`：提供 `resolve_ckb_binary()`（仅经 `CKB_BIN_PATH` 环境变量或默认回退解析，严禁硬编码本地绝对路径）、`run_ckb_cli()`、`run_ckb_cli_bounded()`、`rpc_call()`（显式单次 HTTP 超时）、`ConfigNodeFactory` 与 `ManagedConfigNode`（独占 `TMPDIR`、`127.0.0.1` P2P 绑定、正常启动动态端口 `AddrInUse` 重试、`SIGTERM`/`SIGKILL`/挂起死锁实测探针、全过程追踪列表与 `wait()` 后置清空的 `BaseException` 绝对回收），以及零裸 `time.sleep()` 的 `wait_until()` 单调截止时间轮询器。
 
 ---
 
@@ -218,18 +221,20 @@
 > **验收归属**：`gpBlockchain/ckb-py-integration-test#128`（`[F.1][Analysis+Impl]`，目标分支 `rewrite/blackbox-v2`）
 > **实测 CKB 节点版本**：`ckb 0.210.0 (2488774-dirty 2026-11-05)`（经 `CKB_BIN_PATH` 环境变量注入，零本机路径硬编码）
 
-### 6.1 分级真节点实跑与复跑稳定性结果
+### 6.1 分级真节点实跑与连续 3 轮全量复跑稳定性结果
 
 | 验收套件 / 门禁 | 实跑 pytest 命令（均经 `CKB_BIN_PATH` 注入） | 用例通过数 | 覆盖原子点（占比） | 实测耗时 | 结论 |
 | --- | --- | :---: | :---: | :---: | :-: |
-| **L0 Smoke 门禁** | `pytest -o addopts="" -m "domain_config and l0_smoke" -v --durations=10 test_cases/config_v2/` | **36 passed**（27 deselected，0 skipped） | **17 / 48**（35.4%） | **14.57s** | 通过 |
-| **L0 + L1 Core 门禁** | `pytest -o addopts="" -m "domain_config and (l0_smoke or l1_core)" -v --durations=10 test_cases/config_v2/` | **59 passed**（4 deselected，0 skipped） | **44 / 48**（91.7%） | **58.82s** | 通过 |
-| **全量 L0 + L1 + L2** | `pytest -o addopts="" -v --durations=15 test_cases/config_v2/` | **63 passed**（0 skipped，0 xfailed） | **48 / 48**（100.0%） | **68.21s** | 通过 |
-| **关键路径 Flake 复跑** | 复跑 Prometheus metrics、`export`/`import`、`SIGTERM`、`SIGKILL`、`v200`↔`v210` 同步 5 项核心用例 | **5 passed**（0 skipped） | 核心有状态链路 | **12.46s** | 0 Flake |
+| **L0 Smoke 门禁** | `pytest -o addopts="" -m "domain_config and l0_smoke" -v --durations=5 test_cases/config_v2/` | **36 passed**（27 deselected，0 skipped） | **17 / 48**（35.4%） | **14.48s** | 通过 |
+| **L0 + L1 Core 门禁** | `pytest -o addopts="" -m "domain_config and (l0_smoke or l1_core)" -v --durations=5 test_cases/config_v2/` | **59 passed**（4 deselected，0 skipped） | **44 / 48**（91.7%） | **115.95s** | 通过 |
+| **连续全量第 1 轮（L0+L1+L2）** | `pytest -o addopts="" -v --durations=10 test_cases/config_v2/` | **63 passed**（0 skipped，0 xfailed） | **48 / 48**（100.0%） | **95.63s** | 通过 |
+| **连续全量第 2 轮（L0+L1+L2）** | `pytest -o addopts="" -v --durations=10 test_cases/config_v2/` | **63 passed**（0 skipped，0 xfailed） | **48 / 48**（100.0%） | **92.73s** | 通过 |
+| **连续全量第 3 轮（L0+L1+L2）** | `pytest -o addopts="" -v --durations=10 test_cases/config_v2/` | **63 passed**（0 skipped，0 xfailed） | **48 / 48**（100.0%） | **92.37s** | 0 Flake |
+| **框架基础门禁回归** | `pytest -o addopts="" -v test_cases/rpc/test_framework_foundation.py` | **35 passed**（0 skipped） | 框架/矩阵脚本基线 | **19.13s** | 通过 |
 
 ### 6.2 全质量门禁核验汇总
 
 - **`scripts/check_test_design_matrix.py --strict`**：退出码 `0`，全仓 **`919 / 919 (100.0%)`** 原子点覆盖（原有 871 + 新增 48 个 `CFG-*`），`0 errors`、`0 warnings`；
-- **125 键 `ckb.toml` 全量覆盖闭环**：**`125 / 125 (100.0%)`** 明确归属（84 域 1–5 原覆盖 + 25 本域新补齐 + 16 协同加固）；
+- **125 键 `ckb.toml` 全量覆盖闭环**：**`125 / 125 (100.0%)`** 明确归属（85 域 1–5 原覆盖 + 28 本域新补齐 + 12 协同加固）；
 - **代码格式与静态分析**：`black --check` 全部 6 个文件 unchanged；`pylint --rcfile=.pylintrc --disable=bad-plugin-value` 评分 **`10.00/10`**；
-- **Diff 与环境清洁**：`git diff --check origin/rewrite/blackbox-v2...HEAD` 退出码 `0`；零裸 `time.sleep()`；零本机绝对路径硬编码；零 `._*` AppleDouble 文件；本工作区零残留 `ckb` 进程。
+- **Diff 与环境清洁**：`git diff --check origin/rewrite/blackbox-v2...HEAD` 退出码 `0`；连续 3 轮全量零端口冲突、零 wait 超时、零临时目录泄漏；零裸 `time.sleep()`；零本机绝对路径硬编码；零 `._*` AppleDouble 文件；本工作区零残留 `ckb` 进程。
