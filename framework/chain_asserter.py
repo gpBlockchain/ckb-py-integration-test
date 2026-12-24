@@ -548,6 +548,7 @@ def assert_header_schema(
     header: Any,
     require_hash: bool = True,
     expected_hash: Optional[str] = None,
+    verify_hash: bool = False,
 ) -> Dict[str, Any]:
     """Validate CKB `Header` (11 keys) or `HeaderView` (12 keys) strictly."""
     assert isinstance(header, dict), f"Header must be dict: {header!r}"
@@ -572,6 +573,13 @@ def assert_header_schema(
     for h_field in h_fields:
         assert_wire_h256(header[h_field], f"header.{h_field}")
     assert_wire_uint128(header["nonce"], "header.nonce")
+    if verify_hash:
+        assert require_hash, "verify_hash requires require_hash=True"
+        recomputed = calc_header_hash(header)
+        assert header["hash"] == recomputed, (
+            f"HeaderView Molecule Blake2b digest mismatch: "
+            f"reported={header['hash']} != recomputed={recomputed}"
+        )
     if expected_hash is not None:
         assert require_hash, "expected_hash requires require_hash=True"
         assert (
@@ -581,10 +589,17 @@ def assert_header_schema(
 
 
 def assert_header_view_schema(
-    header: Any, expected_hash: Optional[str] = None
+    header: Any,
+    expected_hash: Optional[str] = None,
+    verify_hash: bool = False,
 ) -> Dict[str, Any]:
     """Validate CKB `HeaderView` exact 12 keys and strict wire encodings."""
-    return assert_header_schema(header, require_hash=True, expected_hash=expected_hash)
+    return assert_header_schema(
+        header,
+        require_hash=True,
+        expected_hash=expected_hash,
+        verify_hash=verify_hash,
+    )
 
 
 def assert_uncle_block_view_schema(uncle: Any) -> Dict[str, Any]:
@@ -602,7 +617,9 @@ def assert_uncle_block_view_schema(uncle: Any) -> Dict[str, Any]:
 
 
 def assert_block_view_schema(
-    block: Any, expected_hash: Optional[str] = None
+    block: Any,
+    expected_hash: Optional[str] = None,
+    verify_header_hash: bool = True,
 ) -> Dict[str, Any]:
     """Validate `BlockView` (4 keys without extension, or 5 keys with extension)."""
     assert isinstance(block, dict), f"BlockView must be dict: {block!r}"
@@ -611,7 +628,11 @@ def assert_block_view_schema(
         BLOCK_VIEW_BASE_KEYS,
         BLOCK_VIEW_V1_KEYS,
     ), f"BlockView keys mismatch: {sorted(keys)}"
-    assert_header_view_schema(block["header"], expected_hash=expected_hash)
+    assert_header_view_schema(
+        block["header"],
+        expected_hash=expected_hash,
+        verify_hash=verify_header_hash,
+    )
     assert isinstance(block["uncles"], list), "block.uncles must be list"
     for uncle in block["uncles"]:
         assert_uncle_block_view_schema(uncle)

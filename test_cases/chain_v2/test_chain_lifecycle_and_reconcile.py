@@ -559,7 +559,14 @@ def _assert_header_rejection_cases(
     # CMM-IN-12(b)(c): unknown parent (orphan) & compact number="0x0" blocks
     orphan = deepcopy(base_blk)
     orphan["header"]["parent_hash"] = UNKNOWN_H256
-    _assert_submit_err(client, orphan, r"UnknownParent")
+    _assert_submit_err(
+        client,
+        orphan,
+        (
+            rf"Block\(UnknownParent\(UnknownParentError\("
+            rf"parent_hash: Byte32\({re.escape(UNKNOWN_H256)}\)"
+        ),
+    )
 
     compact_gen = deepcopy(base_blk)
     compact_gen["header"] = deepcopy(
@@ -567,34 +574,54 @@ def _assert_header_rejection_cases(
     )
     compact_gen["transactions"][0]["inputs"][0]["since"] = "0x0"
     compact_gen["extension"] = None
-    _assert_submit_err(client, compact_gen, r"UnknownParent|Number|Genesis")
+    zero_parent_re = (
+        rf"Block\(UnknownParent\(UnknownParentError\(parent_hash: "
+        rf"Byte32\({re.escape(ZERO_H256)}\)"
+    )
+    _assert_submit_err(client, compact_gen, zero_parent_re)
     compact_gen["header"]["nonce"] = "0x99"
-    _assert_submit_err(client, compact_gen, r"UnknownParent|Number|Genesis")
+    _assert_submit_err(client, compact_gen, zero_parent_re)
 
     # CMM-IN-13(a)-(e): number, epoch malformed/non-continuous, timestamp too old/new
-    ep_num, ep_idx, ep_len = unpack_epoch_number_with_fraction(
-        int(base_tpl["epoch"], 16)
-    )
+    epoch_parts = unpack_epoch_number_with_fraction(int(base_tpl["epoch"], 16))
+    prev_ts = max(0, med_ts - 1)
     bad_headers = (
-        ({"number": hex(tip_num + 2)}, r"Number"),
-        ({"number": hex(tip_num)}, r"Number"),
-        ({"epoch": "0x1"}, r"Epoch"),
-        ({"epoch": "0x20002000001"}, r"Epoch"),
+        (
+            {"number": hex(tip_num + 2)},
+            rf"Header\(Number\(NumberError\(expected: {tip_num + 1}, actual: {tip_num + 2}\)\)\)",
+        ),
+        (
+            {"number": hex(tip_num)},
+            rf"Header\(Number\(NumberError\(expected: {tip_num + 1}, actual: {tip_num}\)\)\)",
+        ),
+        ({"epoch": "0x1"}, r"Header\(Epoch\(Malformed\(value: 1\(0/0\)\)\)\)"),
+        (
+            {"epoch": "0x20002000001"},
+            r"Header\(Epoch\(Malformed\(value: 1\(2/2\)\)\)\)",
+        ),
         (
             {
                 "epoch": hex(
                     pack_epoch_number_with_fraction(
-                        ep_num, (ep_idx + 2) % ep_len, ep_len
+                        epoch_parts[0],
+                        (epoch_parts[1] + 2) % epoch_parts[2],
+                        epoch_parts[2],
                     )
                 )
             },
-            r"Epoch",
+            r"Header\(Epoch\(NonContinuous\(",
         ),
-        ({"timestamp": hex(med_ts)}, r"BlockTimeTooOld|Timestamp"),
-        ({"timestamp": hex(max(0, med_ts - 1))}, r"BlockTimeTooOld|Timestamp"),
+        (
+            {"timestamp": hex(med_ts)},
+            rf"Header\(Timestamp\(BlockTimeTooOld\(min: {med_ts}, actual: {med_ts}\)\)\)",
+        ),
+        (
+            {"timestamp": hex(prev_ts)},
+            rf"Header\(Timestamp\(BlockTimeTooOld\(min: {med_ts}, actual: {prev_ts}\)\)\)",
+        ),
         (
             {"timestamp": hex(int(time.time() * 1000) + 25_000)},
-            r"BlockTimeTooNew|Timestamp",
+            r"Header\(Timestamp\(BlockTimeTooNew\(",
         ),
     )
     for patches, reason_re in bad_headers:
@@ -613,28 +640,26 @@ def _assert_cellbase_field_rejections(
     two_out = deepcopy(base_blk)
     two_out["transactions"][0]["outputs"].append(deepcopy(cb_tx["outputs"][0]))
     two_out["transactions"][0]["outputs_data"].append("0x")
-    _assert_submit_err(client, two_out, r"Cellbase\(InvalidOutputQuantity\)")
+    _assert_submit_err(client, two_out, r"Block\(Cellbase\(InvalidOutputQuantity\)\)")
 
     len_mis = deepcopy(base_blk)
     len_mis["transactions"][0]["outputs_data"] = []
-    _assert_submit_err(
-        client, len_mis, r"Cellbase\(InvalidOutputQuantity\)|OutputsDataLengthMismatch"
-    )
+    _assert_submit_err(client, len_mis, r"Block\(Cellbase\(InvalidOutputQuantity\)\)")
 
     nonempty_data = deepcopy(base_blk)
     nonempty_data["transactions"][0]["outputs_data"] = ["0x01"]
-    _assert_submit_err(client, nonempty_data, r"Cellbase\(InvalidOutputData\)")
+    _assert_submit_err(client, nonempty_data, r"Block\(Cellbase\(InvalidOutputData\)\)")
 
     with_type = deepcopy(base_blk)
     with_type["transactions"][0]["outputs"][0]["type"] = dict(cb_lock)
-    _assert_submit_err(client, with_type, r"Cellbase\(InvalidTypeScript\)")
+    _assert_submit_err(client, with_type, r"Block\(Cellbase\(InvalidTypeScript\)\)")
 
     for bad_wits, reason_re in (
-        ([], r"Cellbase\(InvalidQuantity\)"),
-        (["0xdeadbeef"], r"Cellbase\(InvalidWitness\)"),
+        ([], r"Block\(Cellbase\(InvalidQuantity\)\)"),
+        (["0xdeadbeef"], r"Block\(Cellbase\(InvalidWitness\)\)"),
         (
             [_build_bad_hash_type_cellbase_witness(cb_lock)],
-            r"Cellbase\(InvalidWitness\)",
+            r"Block\(Cellbase\(InvalidWitness\)\)",
         ),
     ):
         bad_w = deepcopy(base_blk)
@@ -645,7 +670,7 @@ def _assert_cellbase_field_rejections(
     bad_since["transactions"][0]["inputs"][0]["since"] = hex(
         int(base_blk["header"]["number"], 16) + 1
     )
-    _assert_submit_err(client, bad_since, r"Cellbase\(InvalidInput\)")
+    _assert_submit_err(client, bad_since, r"Block\(Cellbase\(InvalidInput\)\)")
 
 
 def _assert_block_verifier_rejections(
@@ -661,13 +686,13 @@ def _assert_block_verifier_rejections(
     cb_tx = base_blk["transactions"][0]
 
     for bad_txs, reason_re in (
-        ([], r"Cellbase\(InvalidQuantity\)"),
+        ([], r"Block\(Cellbase\(InvalidQuantity\)\)"),
         (
             [cb_tx, {**deepcopy(cb_tx), "witnesses": ["0x"]}],
-            r"Cellbase\(InvalidQuantity\)",
+            r"Block\(Cellbase\(InvalidQuantity\)\)",
         ),
-        ([sample_tx, cb_tx], r"Cellbase\(InvalidPosition\)"),
-        ([cb_tx, sample_tx, sample_tx], r"Duplicate|Commit"),
+        ([sample_tx, cb_tx], r"Block\(Cellbase\(InvalidPosition\)\)"),
+        ([cb_tx, sample_tx, sample_tx], r"Block\(CommitTransactionDuplicate\("),
     ):
         mut = deepcopy(base_blk)
         mut["transactions"] = bad_txs
@@ -676,7 +701,7 @@ def _assert_block_verifier_rejections(
     dup_prop = deepcopy(base_blk)
     pid = proposal_short_id(calc_tx_hash(sample_tx))
     dup_prop["proposals"] = [pid, pid]
-    _assert_submit_err(client, dup_prop, r"ProposalDuplicate|Duplicate")
+    _assert_submit_err(client, dup_prop, r"Block\(ProposalTransactionDuplicate\(")
     _assert_cellbase_field_rejections(client, base_blk)
 
 
@@ -706,26 +731,26 @@ def _assert_uncle_verifier_rejections(
         blk["header"]["extra_hash"] = calc_extra_hash(uncles, blk.get("extension"))
         _assert_submit_err(client, blk, reason_re)
 
-    _submit_uncles(side_uncles, r"Uncles\(OverCount")
+    _submit_uncles(side_uncles, r"Block\(Uncles\(OverCount\(max: 2, actual: 3\)\)\)")
 
     u_many = deepcopy(side_uncles[0])
     u_many["proposals"] = [f"0x{i:020x}" for i in range(1501)]
     u_many["header"]["proposals_hash"] = calc_proposals_hash(u_many["proposals"])
-    _submit_uncles([u_many], r"Uncles\(ExceededMaximumProposalsLimit")
+    _submit_uncles([u_many], r"Block\(Uncles\(ExceededMaximumProposalsLimit\)\)")
 
     u_bad_ph = deepcopy(side_uncles[0])
     u_bad_ph["proposals"] = ["0x" + "ab" * 10]
-    _submit_uncles([u_bad_ph], r"Uncles\(ProposalsHash")
+    _submit_uncles([u_bad_ph], r"Block\(Uncles\(ProposalsHash\)\)")
 
     u_dup_p = deepcopy(side_uncles[0])
     u_dup_p["proposals"] = ["0x" + "cd" * 10, "0x" + "cd" * 10]
     u_dup_p["header"]["proposals_hash"] = calc_proposals_hash(u_dup_p["proposals"])
-    _submit_uncles([u_dup_p], r"Uncles\(ProposalDuplicate")
+    _submit_uncles([u_dup_p], r"Block\(Uncles\(ProposalDuplicate\)\)")
 
     for patch, reason_re in (
-        ({"compact_target": "0x20020000"}, r"Uncles\(InvalidTarget"),
-        ({"number": base_tpl["number"]}, r"Uncles\(InvalidNumber"),
-        ({"parent_hash": UNKNOWN_H256}, r"Uncles\(DescendantLimit|InvalidParent"),
+        ({"compact_target": "0x20020000"}, r"Block\(Uncles\(InvalidTarget\)\)"),
+        ({"number": base_tpl["number"]}, r"Block\(Uncles\(InvalidNumber\)\)"),
+        ({"parent_hash": UNKNOWN_H256}, r"Block\(Uncles\(DescendantLimit\)\)"),
     ):
         mut_u = deepcopy(side_uncles[0])
         mut_u["header"].update(patch)
@@ -733,11 +758,17 @@ def _assert_uncle_verifier_rejections(
 
     _submit_uncles(
         [build_uncle_from_block(epoch0_uncle_blk)],
-        r"Uncles\(InvalidDifficultyEpoch|Uncles\(InvalidNumber|Uncles\(DescendantLimit",
+        r"Block\(Uncles\(InvalidDifficultyEpoch\)\)",
     )
-    _submit_uncles([side_uncles[0], deepcopy(side_uncles[0])], r"Uncles\(Duplicate")
+    _submit_uncles(
+        [side_uncles[0], deepcopy(side_uncles[0])],
+        r"Block\(Uncles\(Duplicate\(Byte32\(",
+    )
     canon_blk = client.get_block_by_number(hex(tip_num - 1), "0x2", False)
-    _submit_uncles([build_uncle_from_block(canon_blk)], r"Uncles\(DoubleInclusion")
+    _submit_uncles(
+        [build_uncle_from_block(canon_blk)],
+        r"Block\(Uncles\(DoubleInclusion\(Byte32\(",
+    )
 
 
 def _assert_proposed_contextual_tx_rejections(
@@ -786,25 +817,25 @@ def _assert_contextual_verifier_rejections(
     )
     blk_dao = deepcopy(base_blk)
     blk_dao["header"]["dao"] = _flip_h256_last_byte(blk_dao["header"]["dao"])
-    _assert_submit_err(client, blk_dao, r"InvalidDAO")
+    _assert_submit_err(client, blk_dao, r"Block\(InvalidDAO\(")
 
     orig_cap = int(base_blk["transactions"][0]["outputs"][0]["capacity"], 16)
     for delta in (1, -1):
         blk_rew = deepcopy(base_blk)
         blk_rew["transactions"][0]["outputs"][0]["capacity"] = hex(orig_cap + delta)
-        _assert_submit_err(client, blk_rew, r"Cellbase\(InvalidRewardAmount\)")
+        _assert_submit_err(client, blk_rew, r"Block\(Cellbase\(InvalidRewardAmount\)\)")
     blk_lock = deepcopy(base_blk)
     blk_lock["transactions"][0]["outputs"][0]["lock"]["args"] = "0x" + "99" * 20
-    _assert_submit_err(client, blk_lock, r"Cellbase\(InvalidRewardTarget\)")
+    _assert_submit_err(client, blk_lock, r"Block\(Cellbase\(InvalidRewardTarget\)\)")
 
     valid_ext = base_blk["extension"]
     assert isinstance(valid_ext, str) and len(bytes.fromhex(valid_ext[2:])) == 32
     for bad_ext, ext_reason in (
-        (None, r"BlockExtension|Extension"),
-        ("0x", r"BlockExtension|Extension"),
-        ("0x" + "aa" * 31, r"BlockExtension|Extension"),
-        ("0x" + "bb" * 97, r"BlockExtension|Extension"),
-        (_flip_h256_last_byte(valid_ext), r"InvalidChainRoot"),
+        (None, r"Block\(NoBlockExtension\("),
+        ("0x", r"Block\(EmptyBlockExtension\("),
+        ("0x" + "aa" * 31, r"Block\(InvalidBlockExtension\("),
+        ("0x" + "bb" * 97, r"Block\(ExceededMaximumBlockExtensionBytes\("),
+        (_flip_h256_last_byte(valid_ext), r"Block\(InvalidChainRoot\("),
     ):
         blk_ext = deepcopy(base_blk)
         blk_ext["extension"] = bad_ext
@@ -820,7 +851,7 @@ def _assert_contextual_verifier_rejections(
             timestamp_ms=base_ts,
         ),
     )
-    _assert_submit_err(client, blk_unprop, r"Commit\(Invalid\)")
+    _assert_submit_err(client, blk_unprop, r"Block\(Commit\(Invalid\)\)")
 
 
 # ---------------------------------------------------------------------------
@@ -1693,6 +1724,34 @@ def test_l0_phase1_live_cell_chains_and_merkle_proofs(
 # ---------------------------------------------------------------------------
 
 
+def _assert_into_view_rewrote_only_three_roots(
+    submitted_block: Dict[str, Any],
+    returned_hash: str,
+    onchain_block: Dict[str, Any],
+) -> None:
+    """Bind submitted header to on-chain header: ONLY 3 non-zero roots change & hash matches."""
+    exp_tx_root = calc_transactions_root(submitted_block["transactions"])
+    exp_prop_hash = calc_proposals_hash(submitted_block["proposals"])
+    exp_extra_hash = calc_extra_hash(
+        submitted_block["uncles"], submitted_block.get("extension")
+    )
+    submitted_hdr = submitted_block["header"]
+    assert submitted_hdr["transactions_root"] != exp_tx_root
+    assert submitted_hdr["proposals_hash"] != exp_prop_hash
+    assert submitted_hdr["extra_hash"] != exp_extra_hash
+
+    expected_hdr = deepcopy(submitted_hdr)
+    expected_hdr["transactions_root"] = exp_tx_root
+    expected_hdr["proposals_hash"] = exp_prop_hash
+    expected_hdr["extra_hash"] = exp_extra_hash
+    expected_hash = calc_header_hash(expected_hdr)
+
+    assert returned_hash != calc_header_hash(submitted_hdr)
+    assert returned_hash == expected_hash
+    assert onchain_block["header"] == {**expected_hdr, "hash": expected_hash}
+    assert calc_header_hash(onchain_block["header"]) == returned_hash
+
+
 def _assert_h9_invalid_parent_and_early_cb(env: LifecycleEnv) -> None:
     """Verify invalid-DAO rejection, invalid-parent child rejection & early cellbase."""
     client = env.client
@@ -1703,10 +1762,10 @@ def _assert_h9_invalid_parent_and_early_cb(env: LifecycleEnv) -> None:
     )
     b_bad["header"]["dao"] = _flip_h256_last_byte(b_bad["header"]["dao"])
     b_bad_hash = calc_header_hash(b_bad["header"])
-    _assert_submit_err(client, b_bad, r"InvalidDAO")
+    _assert_submit_err(client, b_bad, r"Block\(InvalidDAO\(")
     assert client.get_tip_block_number() == 8
     assert client.get_block(b_bad_hash, "0x2", False) is None
-    _assert_submit_err(client, b_bad, r"InvalidDAO")
+    _assert_submit_err(client, b_bad, r"Block\(InvalidDAO\(")
 
     # Child built on rejected parent with valid height-10 epoch/since/timestamp
     # must hit the invalid-parent rejection rather than Epoch/Cellbase format checks.
@@ -1717,7 +1776,9 @@ def _assert_h9_invalid_parent_and_early_cb(env: LifecycleEnv) -> None:
     b_child["header"]["timestamp"] = hex(ts_h9 + 8_000)
     b_child["transactions"][0]["inputs"][0]["since"] = "0xa"
     _assert_submit_err(
-        client, b_child, rf"parent.*{re.escape(b_bad_hash[2:])}.*is invalid"
+        client,
+        b_child,
+        rf"Internal\(Other\(parent Byte32\({re.escape(b_bad_hash)}\) is invalid",
     )
 
     # Early-block cellbase rule (CMM-IN-16(c) number <= finalization_delay_length):
@@ -1741,7 +1802,7 @@ def _assert_h9_invalid_parent_and_early_cb(env: LifecycleEnv) -> None:
             dao_stats.u_occupied + occupied_capacity(early_out, "0x"),
         )
     )
-    _assert_submit_err(client, early_cb, r"Cellbase\(InvalidRewardTarget\)")
+    _assert_submit_err(client, early_cb, r"Block\(Cellbase\(InvalidRewardTarget\)\)")
 
 
 def _assert_h8_into_view_and_invalid_chain_rejection(env: LifecycleEnv) -> None:
@@ -1761,12 +1822,6 @@ def _assert_h8_into_view_and_invalid_chain_rejection(env: LifecycleEnv) -> None:
             use_zero_roots=True,
         ),
     )
-    exp_tx_root = calc_transactions_root(zero_blk["transactions"])
-    exp_prop_hash = calc_proposals_hash(zero_blk["proposals"])
-    exp_extra_hash = calc_extra_hash(zero_blk["uncles"], zero_blk.get("extension"))
-    assert zero_blk["header"]["transactions_root"] != exp_tx_root
-    assert zero_blk["header"]["proposals_hash"] != exp_prop_hash
-    assert zero_blk["header"]["extra_hash"] != exp_extra_hash
 
     h8_hash = assert_wire_h256(
         client.submit_block(tpl_h8["work_id"], zero_blk), "h8_hash"
@@ -1774,11 +1829,8 @@ def _assert_h8_into_view_and_invalid_chain_rejection(env: LifecycleEnv) -> None:
     _wait_tip_and_pool(client, 8)
     _wait_block_filter_ready(client, h8_hash)
     env.timestamps[8] = ts_h8
-    assert h8_hash != calc_header_hash(zero_blk["header"])
     blk8 = assert_block_view_schema(client.get_block(h8_hash, "0x2", False), h8_hash)
-    assert blk8["header"]["transactions_root"] == exp_tx_root
-    assert blk8["header"]["proposals_hash"] == exp_prop_hash
-    assert blk8["header"]["extra_hash"] == exp_extra_hash
+    _assert_into_view_rewrote_only_three_roots(zero_blk, h8_hash, blk8)
 
     # CMM-OUT-07(a): duplicate submit of valid committed block is idempotent
     assert client.submit_block("0x0", zero_blk) == h8_hash
@@ -1939,15 +1991,34 @@ def _assert_proposed_window_tx_and_doublespend_rejections(
     lifecycle_env.mine_linear(PureBlockBuildOptions(False, False, False))
     prop_tpl = client.get_block_template()
     prop_ts = lifecycle_env.next_linear_ts()
+    spent_in_hash = spent_cell_tx["inputs"][0]["previous_output"]["tx_hash"]
     _assert_proposed_contextual_tx_rejections(
         client,
         prop_tpl,
         prop_ts,
         (
-            (spent_cell_tx, r"OutPoint\((Dead|Unknown)", False),
-            (unknown_in_tx, r"OutPoint\(Unknown", False),
-            (bad_hdep_tx, r"InvalidHeader|UnknownHeader|HeaderDep|OutOfOrder", False),
-            (bad_sig_tx, r"Script|ValidationFailure|TransactionFailedToVerify", True),
+            (
+                spent_cell_tx,
+                rf"OutPoint\(Unknown\(OutPoint\({re.escape(spent_in_hash)}",
+                False,
+            ),
+            (
+                unknown_in_tx,
+                rf"OutPoint\(Unknown\(OutPoint\({re.escape(UNKNOWN_H256)}",
+                False,
+            ),
+            (
+                bad_hdep_tx,
+                rf"OutPoint\(InvalidHeader\(Byte32\({re.escape(UNKNOWN_H256)}\)\)\)",
+                False,
+            ),
+            (
+                bad_sig_tx,
+                r"Block\(BlockTransactions\(BlockTransactionsError\(index: 1, "
+                r"error: Script\(TransactionScriptError \{ source: Inputs\[0\]\.Lock, "
+                r"cause: ValidationFailure",
+                True,
+            ),
         ),
     )
     _assert_submit_err(
@@ -1962,7 +2033,7 @@ def _assert_proposed_window_tx_and_doublespend_rejections(
                 timestamp_ms=prop_ts,
             ),
         ),
-        r"OutPoint\(Dead",
+        rf"OutPoint\(Dead\(OutPoint\({re.escape(ds_cell.tx_hash)}",
     )
 
 
@@ -2021,7 +2092,7 @@ def test_l0_phase2_submit_block_consensus_rejections(
                 timestamp_ms=lifecycle_env.next_linear_ts(),
             ),
         ),
-        r"Uncles\(DoubleInclusion",
+        r"Block\(Uncles\(DoubleInclusion\(Byte32\(",
     )
     _assert_proposed_window_tx_and_doublespend_rejections(lifecycle_env)
 
@@ -2162,7 +2233,7 @@ def _assert_dao_field_commit_data_and_deposit(
         tpl_only_data,
         PureBlockBuildOptions(True, False, False, timestamp_ms=env.next_linear_ts()),
     )
-    _assert_submit_err(client, stale_blk, r"InvalidDAO")
+    _assert_submit_err(client, stale_blk, r"Block\(InvalidDAO\(")
 
     calc_dao_data = assert_wire_h256(
         client.calculate_dao_field(tpl_only_data), "dao_data"
@@ -2914,7 +2985,7 @@ def test_l0_aux_ibd_latch_out_of_order_median_cartesian_and_reorg(
 
 
 def _assert_eaglesong_clean_pow_reject(client: RPCClient, prop_id: str) -> None:
-    """Assert valid-root block with invalid Eaglesong nonce rejects with `-3 Pow`."""
+    """Assert valid-root block with invalid Eaglesong nonce rejects with `Pow(InvalidNonce`."""
     tpl = assert_block_template_schema(client.get_block_template())
     for probe in range(64):
         clean_blk = build_block_from_template_pure(
@@ -2929,13 +3000,13 @@ def _assert_eaglesong_clean_pow_reject(client: RPCClient, prop_id: str) -> None:
         )
         resp = client.call_full("submit_block", [tpl["work_id"], clean_blk])
         if "error" in resp:
-            assert_jsonrpc_error(resp, -3, "Pow")
+            assert_jsonrpc_error(resp, -3, "Pow(InvalidNonce")
             return
     raise AssertionError("Expected at least one invalid Eaglesong nonce")
 
 
 def _assert_eaglesong_tampered_roots_into_view(client: RPCClient, prop_id: str) -> None:
-    """Assert all 3 tampered roots reject on bad nonce & commit rewritten on valid nonce."""
+    """Assert all 3 tampered roots reject `InvalidNonce` & commit bound header on valid nonce."""
     tpl = assert_block_template_schema(client.get_block_template())
     tampered_base = build_block_from_template_pure(
         tpl,
@@ -2947,14 +3018,6 @@ def _assert_eaglesong_tampered_roots_into_view(client: RPCClient, prop_id: str) 
             use_zero_roots=True,
         ),
     )
-    exp_roots = (
-        calc_transactions_root(tampered_base["transactions"]),
-        calc_proposals_hash(tampered_base["proposals"]),
-        calc_extra_hash(tampered_base["uncles"], tampered_base.get("extension")),
-    )
-    assert tampered_base["header"]["transactions_root"] != exp_roots[0]
-    assert tampered_base["header"]["proposals_hash"] != exp_roots[1]
-    assert tampered_base["header"]["extra_hash"] != exp_roots[2]
 
     saw_pow_reject = False
     accepted_pair: Optional[Tuple[str, Dict[str, Any]]] = None
@@ -2963,26 +3026,23 @@ def _assert_eaglesong_tampered_roots_into_view(client: RPCClient, prop_id: str) 
         cand["header"]["nonce"] = hex(probe)
         resp = client.call_full("submit_block", [tpl["work_id"], cand])
         if "error" in resp:
-            err = assert_jsonrpc_error(resp, -3, "Pow")
+            err = assert_jsonrpc_error(resp, -3, "Pow(InvalidNonce")
             assert "merkle" not in json.dumps(err).lower()
             saw_pow_reject = True
         elif accepted_pair is None:
             blk_hash = assert_wire_h256(
                 assert_jsonrpc_result(resp), "eaglesong_into_view_hash"
             )
-            accepted_pair = (blk_hash, cand["header"])
+            accepted_pair = (blk_hash, cand)
         if saw_pow_reject and accepted_pair is not None:
             break
     assert saw_pow_reject, "Expected invalid Eaglesong nonce on tampered block"
     assert accepted_pair is not None, "Expected valid Eaglesong nonce on tampered block"
-    accepted_hash, accepted_hdr = accepted_pair
-    assert accepted_hash != calc_header_hash(accepted_hdr)
+    accepted_hash, accepted_blk = accepted_pair
     onchain_blk = assert_block_view_schema(
         client.get_block(accepted_hash, "0x2", False), accepted_hash
     )
-    assert onchain_blk["header"]["transactions_root"] == exp_roots[0]
-    assert onchain_blk["header"]["proposals_hash"] == exp_roots[1]
-    assert onchain_blk["header"]["extra_hash"] == exp_roots[2]
+    _assert_into_view_rewrote_only_three_roots(accepted_blk, accepted_hash, onchain_blk)
 
 
 @pytest.mark.l0_smoke

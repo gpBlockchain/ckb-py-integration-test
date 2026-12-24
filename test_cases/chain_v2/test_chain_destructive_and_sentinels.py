@@ -1922,6 +1922,35 @@ def _prepare_freezer_six_in_one_node(
     return baseline
 
 
+_FIND_CH_02_EXACT_MSG = "target cellbase exist"
+_FIND_CH_02_CKB_LOGGER_RE = re.compile(
+    r"thread '[^'\n]+' panicked at '([^'\n]+)': ([^\n]*reward-calculator[^\n]*:\d+)"
+)
+_FIND_CH_02_RUST_STD_RE = re.compile(
+    r"thread '[^'\n]+' panicked at ([^\n]*reward-calculator[^\n]*:\d+:\d+):\r?\n([^\r\n]+)"
+)
+
+
+def _has_exact_find_ch_02_panic(log_delta: str) -> bool:
+    """Return True iff `log_delta` contains one panic event with exact FIND-CH-02 message.
+
+    Matches both CKB `ckb_logger_service` single-line format
+    (`thread '...' panicked at 'target cellbase exist': ...reward-calculator...:94`)
+    and Rust 1.75+ two-line stderr format
+    (`thread '...' panicked at ...reward-calculator...:94:14:\ntarget cellbase exist`),
+    comparing whitespace-normalized payload strictly equal to `"target cellbase exist"`.
+    """
+    for match in _FIND_CH_02_CKB_LOGGER_RE.finditer(log_delta):
+        normalized = " ".join(match.group(1).split())
+        if normalized == _FIND_CH_02_EXACT_MSG:
+            return True
+    for match in _FIND_CH_02_RUST_STD_RE.finditer(log_delta):
+        normalized = " ".join(match.group(2).split())
+        if normalized == _FIND_CH_02_EXACT_MSG:
+            return True
+    return False
+
+
 @pytest.mark.l2_full
 @pytest.mark.domain_chain
 class TestFreezerSixInOneSentinels:
@@ -2170,15 +2199,11 @@ class TestFreezerSixInOneSentinels:
         except requests.exceptions.RequestException:
             panicked = True
         assert panicked
-        panic_event_re = re.compile(
-            r"panicked at[^\n]*(?:target cellbase exist|\n\s*target cellbase exist)",
-            re.IGNORECASE,
-        )
         wait_until(
-            lambda: bool(
-                panic_event_re.search(freezer_env.sentinel.read_log()[log_offset:])
+            lambda: _has_exact_find_ch_02_panic(
+                freezer_env.sentinel.read_log()[log_offset:]
             ),
             timeout=5.0,
             interval=0.05,
-            desc="FIND-CH-02 single-event get_cellbase panic logged in node.log",
+            desc="FIND-CH-02 exact single-event get_cellbase panic logged in node.log",
         )

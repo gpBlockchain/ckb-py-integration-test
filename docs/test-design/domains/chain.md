@@ -516,7 +516,7 @@ flowchart LR
 
 执行 `python3 scripts/check_test_design_matrix.py --strict`（`exit 0`），结果如下：
 
-- `decisions.tsv` 结构校验通过（6 列 TAB 分隔、19 行数据、无空时间戳）；
+- `decisions.tsv` 结构校验通过（6 列 TAB 分隔、23 行数据、无空时间戳）；
 - 扫描设计文档 16 份、测试文件 174 份；
 - 域 1 原子点定义与覆盖精确闭合：**`300 / 300 (100.0%)`**，全 5 域累计覆盖闭合：**`871 / 871 (100.0%)`**，**`0 errors`**、**`0 warnings`**、**`0` 悬空不变量引用**；
 - 6 个可执行文件与第 4.2 节蓝图保持 100% 唯一主归属双射：`test_chain_params_and_protocol.py`（101）+ `test_chain_lifecycle_and_reconcile.py`（82）+ `test_chain_reorg_and_truncate.py`（34）+ `test_chain_scale_and_limits.py`（24）+ `test_chain_config_and_spec_matrix.py`（41）+ `test_chain_destructive_and_sentinels.py`（18）= **300**，且三级分层与第 4.4 节完全一致（L0 179 点、L1 增量 92 点累计 271 点、L2 增量 29 点累计 300 点）；

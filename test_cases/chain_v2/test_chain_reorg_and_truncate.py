@@ -322,8 +322,44 @@ def _wait_indexer_tip(
     return matched["tip"]
 
 
+def _diagnose_block_filter_timeout(
+    rpc: Any, target_h: str, node: Optional[CkbNode]
+) -> str:
+    """Collect tip, highest built filter height, and node.log tail on filter timeout."""
+    parts: List[str] = [f"target_hash={target_h}"]
+    try:
+        tip = rpc.get_tip_header("0x1")
+        tip_num = int(tip["number"], 16)
+        parts.append(f"tip={tip_num} ({tip['hash']})")
+        highest = -1
+        for h_num in range(tip_num, -1, -1):
+            blk_h = rpc.get_block_hash(hex(h_num))
+            if blk_h and isinstance(rpc.get_block_filter(blk_h), dict):
+                highest = h_num
+                break
+        parts.append(f"highest_built_filter_height={highest}")
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        parts.append(f"rpc_diag_err={exc!r}")
+    if node is not None:
+        log_path = Path(node.ckb_dir) / "node.log"
+        if log_path.is_file():
+            tail = [
+                line
+                for line in log_path.read_text(
+                    encoding="utf-8", errors="ignore"
+                ).splitlines()
+                if "block_filter" in line.lower() or "verify block" in line.lower()
+            ][-10:]
+            if tail:
+                parts.append("log_tail=\n" + "\n".join(tail))
+    return "; ".join(parts)
+
+
 def _wait_block_filter_tip(
-    rpc: Any, expected_hash: Optional[str] = None, timeout: float = 15.0
+    rpc: Any,
+    expected_hash: Optional[str] = None,
+    timeout: float = 15.0,
+    node: Optional[CkbNode] = None,
 ) -> Dict[str, Any]:
     """Poll `get_block_filter` until background Filter service catches up."""
     found: Dict[str, Any] = {}
@@ -336,7 +372,12 @@ def _wait_block_filter_tip(
             return True
         return False
 
-    wait_until(_ready, timeout=timeout, interval=0.05, desc="block filter catchup")
+    try:
+        wait_until(_ready, timeout=timeout, interval=0.05, desc="block filter catchup")
+    except TimeoutError as exc:
+        target_h = expected_hash or "<tip>"
+        diag = _diagnose_block_filter_timeout(rpc, target_h, node)
+        raise TimeoutError(f"{exc} [{diag}]") from exc
     return found["flt"]
 
 
@@ -807,19 +848,34 @@ def test_side_chain_fork_isolation_median_and_p2p_locality(
     chain_dual_nodes: Callable[..., Tuple[CkbNode, CkbNode]],
 ) -> None:
     """Verify `get_fork_block` mutual exclusion, v=0 Molecule, P2P locality & uncle median."""
-    # Start disconnected so local side-chain submissions stay local to A before B syncs.
+    # Sync A & B step-by-step up to height `tip-1` before disconnecting so that when B
+    # reconnects after A's local fork submission it syncs only 1 canonical block (avoiding
+    # CKB upstream `block-filter/src/filter.rs:58-63` where `borrow_and_update()` after
+    # `build_filter_data()` can swallow the final `notify_new_block` of a multi-block IBD burst).
     node_a, node_b = chain_dual_nodes(
-        spec=CustomNodeSpec(name="side_locality", premine_blocks=6), connect=False
+        spec=CustomNodeSpec(name="side_locality", premine_blocks=6), connect=True
     )
     rpc_a, rpc_b = node_a.getClient(), node_b.getClient()
     dev_ctx = discover_dev_context(rpc_a)
-    cells = _split_wallet_cells(rpc_a, dev_ctx, count=2)
-    tx_fork = _make_simple_tx(dev_ctx, cells[0], fee=5_000, data_hex="0xf04c")
+    tx_fork = _make_simple_tx(
+        dev_ctx,
+        _split_wallet_cells(rpc_a, dev_ctx, count=2)[0],
+        fee=5_000,
+        data_hex="0xf04c",
+    )
 
     _mine_explicit_block(
         rpc_a, extra_proposals=[proposal_short_id(calc_tx_hash(tx_fork))]
     )
-    mine_empty_blocks(rpc_a, 2)
+    _wait_synced_to_tip(rpc_a, rpc_b)
+    mine_empty_blocks(rpc_a, 1)
+    _wait_synced_to_tip(rpc_a, rpc_b)
+    _wait_block_filter_tip(rpc_a, rpc_a.get_tip_header("0x1")["hash"], node=node_a)
+    _wait_block_filter_tip(rpc_b, rpc_a.get_tip_header("0x1")["hash"], node=node_b)
+
+    # Disconnect before mining canonical tip and submitting local side-chain blocks on A.
+    disconnect_nodes(node_a, node_b)
+    mine_empty_blocks(rpc_a, 1)
     tip_num = rpc_a.get_tip_block_number()
     tip_hash = rpc_a.get_tip_header("0x1")["hash"]
 
@@ -828,14 +884,15 @@ def test_side_chain_fork_isolation_median_and_p2p_locality(
         rpc_a, tip_num, tip_hash, tx_fork
     )
 
-    # CBH-ST-07: connect B to A -> B syncs canonical 0..=tip identically, without A's local fork.
+    # CBH-ST-07: reconnect B to A -> B syncs canonical 0..=tip identically, without A's local fork.
     connect_nodes(node_a, node_b, wait_sync=True, timeout=20.0)
     _wait_synced_to_tip(rpc_a, rpc_b)
-    _wait_block_filter_tip(rpc_a, tip_hash)
-    _wait_block_filter_tip(rpc_b, tip_hash)
+    _wait_block_filter_tip(rpc_a, tip_hash, node=node_a)
+    _wait_block_filter_tip(rpc_b, tip_hash, node=node_b)
     _assert_canonical_8_rpcs_equal(rpc_a, rpc_b, tip_num)
     assert rpc_a.get_fork_block(fork_hash, "0x2") is not None
     assert rpc_b.get_fork_block(fork_hash, "0x2") is None
+    assert rpc_b.get_fork_block(bad_dao_hash, "0x2") is None
 
     # CES-OUT-17: get_block_median_time returns null for unknown, side-chain, and included uncle.
     uncle_blk_h = mine_block_pure(
@@ -848,10 +905,12 @@ def test_side_chain_fork_isolation_median_and_p2p_locality(
             nonce="0x11c1e",
         ),
     )
-    uncle_carrier = assert_block_view_schema(
-        rpc_a.get_block(uncle_blk_h, "0x2", False), uncle_blk_h
-    )
-    assert [u["header"]["hash"] for u in uncle_carrier["uncles"]] == [fork_hash]
+    assert [
+        u["header"]["hash"]
+        for u in assert_block_view_schema(
+            rpc_a.get_block(uncle_blk_h, "0x2", False), uncle_blk_h
+        )["uncles"]
+    ] == [fork_hash]
     assert rpc_a.get_block_median_time(_UNKNOWN_H256) is None
     assert rpc_a.get_block_median_time(bad_dao_hash) is None
     assert rpc_a.get_block_median_time(fork_hash) is None
