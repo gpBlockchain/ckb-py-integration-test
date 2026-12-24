@@ -20,7 +20,7 @@
 | **设计资产文档数** | 单卡分析卡 + 域总图 | **18 份**（12 份 `rpc/*.md` + 6 份 `domains/*.md`） | `scripts/check_test_design_matrix.py` 自动扫描核验 |
 | **域级跨接口不变量** | `INV-*` 权威定义与零悬空引用 | **50 条（0 悬空）** | `INV-CHAIN-01..14`(14)、`INV-POOL-01..09`(9)、`INV-IDX-01..07`(7)、`INV-NET-01..07`(7)、`INV-SUB-01..06`(6)、`INV-CFG-01..07`(7) |
 | **Layer 1 `ckb.toml` 配置键追溯** | 21 分组 / 125 项用户可配置键 | **125 / 125（100.0%）** | 115 现役键 + 10 遗留键全量闭环（[`domains/config_and_cli.md`](domains/config_and_cli.md)） |
-| **Layer 2 JSON-RPC 接口覆盖** | 12 现役模块全部注册方法 + `ping` | **71 / 71 + `ping`（100.0%）** | 涵盖 Chain/Miner/IntegrationTest(30)、Pool(13)、Indexer/RichIndexer(8)、Net(10)、Subscription(2×6 Topic)、Experiment/Stats/Debug/Raw |
+| **Layer 2 JSON-RPC 接口清单与自动化覆盖** | 12 现役模块 71 注册项（去重 67 唯一方法名）+ 内置 `ping` | **清单 71+1 / 自动化 69+1**（唯一名 **65/67 + `ping`**） | 按域：规范链 30、交易池 17（含 `Pool` 9）、索引 8（4 唯一名：`Indexer` 4 + `RichIndexer` 4）、网络 10、订阅 2+`ping`、运维/调试/终端 4（`Debug` 3 + `Terminal` 1，已测 `update_main_logger`/`set_extra_logger`）；**2 项已知缺口**：`Debug.jemalloc_profiling_dump`（需 jemalloc profiling 编译特性）、`Terminal.get_overview`（TUI 聚合接口暂未纳入自动化） |
 | **黄金共享夹具组** | 域级无损双射合并夹具组 | **31 个 `FG-*`** | 域 1(6) + 域 2(6) + 域 3(7) + 域 4(6) + 域 5(4) + 域 6(2) |
 | **源码级真实发现台账** | 灰盒溯源实证缺陷与行为差异 | **82 条 `FIND-*`** | 62 条唯一 `FIND-*` 已通过 `@pytest.mark.known_ckb_bug(...)` 固化哨兵 |
 | **静态质量门禁** | Black + Pylint + Diff 空白 + 脚本/YAML | **10.00 / 10（全绿）** | `black --check` 62/62 零改动、`pylint` **10.00/10**、`git diff --check` exit 0 |
@@ -29,7 +29,7 @@
 
 ### 1.2 跨仓架构边界清晰路由
 
-- **本仓（`ckb-py-integration-test`）负责**：Layer 1 `ckb.toml` 全量配置矩阵、CKB CLI 子命令/启停/崩溃恢复/跨版本模板兼容，以及 Layer 2 全量 JSON-RPC（HTTP / WebSocket / TCP 多传输、12 现役模块 71 方法 + `ping`、跨接口多视图不变量对账与多节点同步管控）。
+- **本仓（`ckb-py-integration-test`）负责**：Layer 1 `ckb.toml` 全量配置矩阵、CKB CLI 子命令/启停/崩溃恢复/跨版本模板兼容，以及 Layer 2 JSON-RPC（HTTP / WebSocket / TCP 多传输、12 现役模块 71 注册项 / 67 唯一方法名 + `ping` 清单中 69/71 + `ping` 业务自动化与 2 项明确记录缺口、跨接口多视图不变量对账与多节点同步管控）。
 - **Layer 3 底层 P2P 线协议清晰路由**：原始 Tentacle 帧注入、11 个 P2P 协议的 37 类底层消息状态机与畸形字节流对抗统一归属 Rust 原生验收仓 **`nervosnetwork/ckb-acceptance-tests`**，不在 Python 黑盒集成层重复建设脆弱模拟层（详见 [`decisions.tsv`](decisions.tsv) 第 5 条决策与 [`methodology.md`](methodology.md) 第 0.2 节）。
 
 ---
@@ -48,8 +48,8 @@
 | **域 4：Net RPC 与多节点同步管控域** | `test_cases/net_v2/` | **92** | 6 | 7 | 126 / 49 (53.3%) / **41.52s** | 156 / 81 (88.0%) / **199.42s** | **167** / **298.32s** | 分析 #79；底座 #100；实现 #102, #109–#110, #114–#115, #118；收口 #126；Codex 1 Blocker + 5 Major + 4 Minor |
 | **域 5：Subscription WS/TCP 推送与通知域** | `test_cases/subscription_v2/` | **78** | 4 | 6 | 110 / 52 (66.7%) / **24.22s** | 133 / 74 (94.9%) / **84.80s** | **137** / **169.76s** | 分析 #71；底座 #97；实现 #101, #103–#105；收口 #116；Codex 8 Major + 5 Minor |
 | **域 6：Layer 1 Config 125 键 & CLI 生命周期** | `test_cases/config_v2/` | **48** | 2 | 7 | 36 / 17 (35.4%) / **13.94s** | 59 / 44 (91.7%) / **84.72s** | **63** / **93.72s** | 分析 + 底座 + 实现 + 3 轮复跑验收 #130（125/125 键闭环） |
-| **六域逐域串行合计** | `test_cases/*_v2/` | **919** | **31** | **50** | **796 / 552 (60.1%) / 151.52s** | **1,006 / 829 (90.2%) / 898.05s** | **1,082 / 1,392.33s** | 49 个前置 PR + 本收口 PR（`Closes #129`） |
-| **全仓单进程合集直跑（抗污染核验）** | `make test-v2-l0` / `make test-v2-l1` | **919** | **31** | **50** | **796 passed / 152.91s**（0 fail/skip） | **1,006 passed / 906.96s**（0 fail/skip） | CI 6 路并行墙钟 **~5m47s** | 单进程合跑与逐域之和用例 100% 吻合、耗时偏差 <1%、零跨域状态污染 |
+| **六域逐域串行合计** | `test_cases/*_v2/` | **919** | **31** | **50** | **796 / 552 (60.1%) / 151.52s** | **1,006 / 829 (90.2%) / 898.05s** | **1,082 / 1,392.33s** | **56 个前置已合入 PR**（阶段 0 共 4 个 `#21/#22/#23/#36` + 6 大域 52 个，截至 `#130`，按 `git first-parent` 历史统计）+ 本收口 PR（`Closes #129`） |
+| **全仓单进程合集直跑（抗污染核验）** | `make test-v2-l0` / `make test-v2-l1` | **919** | **31** | **50** | **796 passed / 152.91s**（0 fail/skip） | **1,006 passed / 906.96s**（0 fail/skip） | CI 6 路并行理论估算 **~5m47s**（按最慢单域 347.04s 推算，尚未在 GitHub hosted runner 实测） | 单进程合跑与逐域之和用例 100% 吻合、耗时偏差 <1%、零跨域状态污染 |
 
 > **L2 物理耗时拆解（Explain-the-Number）**：`Full` 较 `L0+L1` 新增的 ~494s 主要来自真实物理时钟与大尺度压力用例，非框架冗余等待——包括 `chain_v2` 6-in-1 Freezer 物理 60s 冻结周期（`62.32s`）、`tx_pool_v2` Freezer 冻结验证（`61.98s`）、`subscription_v2` WS ≥65s Keepalive 空闲断连验证（`67.33s`）、`indexer_v2` 1,000 块 prune 窗口与双后端千 output 满块重组、以及 `net_v2` 512 块同步延迟分位数与多节点 15s `GetHeaders` 限流冷却。
 
@@ -105,8 +105,8 @@
 | **域 3（Indexer）** | `FIND-IDX-01` ~ `FIND-IDX-15` | **15** | 3 | 10 | 2 | [`domains/indexer.md`](domains/indexer.md) 第 1.2 节 |
 | **域 4（Net）** | `FIND-NET-01` ~ `FIND-NET-14` | **14** | 2 | 6 | 6 | [`domains/net.md`](domains/net.md) 第 1.2 节 |
 | **域 5（Subscription）** | `FIND-SUB-01` ~ `FIND-SUB-10` | **10** | 3 | 5 | 2 | [`domains/subscription.md`](domains/subscription.md) 第 1.2 节 |
-| **域 6（Config/CLI）** | `FIND-CFG-01` ~ `FIND-CFG-09` | **9** | 1 | 4 | 4 | [`domains/config_and_cli.md`](domains/config_and_cli.md) 第 1.2 节 |
-| **全仓总计** | **6 域全量** | **82** | **19** | **42** | **21** | **62 条已挂 `@pytest.mark.known_ckb_bug`** |
+| **域 6（Config/CLI）** | `FIND-CFG-01` ~ `FIND-CFG-09` | **9** | 1 | 3 | 5 | [`domains/config_and_cli.md`](domains/config_and_cli.md) 第 1.2 节 |
+| **全仓总计** | **6 域全量** | **82** | **19** | **41** | **22** | **62 条已挂 `@pytest.mark.known_ckb_bug`** |
 
 ### 4.2 高危 P0 / 典型 P1 真实 CKB 缺陷哨兵清单（已固化 `@pytest.mark.known_ckb_bug`）
 
@@ -179,8 +179,10 @@ PYTEST_ARGS="-o addopts= -k test_cfg_out_01" bash scripts/run_blackbox_v2.sh l0 
 
 ### 5.3 GitHub Actions 分级工作流（`.github/workflows/blackbox-v2-tiered.yml`）
 
-- **触发范围**：严格限定在 `rewrite/blackbox-v2` 分支的 `push` / `pull_request`，外加每日定时 `schedule`（UTC 18:00）与手动 `workflow_dispatch`（支持选择 `tier`：`l0` / `l1` / `l2` / `all` 以及目标 `ckb_version`，默认 `v0.210.0`）。
-- **分层作业拓扑**：
-  1. `static-gates`（无二进制快检）：`bash -n`、`yaml.safe_load`、`make test-v2-matrix`、`make test-v2-lint`。
-  2. `foundation` + `l0-smoke`（6 域并行矩阵）+ `legacy-decoupled`：每次 `push` / `pull_request` 自动运行，并行墙钟约 **2–3 分钟** 完成 60.1% 原子点 + 全部底座 + 全部 17 存量解绑文件门禁。
-  3. `l1-core`（6 域并行矩阵）与 `l2-full`（6 域并行矩阵）：在每日定时或手动 `workflow_dispatch` 选择对应 `tier` 时运行，全量 1,082 用例 6 路并行墙钟约 **6 分钟**；任意失败自动上传 `report/` 日志产物供排查。
+- **触发范围与 GitHub Actions 激活前提**：
+  - `push` / `pull_request`（限定 `branches: ["rewrite/blackbox-v2"]`）：合入 `rewrite/blackbox-v2` 即刻生效；
+  - `schedule`（UTC 18:00 每日定时）与 `workflow_dispatch`（支持选择 `tier`：`l0` / `l1` / `l2` / `all` 以及经正则校验的 `ckb_version`，默认 `v0.210.0`）：按 GitHub Actions 平台规则，**仅当该工作流文件存在于仓库默认分支（或 `rewrite/blackbox-v2` 合入/切换为默认分支后）才激活调度**；工作流内对定时触发已显式指定检出 `rewrite/blackbox-v2`。
+- **分层作业拓扑（下述 CI 并行墙钟均为按本机单域实测峰值推算的理论估算，尚未在 GitHub hosted runner 实测）**：
+  1. `static-gates`（无二进制快检，固定版本 `black` + `pylint`）：`bash -n`、`yaml.safe_load`、`make test-v2-matrix`、`make test-v2-lint`。
+  2. `foundation` + `l0-smoke`（6 域并行矩阵）+ `legacy-decoupled`：每次 `push` / `pull_request` 自动运行，理论估算并行墙钟约 **2–3 分钟** 完成 60.1% 原子点 + 全部底座 + 全部 17 存量解绑文件门禁。
+  3. `l1-core`（6 域并行矩阵）与 `l2-full`（6 域并行矩阵）：在每日定时或手动 `workflow_dispatch` 选择对应 `tier` 时运行，全量 1,082 用例 6 路并行理论估算墙钟约 **6 分钟**（按最慢单域 `indexer_v2` 347.04s 推算）；任意失败自动上传 `report/` 日志产物供排查。

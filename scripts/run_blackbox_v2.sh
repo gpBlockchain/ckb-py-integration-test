@@ -20,7 +20,7 @@ set -euo pipefail
 #   PYTHON            Python 3 executable (default: python3)
 #   BLACK             black executable or invocation (default: black)
 #   PYLINT            pylint executable (default: pylint)
-#   PYTEST_ARGS       Extra arguments forwarded to pytest (e.g. "-o addopts='' -k foo")
+#   PYTEST_ARGS       Extra arguments forwarded to pytest (e.g. "-o addopts= -k foo")
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -190,35 +190,44 @@ run_pylint() {
 }
 
 cmd_matrix() {
-  run_timed "matrix" run_python scripts/check_test_design_matrix.py --strict --require-full-coverage
+  run_timed "matrix" run_python scripts/check_test_design_matrix.py --strict --require-full-coverage || return $?
 }
 
 cmd_lint() {
-  run_timed "lint:black" run_black --check "${V2_LINT_TARGETS[@]}"
-  run_timed "lint:pylint" run_pylint --rcfile=.pylintrc --disable=bad-plugin-value "${V2_LINT_TARGETS[@]}"
+  run_timed "lint:black" run_black --check "${V2_LINT_TARGETS[@]}" || return $?
+  run_timed "lint:pylint" run_pylint --rcfile=.pylintrc --disable=bad-plugin-value "${V2_LINT_TARGETS[@]}" || return $?
 }
 
 cmd_foundation() {
-  run_timed "foundation" run_python -m pytest -v --durations=10 "${EXTRA_PYTEST_ARGS[@]}" "${V2_FOUNDATION_FILES[@]}"
+  run_timed "foundation" run_python -m pytest -v --durations=10 ${EXTRA_PYTEST_ARGS[@]+"${EXTRA_PYTEST_ARGS[@]}"} "${V2_FOUNDATION_FILES[@]}" || return $?
 }
 
 cmd_tier() {
   local tier_name="$1"
   local marker_expr="$2"
   local domain_filter="${3:-}"
+  local targets_raw
+  targets_raw="$(resolve_targets "${domain_filter}")" || return $?
   local targets=()
+  local line
   while IFS= read -r line; do
-    targets+=("${line}")
-  done < <(resolve_targets "${domain_filter}")
+    if [[ -n "${line}" ]]; then
+      targets+=("${line}")
+    fi
+  done <<< "${targets_raw}"
+  if [[ "${#targets[@]}" -eq 0 ]]; then
+    echo "[ERROR] No test targets resolved for domain '${domain_filter}'" >&2
+    return 2
+  fi
   local label="${tier_name}"
   if [[ -n "${domain_filter}" ]]; then
     label="${tier_name}:${domain_filter}"
   fi
-  run_timed "${label}" run_python -m pytest -v --durations=10 -m "${marker_expr}" "${EXTRA_PYTEST_ARGS[@]}" "${targets[@]}"
+  run_timed "${label}" run_python -m pytest -v --durations=10 -m "${marker_expr}" ${EXTRA_PYTEST_ARGS[@]+"${EXTRA_PYTEST_ARGS[@]}"} "${targets[@]}" || return $?
 }
 
 cmd_legacy_decoupled() {
-  run_timed "legacy-decoupled" run_python -m pytest -v --durations=10 "${EXTRA_PYTEST_ARGS[@]}" "${LEGACY_DECOUPLED_FILES[@]}"
+  run_timed "legacy-decoupled" run_python -m pytest -v --durations=10 ${EXTRA_PYTEST_ARGS[@]+"${EXTRA_PYTEST_ARGS[@]}"} "${LEGACY_DECOUPLED_FILES[@]}" || return $?
 }
 
 cmd_all() {

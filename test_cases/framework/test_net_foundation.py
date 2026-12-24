@@ -24,6 +24,7 @@ from unittest.mock import Mock
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 import pytest
+import requests
 import toml
 
 from framework.light_fixture import ChildProcessExitedError, find_free_port
@@ -1182,6 +1183,40 @@ def test_real_ckb_dual_node_reconciliation_smoke(request: pytest.FixtureRequest)
         _verify_dual_node_ban_active_and_disconnect(pair, peer_b_id)
 
 
+def _wait_cross_chain_ban(
+    base_node: ManagedNetNode, alt_node: ManagedNetNode, timeout: float = 15.0
+) -> Dict[str, Any]:
+    """Wait until either peer records the loopback cross-chain Identify auto-ban."""
+    deadline = time.monotonic() + timeout
+
+    def _find_ban():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        http_timeout = max(0.2, min(1.0, remaining))
+        for node in (base_node, alt_node):
+            try:
+                entries = node.client.call(
+                    "get_banned_addresses",
+                    [],
+                    try_count=1,
+                    timeout=http_timeout,
+                    verbose=False,
+                )
+            except requests.RequestException:
+                continue
+            for entry in entries:
+                if entry.get("address") == "127.0.0.1/32":
+                    return entry
+        return None
+
+    return wait_until(
+        _find_ban,
+        timeout=timeout,
+        desc="cross-chain Identify auto-ban for 127.0.0.1/32",
+    )
+
+
 def test_real_ckb_custom_factory_network_config_restart_and_alt_chain(
     request: pytest.FixtureRequest,
 ):
@@ -1243,18 +1278,7 @@ def test_real_ckb_custom_factory_network_config_restart_and_alt_chain(
         # On loopback, Identify runs concurrently on both peers: whichever side
         # processes the mismatched network ID first bans 127.0.0.1/32 and closes
         # the session, which can race ahead of the other side's ban_peer lookup.
-        def _find_cross_chain_ban():
-            for node in (base_node, alt_node):
-                for entry in node.client.get_banned_addresses():
-                    if entry.get("address") == "127.0.0.1/32":
-                        return entry
-            return None
-
-        ban_entry = wait_until(
-            _find_cross_chain_ban,
-            timeout=15.0,
-            desc="cross-chain Identify auto-ban for 127.0.0.1/32",
-        )
+        ban_entry = _wait_cross_chain_ban(base_node, alt_node, timeout=15.0)
         assert "not on the same network" in ban_entry["ban_reason"]
 
         # Verify connect_pair/disconnect_pair helpers work with ManagedNetNode (B1):

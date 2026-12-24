@@ -30,6 +30,7 @@ import time
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import pytest
+import requests
 from websocket import create_connection
 
 from framework.chain_asserter import (
@@ -255,10 +256,24 @@ def _wait_template_uncles(
 
 def _wait_template_empty(client: RPCClient, timeout: float = 15.0) -> Dict[str, Any]:
     """Wait until `get_block_template()` reflects an empty pool after `clear_tx_pool`."""
+    deadline = time.monotonic() + timeout
     holder: List[Dict[str, Any]] = []
 
     def _ready() -> bool:
-        tpl = client.get_block_template()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        http_timeout = max(0.2, min(1.0, remaining))
+        try:
+            tpl = client.call(
+                "get_block_template",
+                [],
+                try_count=1,
+                timeout=http_timeout,
+                verbose=False,
+            )
+        except requests.RequestException:
+            return False
         if tpl["proposals"] == [] and tpl["transactions"] == []:
             holder.append(tpl)
             return True

@@ -1325,7 +1325,7 @@ class ChainAsserter:  # pylint: disable=too-many-public-methods
             int(block["header"]["epoch"], 16)
         )
         assert (
-            ep_len > 0 and 0 <= idx_in_ep < ep_len
+            0 <= idx_in_ep < ep_len
         ), f"Invalid block header.epoch ({ep_num}, {idx_in_ep}, {ep_len})"
         prim = calc_epoch_block_primary_reward(
             int(consensus["initial_primary_epoch_reward"], 16),

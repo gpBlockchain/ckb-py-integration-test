@@ -1272,7 +1272,7 @@ def _verify_ces_race_iteration(client: RPCClient) -> None:
     ep_num, ep_idx, ep_len = unpack_epoch_number_with_fraction(
         int(bc_info["epoch"], 16)
     )
-    assert ep_len > 0 and 0 <= ep_idx < ep_len and ep_num >= 0
+    assert 0 <= ep_idx < ep_len and ep_num >= 0
     assert int(bc_info["difficulty"], 16) > 0
     assert bc_info["alerts"] == []
 

@@ -575,6 +575,19 @@ def test_matrix_script_require_full_coverage_gate(tmp_path):
     assert missing_ledger.returncode == 1, missing_ledger.stdout
     assert "Missing required decisions ledger" in missing_ledger.stdout
 
+    # 5. Header-only decisions.tsv (0 data rows):
+    #    --strict alone stays backward-compatible (exit 0),
+    #    --require-full-coverage MUST fail (exit 1)
+    decisions_file.write_text(
+        "ts\tphase\tdecision\twhy\tevidence\tresult\n",
+        encoding="utf-8",
+    )
+    header_only_compat = _run_matrix(tmp_path, strict=True, require_full_coverage=False)
+    assert header_only_compat.returncode == 0, header_only_compat.stdout
+    header_only_strict = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert header_only_strict.returncode == 1, header_only_strict.stdout
+    assert "Decisions ledger has 0 data rows" in header_only_strict.stdout
+
 
 def test_light_fixture_rejects_conflicting_rpc_overrides():
     with pytest.raises(ValueError, match="Conflicting RPC port"):

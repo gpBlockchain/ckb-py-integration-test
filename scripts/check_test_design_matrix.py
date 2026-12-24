@@ -517,6 +517,8 @@ def run_validation(root: Path, require_full_coverage: bool = False) -> Validatio
     if require_full_coverage:
         if not report.decisions_checked:
             report.errors.append(f"Missing required decisions ledger: {decisions_path}")
+        elif report.decisions_rows < 1:
+            report.errors.append(f"Decisions ledger has 0 data rows: {decisions_path}")
         _, total, uncovered = summarize_coverage(report)
         if total == 0:
             report.errors.append(
