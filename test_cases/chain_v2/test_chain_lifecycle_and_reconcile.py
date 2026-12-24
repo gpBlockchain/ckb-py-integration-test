@@ -2984,8 +2984,21 @@ def test_l0_aux_ibd_latch_out_of_order_median_cartesian_and_reorg(
 # ---------------------------------------------------------------------------
 
 
+_POW_INVALID_NONCE_RE = re.compile(r"Pow\(InvalidNonce(?::|\))")
+
+
+def _assert_eaglesong_invalid_nonce_err(resp: Dict[str, Any]) -> Dict[str, Any]:
+    """Assert `-3` JSON-RPC error for exact `Pow(InvalidNonce)` (rejects prefix collisions)."""
+    err = assert_jsonrpc_error(resp, -3)
+    text = f"{err.get('message', '')} {err.get('data', '')}"
+    assert _POW_INVALID_NONCE_RE.search(
+        text
+    ), f"Expected exact Pow(InvalidNonce) error, got: {err!r}"
+    return err
+
+
 def _assert_eaglesong_clean_pow_reject(client: RPCClient, prop_id: str) -> None:
-    """Assert valid-root block with invalid Eaglesong nonce rejects with `Pow(InvalidNonce`."""
+    """Assert valid-root block with invalid Eaglesong nonce rejects with `Pow(InvalidNonce)`."""
     tpl = assert_block_template_schema(client.get_block_template())
     for probe in range(64):
         clean_blk = build_block_from_template_pure(
@@ -3000,7 +3013,7 @@ def _assert_eaglesong_clean_pow_reject(client: RPCClient, prop_id: str) -> None:
         )
         resp = client.call_full("submit_block", [tpl["work_id"], clean_blk])
         if "error" in resp:
-            assert_jsonrpc_error(resp, -3, "Pow(InvalidNonce")
+            _assert_eaglesong_invalid_nonce_err(resp)
             return
     raise AssertionError("Expected at least one invalid Eaglesong nonce")
 
@@ -3026,7 +3039,7 @@ def _assert_eaglesong_tampered_roots_into_view(client: RPCClient, prop_id: str) 
         cand["header"]["nonce"] = hex(probe)
         resp = client.call_full("submit_block", [tpl["work_id"], cand])
         if "error" in resp:
-            err = assert_jsonrpc_error(resp, -3, "Pow(InvalidNonce")
+            err = _assert_eaglesong_invalid_nonce_err(resp)
             assert "merkle" not in json.dumps(err).lower()
             saw_pow_reject = True
         elif accepted_pair is None:
