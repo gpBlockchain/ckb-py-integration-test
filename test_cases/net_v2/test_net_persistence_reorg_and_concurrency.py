@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Domain 4 (FG-NET-03) BanList persistence, Reorg convergence, 3-node relay,
 cross-chain auto-Ban, and concurrent Net RPC suite.
 
@@ -25,6 +26,7 @@ from framework.helper.tx_pool_builder import (
     TxBuildParams,
     build_transfer_tx,
     discover_dev_context,
+    mine_tx_to_state,
 )
 from framework.light_fixture import assert_jsonrpc_result, wait_rpc_ready
 from framework.net_asserter import (
@@ -593,6 +595,56 @@ def _assert_linear_topology(
         node_c.asserter.assert_inv_net_01_pair(snap_c, snap_b)
 
 
+def _assert_three_node_committed(
+    nodes: Tuple[ManagedNetNode, ManagedNetNode, ManagedNetNode],
+    tx_hash: str,
+) -> None:
+    """Reconcile source A & followers B/C sync_state, drained pools, and committed tx."""
+    node_a, node_b, node_c = nodes
+    committed_tip = node_a.client.get_tip_header()
+    committed_height = int(committed_tip["number"], 16)
+    committed_hash = committed_tip["hash"]
+    wait_sync_tip(node_b, committed_height, expected_hash=committed_hash)
+    wait_sync_tip(node_c, committed_height, expected_hash=committed_hash)
+
+    snap_a = node_a.asserter.capture()
+    node_a.asserter.assert_inv_net_04_sync(
+        snap_a,
+        SyncOracleSpec(
+            expect_ibd=False,
+            expect_default_quantiles=True,
+            expected_tip_number=committed_height,
+            expected_tip_hash=committed_hash,
+        ),
+    )
+    assert snap_a.sync_state["tip_hash"] == committed_hash
+    assert snap_a.sync_state["unverified_tip_hash"] == committed_hash
+    assert int(snap_a.sync_state["tip_number"], 16) == committed_height
+    for follower in (node_b, node_c):
+        follower.asserter.assert_inv_net_04_sync(
+            follower.asserter.capture(),
+            SyncOracleSpec(
+                expect_ibd=False,
+                expect_p2p_synced=True,
+                expect_default_quantiles=True,
+                expected_tip_number=committed_height,
+                expected_tip_hash=committed_hash,
+            ),
+        )
+
+    committed_block_hashes: Set[str] = set()
+    for node in nodes:
+        wait_until(
+            lambda n=node: not _tx_pool_hashes(n.client),
+            timeout=10.0,
+            desc="tx pool drained after commit",
+        )
+        committed = node.client.get_transaction(tx_hash)
+        assert committed["tx_status"]["status"] == "committed"
+        committed_block_hashes.add(committed["tx_status"]["block_hash"])
+    assert len(committed_block_hashes) == 1
+
+
 @pytest.mark.atomic_ids("NET-ST-07")
 def test_net_st_07_three_node_linear_relay_blocks_and_tx(
     net_custom_node_factory: NetNodeFactory,
@@ -657,6 +709,11 @@ def test_net_st_07_three_node_linear_relay_blocks_and_tx(
     assert_hex_h256(tx_hash, "relayed_tx_hash")
 
     wait_until(
+        lambda: tx_hash in _tx_pool_hashes(node_a.client),
+        timeout=15.0,
+        desc="tx present in source node A pool",
+    )
+    wait_until(
         lambda: tx_hash in _tx_pool_hashes(node_b.client),
         timeout=15.0,
         desc="tx relayed to middle node B",
@@ -666,18 +723,15 @@ def test_net_st_07_three_node_linear_relay_blocks_and_tx(
         timeout=15.0,
         desc="tx relayed through B to leaf node C",
     )
+    for node in (node_a, node_b, node_c):
+        assert tx_hash in _tx_pool_hashes(node.client)
     tx_on_c = node_c.client.get_transaction(tx_hash)
     assert tx_on_c is not None
     assert tx_on_c["tx_status"]["status"] in ("pending", "proposed")
 
-    # 3. Commit relayed tx on A and verify all three converge while staying linear.
-    assert mine_blocks(node_a, 3) == 8
-    hash_8 = node_a.client.get_tip_header()["hash"]
-    wait_sync_tip(node_b, 8, expected_hash=hash_8)
-    wait_sync_tip(node_c, 8, expected_hash=hash_8)
-    for node in (node_a, node_b, node_c):
-        committed = node.client.get_transaction(tx_hash)
-        assert committed["tx_status"]["status"] == "committed"
+    # 3. Commit relayed tx on A deterministically and verify full 3-node convergence.
+    mine_tx_to_state(node_a.client, tx_hash, "committed")
+    _assert_three_node_committed((node_a, node_b, node_c), tx_hash)
 
     _assert_linear_topology(node_a, node_b, node_c, check_pair_symmetry=True)
 

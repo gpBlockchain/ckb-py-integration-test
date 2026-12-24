@@ -1,3 +1,11 @@
+"""Legacy P2P WebSocket transport suite (archived for reference; fixed ports & ckb-cli).
+
+Domain 4 (`NET`) explicit pytest selection uses `pytest -m "domain_net"` in
+`test_cases/net_v2/` (with `pytest -m "domain_net and l0_smoke"` covering L0
+`NET-IN-17`, `NET-OUT-02/05/25/26/27` and L1 covering `NET-ST-07`, `NET-CFG-06`)
+using dynamic free ports, pure-Python signing, and zero bare `time.sleep()` waits.
+"""
+
 import time
 
 
