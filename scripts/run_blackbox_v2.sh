@@ -12,7 +12,7 @@ set -euo pipefail
 #   l0 [domain]       Run L0 Smoke suite across all 6 V2 domains (or a single domain)
 #   l1 [domain]       Run L0 + L1 Core suite across all 6 V2 domains (or a single domain)
 #   l2 [domain]       Run L0 + L1 + L2 Full suite across all 6 V2 domains (or a single domain)
-#   legacy-decoupled  Run all 17 decoupled lightweight legacy suites (light_dev_node)
+#   legacy-decoupled  Run all 20 decoupled lightweight legacy suites (light_dev_node)
 #   all               Run matrix -> lint -> foundation -> l2 -> legacy-decoupled sequentially
 #
 # Environment overrides (optional):
@@ -103,6 +103,9 @@ LEGACY_DECOUPLED_FILES=(
   "test_cases/feature/test_get_live_cell.py"
   "test_cases/replace_rpc/test_4309.py"
   "test_cases/replace_rpc/test_rpc.py"
+  "test_cases/tx_pool_refactor/test_15_fee_estimator_user_behavior.py"
+  "test_cases/tx_pool_refactor/test_16_relayer_retry_after_full_verify_queue.py"
+  "test_cases/tx_pool_refactor/test_17_relay_backpressure_fail_fast.py"
 )
 
 usage() {
@@ -116,7 +119,7 @@ Commands:
   l0 [domain]       Run L0 Smoke tests across all 6 V2 domains (or one domain, e.g. chain_v2)
   l1 [domain]       Run L0 + L1 Core tests across all 6 V2 domains (or one domain)
   l2 [domain]       Run L0 + L1 + L2 Full tests across all 6 V2 domains (or one domain)
-  legacy-decoupled  Run all 17 decoupled lightweight legacy test files
+  legacy-decoupled  Run all 20 decoupled lightweight legacy test files
   all               Run matrix, lint, foundation, l2, and legacy-decoupled in sequence
 
 Environment variables:

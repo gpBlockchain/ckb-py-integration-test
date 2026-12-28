@@ -1,4 +1,21 @@
+"""Decoupled PR #5248 `estimate_fee_rate` user-behavior regression on `light_dev_node`."""
+
 from framework.basic import CkbTest
+from framework.config import ACCOUNT_PRIVATE_1
+from framework.helper.tx_pool_builder import (
+    OutputSpec,
+    SHANNON_PER_CKB,
+    TxBuildParams,
+    build_transfer_tx,
+    discover_dev_context,
+    make_output_cell_input,
+    mine_tx_to_state,
+)
+from framework.light_fixture import (
+    DEFAULT_PREMINE_BLOCKS,
+    LightDevNode,
+    LightNodeOptions,
+)
 
 
 class TestFeeEstimatorUserBehavior(CkbTest):
@@ -7,22 +24,41 @@ class TestFeeEstimatorUserBehavior(CkbTest):
 
     @classmethod
     def setup_class(cls):
-        cls.node = cls.CkbNode.init_dev_by_port(
-            cls.CkbNodeConfigPath.CURRENT_TEST,
-            "tx_pool/pr5248_fee_estimator_user_behavior/node1",
-            8424,
-            8425,
+        cls._managed = LightDevNode(
+            LightNodeOptions(
+                name="pr5248_fee_estimator_user_behavior",
+                premine_blocks=DEFAULT_PREMINE_BLOCKS,
+                wait_indexer=False,
+                ckb_config_overrides={"ckb_fee_estimator_algorithm": "WeightUnitsFlow"},
+            )
         )
-        cls.node.prepare(
-            other_ckb_config={"ckb_fee_estimator_algorithm": "WeightUnitsFlow"}
+        cls.node = cls._managed.start(keep_logs_on_error=True)
+        client = cls.node.getClient()
+        cls._dev_ctx = discover_dev_context(client)
+        lock = dict(cls._dev_ctx.account1_cell.lock)
+        slice_cap = 360_000 * SHANNON_PER_CKB
+        split_fee = 10_000
+        outputs = [OutputSpec(slice_cap, lock) for _ in range(2)] + [
+            OutputSpec(
+                cls._dev_ctx.account1_cell.capacity - 2 * slice_cap - split_fee, lock
+            )
+        ]
+        split_tx = build_transfer_tx(
+            TxBuildParams(
+                inputs=[cls._dev_ctx.account1_cell],
+                fee=split_fee,
+                outputs=outputs,
+                cell_deps=[cls._dev_ctx.secp256k1_dep_group],
+                private_key=ACCOUNT_PRIVATE_1,
+            )
         )
-        cls.node.start()
-        cls.Miner.make_tip_height_number(cls.node, 30)
+        split_hash = client.send_transaction(split_tx, "passthrough")
+        mine_tx_to_state(client, split_hash, "committed")
+        cls._funding_cells = [make_output_cell_input(split_tx, idx) for idx in range(2)]
 
     @classmethod
     def teardown_class(cls):
-        cls.node.stop()
-        cls.node.clean()
+        cls._managed.stop(clean=True)
 
     def setup_method(self, method):
         self.did_pass = None
@@ -30,29 +66,26 @@ class TestFeeEstimatorUserBehavior(CkbTest):
 
     def _submit_high_fee_transaction(self):
         """Fund and submit a valid transaction whose fee rate exceeds the cap."""
-        account = self.Ckb_cli.util_key_info_by_private_key(
-            self.Config.ACCOUNT_PRIVATE_1
+        client = self.node.getClient()
+        input_cell = self._funding_cells.pop(0)
+        tx = build_transfer_tx(
+            TxBuildParams(
+                inputs=[input_cell],
+                fee=self.HIGH_FEE,
+                outputs=[
+                    OutputSpec(
+                        input_cell.capacity - self.HIGH_FEE,
+                        dict(input_cell.lock),
+                    )
+                ],
+                cell_deps=[self._dev_ctx.secp256k1_dep_group],
+                private_key=ACCOUNT_PRIVATE_1,
+            )
         )
-        fund_tx_hash = self.Ckb_cli.wallet_transfer_by_private_key(
-            self.Config.ACCOUNT_PRIVATE_1,
-            account["address"]["testnet"],
-            360000,
-            api_url=self.node.getClient().url,
-            fee_rate="1000",
-        )
-        self.Miner.miner_until_tx_committed(self.node, fund_tx_hash)
-
-        tx_hash = self.Tx.send_transfer_self_tx_with_input(
-            [fund_tx_hash],
-            ["0x0"],
-            self.Config.ACCOUNT_PRIVATE_1,
-            output_count=1,
-            fee=self.HIGH_FEE,
-            api_url=self.node.getClient().url,
-        )
+        tx_hash = client.send_transaction(tx, "passthrough")
         self.Node.wait_get_transaction(self.node, tx_hash, "pending")
 
-        tx_pool = self.node.getClient().get_raw_tx_pool(True)
+        tx_pool = client.get_raw_tx_pool(True)
         assert tx_hash in tx_pool["pending"]
         entry = tx_pool["pending"][tx_hash]
         assert int(entry["fee"], 16) == self.HIGH_FEE
@@ -82,7 +115,7 @@ class TestFeeEstimatorUserBehavior(CkbTest):
         self._assert_bounded_estimate("high_priority")
         assert self.node.getClient().tx_pool_info()["verify_queue_size"] == "0x0"
 
-        tx_response = self.Miner.miner_until_tx_committed(self.node, tx_hash)
+        tx_response = mine_tx_to_state(self.node.getClient(), tx_hash, "committed")
         assert tx_response["tx_status"]["status"] == "committed"
         tx_pool = self.node.getClient().get_raw_tx_pool(True)
         assert tx_hash not in tx_pool["pending"]

@@ -1032,7 +1032,7 @@ def test_net_out_13_set_ban_disconnects_and_blocks_reconnect(
 def test_net_out_14_set_ban_delete_exact_key_no_cidr_split(
     clean_pair: NetDualNodes,
 ) -> None:
-    """NET-OUT-14: set_ban(delete) unbans the canonical key, is idempotent, and never splits CIDRs."""
+    """NET-OUT-14: set_ban(delete) unbans the canonical key, is idempotent, never splits CIDRs."""
     node_a, node_b = clean_pair.managed_a, clean_pair.managed_b
 
     # (a) Ban 127.0.0.1 -> disconnect -> delete 127.0.0.1 -> reconnect immediately succeeds
@@ -1491,9 +1491,7 @@ def test_net_out_28_ping_peers_zero_conn_and_burst_nonblocking(
                 return True
         return False
 
-    wait_until(
-        _ping_protocol_open, timeout=15.0, desc=f"peer {b_id} /ckb/ping open"
-    )
+    wait_until(_ping_protocol_open, timeout=15.0, desc=f"peer {b_id} /ckb/ping open")
 
     for _ in range(10):
         assert assert_jsonrpc_result(node_a.client.call_full("ping_peers", [])) is None

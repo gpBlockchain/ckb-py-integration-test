@@ -1,9 +1,12 @@
+"""Decoupled PR #5239 relay backpressure fail-fast regression on `light_dev_node`."""
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from framework.basic import CkbTest
+from framework.light_fixture import LightDevNode, LightNodeOptions
 
 
 class TestRelayBackpressureFailFast(CkbTest):
@@ -14,25 +17,23 @@ class TestRelayBackpressureFailFast(CkbTest):
 
     @classmethod
     def setup_class(cls):
-        cls.node = cls.CkbNode.init_dev_by_port(
-            cls.CkbNodeConfigPath.CURRENT_TEST,
-            "tx_pool/pr5239_relay_backpressure_fail_fast",
-            8440,
-            8441,
+        cls._managed = LightDevNode(
+            LightNodeOptions(
+                name="pr5239_relay_backpressure_fail_fast",
+                premine_blocks=0,
+                wait_indexer=False,
+                ckb_config_overrides={
+                    "ckb_rpc_batch_limit": 1000,
+                    "ckb_rpc_max_request_body_size": 64 * 1024 * 1024,
+                    "ckb_tx_pool_max_tx_verify_workers": 0,
+                },
+            )
         )
-        cls.node.prepare(
-            other_ckb_config={
-                "ckb_rpc_batch_limit": 1000,
-                "ckb_rpc_max_request_body_size": 64 * 1024 * 1024,
-                "ckb_tx_pool_max_tx_verify_workers": 0,
-            }
-        )
-        cls.node.start()
+        cls.node = cls._managed.start(keep_logs_on_error=True)
 
     @classmethod
     def teardown_class(cls):
-        cls.node.stop()
-        cls.node.clean()
+        cls._managed.stop(clean=True)
 
     def setup_method(self, method):
         self.did_pass = None
@@ -107,7 +108,9 @@ class TestRelayBackpressureFailFast(CkbTest):
                 {
                     "capacity": "0x2540be400",
                     "lock": {
-                        "code_hash": "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8",
+                        "code_hash": (
+                            "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8"
+                        ),
                         "hash_type": "type",
                         "args": lock_arg,
                     },
@@ -125,7 +128,7 @@ class TestRelayBackpressureFailFast(CkbTest):
                 self.node.getClient().clear_tx_verify_queue()
                 self.node.getClient().tx_pool_info()
                 return
-            except Exception as err:
+            except Exception as err:  # pylint: disable=broad-exception-caught
                 last_error = err
                 time.sleep(1)
         raise AssertionError(f"tx-pool RPC did not recover: {last_error}")

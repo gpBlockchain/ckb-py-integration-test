@@ -35,7 +35,6 @@ from test_cases.feature.alert_message import (
 )
 from test_cases.feature.tcp_delay import TcpDelayProxy
 
-
 ROOT = Path(get_project_root())
 ALERT_ID = 110
 MODES = [("default",), ("legacy",)]

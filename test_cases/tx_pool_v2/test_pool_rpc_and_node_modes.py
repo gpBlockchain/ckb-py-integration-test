@@ -10,7 +10,8 @@ Covers the exact 21 atomic test points assigned to `FG-POOL-06` in
                `TPO-CFG-05`, `TPO-CFG-06` (L1); `TPO-CFG-10` (L2)
 
 Also includes a smoke verification for `Pow::Dummy` `IntegrationTest`
-(`send_test_transaction`, `tx_pool_ready`) and `Experiment::dry_run_transaction`.
+(`send_test_transaction`, `tx_pool_ready`) and `Experiment` RPCs
+(`dry_run_transaction`, `estimate_fee_rate`).
 Zero bare `time.sleep` calls; all synchronization uses `wait_until` or socket deadlines.
 """
 
@@ -63,6 +64,7 @@ from framework.test_node import CkbNode
 from framework.tx_pool_asserter import (
     ExpectedTxState,
     TxPoolAsserter,
+    assert_pool_snapshot_consistent,
     assert_pool_tx_detail_schema,
     assert_tx_pool_info_schema,
     assert_tx_verbosity_triplet,
@@ -1967,3 +1969,145 @@ def test_deprecated_rpc_enabled_counterpart_parity(
         assert assert_wire_hex_uint(dry_cycles["cycles"], "dry_cycles") == int(
             est_cycles["cycles"], 16
         )
+
+
+_FEE_ESTIMATOR_MIN_RATE = 1_000
+_FEE_ESTIMATOR_MAX_BUCKET_RATE = 2_000_000
+_FEE_ESTIMATOR_HIGH_FEE = 10_000_000_000_000
+_FEE_ESTIMATOR_MODES = (
+    "no_priority",
+    "low_priority",
+    "medium_priority",
+    "high_priority",
+)
+
+
+def _assert_bounded_fee_rate(
+    client: RPCClient,
+    params: Sequence[Any],
+    label: str,
+) -> int:
+    resp = client.call_full("estimate_fee_rate", list(params))
+    raw_rate = assert_jsonrpc_result(resp)
+    value = assert_wire_hex_uint(raw_rate, f"estimate_fee_rate[{label}]")
+    assert _FEE_ESTIMATOR_MIN_RATE <= value <= _FEE_ESTIMATOR_MAX_BUCKET_RATE, (
+        f"[{label}] fee_rate {value} outside "
+        f"[{_FEE_ESTIMATOR_MIN_RATE}, {_FEE_ESTIMATOR_MAX_BUCKET_RATE}]"
+    )
+    return value
+
+
+def _submit_high_fee_estimator_tx(
+    client: RPCClient, dev_ctx: DevGenesisContext
+) -> Tuple[str, Dict[str, Any]]:
+    """Fund a dedicated UTXO and admit a tx whose fee rate exceeds MAX_BUCKET_FEE_RATE."""
+    lock = dict(dev_ctx.account1_cell.lock)
+    fund_cap = 360_000 * SHANNON_PER_CKB
+    fund_fee = 10_000
+    fund_tx = build_transfer_tx(
+        TxBuildParams(
+            inputs=[dev_ctx.account1_cell],
+            fee=fund_fee,
+            outputs=[
+                OutputSpec(fund_cap, lock),
+                OutputSpec(dev_ctx.account1_cell.capacity - fund_cap - fund_fee, lock),
+            ],
+            cell_deps=[dev_ctx.secp256k1_dep_group],
+            private_key=ACCOUNT_PRIVATE_1,
+        )
+    )
+    fund_hash = client.send_transaction(fund_tx, "passthrough")
+    mine_tx_to_state(client, fund_hash, "committed")
+
+    high_fee_tx = build_transfer_tx(
+        TxBuildParams(
+            inputs=[make_output_cell_input(fund_tx, 0)],
+            fee=_FEE_ESTIMATOR_HIGH_FEE,
+            outputs=[OutputSpec(fund_cap - _FEE_ESTIMATOR_HIGH_FEE, lock)],
+            cell_deps=[dev_ctx.secp256k1_dep_group],
+            private_key=ACCOUNT_PRIVATE_1,
+        )
+    )
+    high_fee_hash = client.send_transaction(high_fee_tx, "passthrough")
+    assert high_fee_hash == calc_tx_hash(high_fee_tx)
+
+    raw_pool = client.get_raw_tx_pool(True)
+    assert high_fee_hash in raw_pool["pending"]
+    entry = raw_pool["pending"][high_fee_hash]
+    assert int(entry["fee"], 16) == _FEE_ESTIMATOR_HIGH_FEE
+    weight_upper = max(int(entry["size"], 16), int(entry["cycles"], 16))
+    assert (
+        _FEE_ESTIMATOR_HIGH_FEE * 1_000 // weight_upper > _FEE_ESTIMATOR_MAX_BUCKET_RATE
+    )
+    assert client.tx_pool_info()["verify_queue_size"] == "0x0"
+    return high_fee_hash, entry
+
+
+@pytest.mark.l0_smoke
+def test_l0_estimate_fee_rate_high_fee_bounds_stability_and_priorities(
+    request: pytest.FixtureRequest,
+) -> None:
+    """Verify `estimate_fee_rate` under high-fee pool load, all priority modes, and read-only."""
+    spec = CustomNodeSpec(
+        name="pool_v2_fee_estimator_behavior",
+        premine_blocks=15,
+        ckb_overrides={
+            "ckb_rpc_modules": list(_DEFAULT_RPC_MODULES),
+            "ckb_fee_estimator_algorithm": "WeightUnitsFlow",
+        },
+    )
+    with custom_dev_node(spec, request=request) as running:
+        client = running.client
+        high_fee_hash, entry = _submit_high_fee_estimator_tx(
+            client, discover_dev_context(client)
+        )
+
+        # Verify priority target behavior on WeightUnitsFlow (enable_fallback=False vs True):
+        # At ~18 blocks post-boot, `high_priority` (requires 2 * 5 = 10 blocks) succeeds
+        # without fallback, whereas longer targets (42 / 128 / 256 blocks) reject with
+        # `lack of empirical data` unless `enable_fallback=True`.
+        tip_hash_before = client.get_tip_header()["hash"]
+        _assert_bounded_fee_rate(
+            client, ["high_priority", False], "high_priority/no_fb"
+        )
+        for longer_mode in ("no_priority", "low_priority", "medium_priority"):
+            assert_jsonrpc_error(
+                client.call_full("estimate_fee_rate", [longer_mode, False]),
+                -1,
+                "lack of empirical data",
+            )
+        rates_with_fb = [
+            _assert_bounded_fee_rate(client, [mode, True], f"{mode}/fb")
+            for mode in _FEE_ESTIMATOR_MODES
+        ]
+        assert rates_with_fb == sorted(rates_with_fb)
+        _assert_bounded_fee_rate(client, [], "default_omitted")
+        _assert_bounded_fee_rate(client, [None, None], "default_nulls")
+        assert_jsonrpc_error(
+            client.call_full("estimate_fee_rate", ["invalid_priority", False]),
+            -32602,
+        )
+
+        # Repeated-call determinism and strict non-mutation of tip and pending tx.
+        repeated = [
+            assert_wire_hex_uint(
+                client.estimate_fee_rate("high_priority", False),
+                f"repeated_{idx}",
+            )
+            for idx in range(5)
+        ]
+        assert len(set(repeated)) == 1
+        assert _FEE_ESTIMATOR_MIN_RATE <= repeated[0] <= _FEE_ESTIMATOR_MAX_BUCKET_RATE
+        assert client.get_tip_header()["hash"] == tip_hash_before
+        assert client.get_raw_tx_pool(True)["pending"][high_fee_hash] == entry
+        assert client.tx_pool_info()["verify_queue_size"] == "0x0"
+        assert_pool_snapshot_consistent(client)
+
+        # Commit the high-fee tx and verify estimator stays healthy post-commit.
+        committed = mine_tx_to_state(client, high_fee_hash, "committed")
+        assert committed["tx_status"]["status"] == "committed"
+        pool_post_commit = client.get_raw_tx_pool(True)
+        assert high_fee_hash not in pool_post_commit["pending"]
+        assert high_fee_hash not in pool_post_commit["proposed"]
+        _assert_bounded_fee_rate(client, ["high_priority", False], "post_commit_high")
+        _assert_bounded_fee_rate(client, ["medium_priority", True], "post_commit_med")

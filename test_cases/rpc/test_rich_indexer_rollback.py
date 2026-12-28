@@ -25,7 +25,6 @@ from framework.basic import CkbTest
 from framework.rpc import RPCClient
 from framework.util import get_project_root
 
-
 ROOT = Path(get_project_root())
 BACKENDS = [("postgres",), ("sqlite",)]
 TIMEOUT = 60

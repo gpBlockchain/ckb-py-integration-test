@@ -68,9 +68,7 @@ EXIT_IO = 66
 EXIT_PANIC = 101
 EXIT_FAILURE = 113
 ZERO_H256 = "0x" + "0" * 64
-BUNDLED_CHAINS = frozenset(
-    {"ckb", "ckb_testnet", "ckb_staging", "ckb_dev"}
-)
+BUNDLED_CHAINS = frozenset({"ckb", "ckb_testnet", "ckb_staging", "ckb_dev"})
 _SPEC_MISMATCH_RE = re.compile(
     r"chain_spec_hash mismatch:\s*Config\(Byte32\((0x[0-9a-f]{64})\)\),\s*"
     r"storage\(Byte32\((0x[0-9a-f]{64})\)\)"

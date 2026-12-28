@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Domain 4 (FG-NET-05) `[network]` quota, whitelist, BlockRelayOnly, discovery,
 heartbeat, and bootnode mode suite.
 
@@ -960,9 +961,7 @@ def test_net_cfg_12_bootnode_mode_inbound_eviction(
     # identified. The assertion itself is unchanged.
     def _retained_peers_identified() -> bool:
         peers = boot_node.client.get_peers()
-        return bool(peers) and all(
-            peer.get("version") != "unknown" for peer in peers
-        )
+        return bool(peers) and all(peer.get("version") != "unknown" for peer in peers)
 
     wait_until(
         _retained_peers_identified,

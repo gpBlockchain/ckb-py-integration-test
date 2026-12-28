@@ -9,7 +9,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from framework.basic import CkbTest
 
-
 AUTH_TOKEN = "miner-notify-secret-5257"
 REQUEST_TIMEOUT_SECONDS = 5
 STARTUP_TIMEOUT_SECONDS = 15

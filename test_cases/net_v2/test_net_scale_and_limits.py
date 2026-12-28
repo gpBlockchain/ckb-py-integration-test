@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """Domain 4 (FG-NET-04) Scale, 1024 Ban cleanup, 50-addr cap, 512-block & 597KB sync suite.
 
 Covers the exact 6 atomic test points assigned to `FG-NET-04` (`4.B.4`) in
@@ -623,9 +624,7 @@ def _wait_hub_neighbors_identified(
             identified
         ):
             return None
-        if not all(
-            _sees_identified(neighbor, hub_id) for neighbor in neighbors
-        ):
+        if not all(_sees_identified(neighbor, hub_id) for neighbor in neighbors):
             return None
         return hub_peers
 

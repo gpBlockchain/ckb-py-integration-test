@@ -14,7 +14,6 @@ import pytest
 from framework.basic import CkbTest
 from framework.util import get_project_root
 
-
 CKB_CLI_BIN = os.path.join(get_project_root(), "source", "ckb-cli")
 TCP_PORT = 21914
 MINER_LOCK_ARGS = "0x8883a512ee2383c01574a328f60eeccbb4d78240"

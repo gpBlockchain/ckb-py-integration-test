@@ -1445,10 +1445,12 @@ def test_dual_node_reorg_tx_migration_proofs_econ_state_and_dao_bugs(
         rpc_a.get_live_cell_with_include_tx_pool("0x0", fix.tx_mig_hash, True, False)
     )
     assert mig_cell["status"] == "live" and mig_cell["block_hash"] == b_b3
-    proof_mig_b, _ = asserter_a.assert_inv_chain_07_merkle_proofs(
-        b_b3, [fix.tx_mig_hash]
+    assert (
+        asserter_a.assert_inv_chain_07_merkle_proofs(b_b3, [fix.tx_mig_hash])[0][
+            "proof"
+        ]["indices"]
+        != pre.proof_mig_a["proof"]["indices"]
     )
-    assert proof_mig_b["proof"]["indices"] != pre.proof_mig_a["proof"]["indices"]
 
     # CPD-OUT-15 + CPD-ST-02 (FIND-CH-10): get_*_proof rejects tx_a.
     # On 0.211.0, verify_* also rejects proofs whose block is no longer on the main chain.
