@@ -641,17 +641,52 @@ def _strip_block_for_submit(block_view: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _kick_stalled_peer_sync(src_rpc: Any, dst_rpc: Any) -> None:
+    """Reconnect a stalled peer pair so CKB Sync immediately exchanges GetHeaders."""
+    src_info = src_rpc.local_node_info()
+    dst_info = dst_rpc.local_node_info()
+    src_id = src_info["node_id"]
+    dst_id = dst_info["node_id"]
+    src_addr = src_info["addresses"][0]["address"].replace("0.0.0.0", "127.0.0.1")
+    dst_rpc.call_full("remove_node", [src_id], timeout=2.0)
+    src_rpc.call_full("remove_node", [dst_id], timeout=2.0)
+    wait_until(
+        lambda: all(p.get("node_id") != src_id for p in dst_rpc.get_peers())
+        and all(p.get("node_id") != dst_id for p in src_rpc.get_peers()),
+        timeout=3.0,
+        interval=0.05,
+        desc="stalled sync peer disconnect",
+    )
+    dst_rpc.call_full("add_node", [src_id, src_addr], timeout=2.0)
+
+
 def _wait_synced_to_tip(
     src_rpc: Any, dst_rpc: Any, timeout: float = 20.0
 ) -> Tuple[int, str]:
-    """Wait until `dst_rpc` tip & tx_pool match `src_rpc` tip."""
+    """Wait until `dst_rpc` tip & tx_pool match `src_rpc` tip (reconnecting if stalled)."""
     src_tip = src_rpc.get_tip_header()
     target_num = int(src_tip["number"], 16)
     target_hash = src_tip["hash"]
+    stall: Dict[str, Any] = {
+        "last_hash": None,
+        "last_progress": time.monotonic(),
+        "kicks": 0,
+    }
 
     def _ready() -> bool:
+        now = time.monotonic()
         dst_tip = dst_rpc.get_tip_header()
+        if dst_tip["hash"] != stall["last_hash"]:
+            stall["last_hash"] = dst_tip["hash"]
+            stall["last_progress"] = now
         if dst_tip["hash"] != target_hash:
+            if stall["kicks"] < 2 and now - stall["last_progress"] >= 4.0:
+                stall["kicks"] += 1
+                stall["last_progress"] = now
+                try:
+                    _kick_stalled_peer_sync(src_rpc, dst_rpc)
+                except (requests.RequestException, TimeoutError, KeyError, IndexError):
+                    pass
             return False
         pool = dst_rpc.tx_pool_info()
         return pool["tip_hash"] == target_hash
