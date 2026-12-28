@@ -354,7 +354,7 @@ def test_net_in_05_set_ban_valid_ipv4_and_cidr(
         ),
         ("ipv6_slash32", "2001:db8::/32", "2001:db8::/32"),
         ("ipv6_loopback", "::1", "::1/128"),
-        ("ipv6_v4_mapped", "::ffff:192.0.2.1", "::ffff:192.0.2.1/128"),
+        ("ipv6_v4_mapped", "::ffff:192.0.2.1", "192.0.2.1/32"),
         ("ipv6_unspec_slash64", "::/64", "::/64"),
     ],
 )
