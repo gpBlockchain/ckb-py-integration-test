@@ -11,8 +11,8 @@ Covers the exact 34 L1 Core atomic test points assigned to `FG-CHAIN-03` (`1.B.3
 Known CKB upstream bugs explicitly locked with `@pytest.mark.known_ckb_bug(...)`:
 - `FIND-CH-03` (`chain/src/verify.rs`, `store/src/transaction.rs`): on CKB 0.211.0, a
   side-chain epoch head does not overwrite the canonical epoch-number index, and a
-  cross-epoch Reorg deletes the detached epoch index, so `get_epoch_by_number` no longer
-  returns that detached epoch. The truncate case still locks the old stale-epoch assertion.
+  cross-epoch Reorg or `truncate` deletes the detached epoch index, so
+  `get_epoch_by_number` returns `null` for that detached epoch.
 - `FIND-CH-04` (`chain/src/verify.rs:886-888,262-272`; `util/indexer-sync/src/lib.rs:149-182`):
   `truncate` leaves detached blocks & `ext.verified=Some(true)` in RocksDB (blocking
   resubmission with `Ok(false)`) and stalls Indexer/RichIndexer until `old_tip + 1`.
@@ -1848,6 +1848,7 @@ def _warm_cache_and_collect_pre_truncate(
         {"tx_hash": dep_pre_hash, "index": "0x0"}, old_hashes[15]
     )
     ep1_before = assert_epoch_view_schema(rpc_b.get_epoch_by_number("0x1"))
+    assert int(ep1_before["number"], 16) == 1
     return (
         old_hashes,
         old_blocks_v2,
@@ -1962,11 +1963,16 @@ def _assert_post_truncate_height9(rpc_b: Any, state: _TruncateRichState) -> None
             -32602,
             "not yet in block",
         )
-    # FIND-CH-04 + FIND-CH-10 sentinel: truncated block still in DB -> verify_* passes!
-    assert rpc_b.verify_transaction_proof(state.proof_spend) == [state.tx_spend_hash]
-    assert rpc_b.verify_transaction_and_witness_proof(state.w_proof_spend) == [
-        state.tx_spend_hash
-    ]
+    # On 0.211.0, verify_* rejects proofs whose block is no longer on the main chain.
+    for method, proof in (
+        ("verify_transaction_proof", state.proof_spend),
+        ("verify_transaction_and_witness_proof", state.w_proof_spend),
+    ):
+        assert_jsonrpc_error(
+            rpc_b.call_full(method, [proof]),
+            -32602,
+            "on the main chain",
+        )
     for h_num in range(1, 10):
         assert rpc_b.get_block_economic_state(rpc_b.get_block_hash(hex(h_num))) is None
     for old_h in state.old_hashes.values():
@@ -1994,7 +2000,7 @@ def _assert_post_truncate_height9(rpc_b: Any, state: _TruncateRichState) -> None
 
     # CES-ST-02 & CMM-OUT-18: epoch/IBD latch, partial pool reset & Indexer stall at 20.
     assert int(rpc_b.get_current_epoch()["number"], 16) == 0
-    assert rpc_b.get_epoch_by_number("0x1") == state.ep1_before
+    assert rpc_b.get_epoch_by_number("0x1") is None
     depl = assert_deployments_info_schema(rpc_b.get_deployments_info())
     assert depl["hash"] == state.hash_9 and depl["epoch"] == "0x0"
     info = assert_blockchain_info_schema(rpc_b.get_blockchain_info())
@@ -2015,9 +2021,7 @@ def _assert_post_truncate_height9(rpc_b: Any, state: _TruncateRichState) -> None
     assert int(rpc_b.get_indexer_tip()["block_number"], 16) == 20
 
 
-@pytest.mark.known_ckb_bug("FIND-CH-03")
 @pytest.mark.known_ckb_bug("FIND-CH-04")
-@pytest.mark.known_ckb_bug("FIND-CH-10")
 @pytest.mark.known_ckb_bug("FIND-CH-11")
 @pytest.mark.atomic_ids(
     "CBH-ST-03",
@@ -2028,19 +2032,21 @@ def _assert_post_truncate_height9(rpc_b: Any, state: _TruncateRichState) -> None
     "CMM-ST-03",
 )
 def test_truncate_cache_coherence_cross_epoch_pool_and_resubmit_bug() -> None:
-    """Verify full cross-domain `truncate` semantics and lock FIND-CH-03/04/10/11 sentinels.
+    """Verify full cross-domain `truncate` semantics, fixed FIND-CH-03/10, and lock FIND-CH-04/11.
+
+    On CKB 0.211.0:
+    - FIND-CH-03: after cross-epoch `truncate` back to Epoch 0,
+      `get_epoch_by_number("0x1")` returns `None`.
+    - FIND-CH-10: `verify_transaction*_proof` rejects proofs for truncated blocks with
+      `-32602` / `Cannot find block ... on the main chain`.
 
     Known upstream bugs locked to current CKB behavior:
-    - FIND-CH-03 (`verify.rs:867-907`): `get_epoch_by_number("0x1")` returns stale Epoch 1
-      after cross-epoch `truncate` back to Epoch 0. Flip to `is None` once fixed.
     - FIND-CH-04 (`verify.rs:886-888,262-272`): `truncate` fails to delete detached blocks,
       leaving them readable via `get_fork_block`, causing `submit_block(old_block_10)` to hit
       `ext.verified==Some(true)` (`Ok(false)`) while tip stays stuck at 9, and leaving
       Indexer stalled at 20. Flip resubmission & residual checks once fixed upstream.
-    - FIND-CH-10 & FIND-CH-11 combined with FIND-CH-04: `verify_transaction*_proof` and
-      `calculate_dao_maximum_withdraw(WithdrawingHeaderHash)` still succeed on truncated
-      blocks until `FIND-CH-04` physically removes them (flip to `"Cannot find block"` /
-      `-5 InvalidHeader` once fixed).
+    - FIND-CH-11: `calculate_dao_maximum_withdraw(WithdrawingHeaderHash)` still succeeds
+      on a truncated header.
     """
     short_epoch_spec = {
         "params.genesis_epoch_length": 10,

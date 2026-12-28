@@ -119,7 +119,7 @@
 | **`FIND-05`** | **P1** | `remove_entry_and_descendants` 先删 `links` 再删节点，遗留存活祖先脏 `EvictKey` 权重 | `tx-pool/src/component/pool_map.rs:260-273` | `test_cases/tx_pool_v2/test_pool_lifecycle_and_reconcile.py` |
 | **`FIND-CH-01`** | **P0** | `ChainStore::get_packed_block` 漏接 `freezer()` 回读，冷缓存下查询已冻结块静默返回 `null` | `store/src/store.rs:498-543` | `test_cases/chain_v2/test_chain_destructive_and_sentinels.py` |
 | **`FIND-CH-02`** | **P0** | `get_cellbase` 等读接口漏查 Freezer，调用 `get_block_economic_state` 触发 Rust **Panic** | `store/src/store.rs:469-477` | `test_cases/chain_v2/test_chain_destructive_and_sentinels.py` |
-| **`FIND-CH-03`** | **P0** | 0.211.0 上侧链写入与跨 Epoch 重组不再污染 `COLUMN_EPOCH`：侧链 epoch 头不改写主链索引，重组卸下的未来 epoch 查不到。truncate 后的残留仍由 truncate 用例按旧断言锁定 | `chain/src/verify.rs:326-328,867-907` | `test_cases/chain_v2/test_chain_reorg_and_truncate.py` |
+| **`FIND-CH-03`** | **P0** | 0.211.0 上侧链写入、跨 Epoch 重组和跨 epoch `truncate` 不再污染 `COLUMN_EPOCH`：侧链 epoch 头不改写主链索引，重组或 `truncate` 卸下的未来 epoch 查不到，`get_epoch_by_number` 返回 `null` | `chain/src/verify.rs:326-328,867-907` | `test_cases/chain_v2/test_chain_reorg_and_truncate.py` |
 | **`FIND-CH-04`** | **P0** | `truncate` 误遍历空 `fork.attached_blocks()` 残留已截断块且导致 Indexer 停滞于旧高度 | `chain/src/verify.rs:886-888` | `test_cases/chain_v2/test_chain_reorg_and_truncate.py` |
 | **`FIND-CH-05`** | **P0** | `get_block_template` 的 `bytes_limit` / `proposals_limit` / `max_version` 三参数在源码中被模式匹配静默丢弃 | `tx-pool/src/service.rs:809-813` | `test_cases/chain_v2/test_chain_params_and_protocol.py` |
 | **`FIND-CH-06`** | **P0** | `calculate_dao_field` 对不存在 `parent_hash` 等输入调 `.expect()` 引发节点线程 **Panic** | `rpc/src/module/test.rs:722-760` | `test_cases/chain_v2/test_chain_destructive_and_sentinels.py` |
