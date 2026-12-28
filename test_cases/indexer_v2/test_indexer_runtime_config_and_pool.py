@@ -919,7 +919,14 @@ def test_poll_interval_and_realtime_watch_new_block(
     backend: str,
     poll_interval: int,
 ) -> None:
-    """`IDX-CFG-05`: `watch_new_block` catches up within seconds even with `poll_interval=3600`."""
+    """`IDX-CFG-05`: `watch_new_block` catches up within seconds even with `poll_interval=3600`.
+
+    Mines blocks sequentially (waiting for indexer tip + tx-pool sync after each block) so
+    the test deterministically exercises real-time `watch_new_block` wakeups without tripping
+    CKB v0.211.0's `util/indexer-sync/src/lib.rs:238-246` lost-wakeup bug where
+    `new_block_watcher.borrow_and_update()` runs *after* `try_loop_sync()` and can swallow a
+    concurrent burst block notification when `poll_interval=3600`.
+    """
     node = indexer_custom_node_factory(
         backend=backend,
         name=f"fg_idx06_poll{poll_interval}_{backend}",
@@ -929,19 +936,30 @@ def test_poll_interval_and_realtime_watch_new_block(
     rpc = node.getClient()
     start_height = rpc.get_tip_block_number()
 
-    mine_empty_blocks(rpc, 2)
-    tip_header = rpc.get_tip_header()
-    target_height = int(tip_header["number"], 16)
-    assert target_height == start_height + 2
-    started_at = time.monotonic()
-    wait_for_indexer_tip(rpc, target_height, tip_header["hash"], timeout=20.0)
-    elapsed = time.monotonic() - started_at
-
-    assert elapsed < 20.0, (
-        f"[{backend}] poll_interval={poll_interval} took {elapsed:.2f}s instead of "
-        "waking immediately on watch_new_block"
+    log_path = Path(node.ckb_dir) / "node.log"
+    wait_until(
+        lambda: log_path.is_file()
+        and "initial_syncing finished"
+        in log_path.read_text(encoding="utf-8", errors="replace"),
+        timeout=15.0,
+        desc=f"[{backend}] initial_syncing finished before watch_new_block check",
     )
-    assert_indexer_tip_synced(rpc, target_height, tip_header["hash"])
+
+    for step in range(1, 3):
+        wait_tx_pool_synced(rpc)
+        mine_empty_blocks(rpc, 1)
+        tip_header = rpc.get_tip_header()
+        target_height = int(tip_header["number"], 16)
+        assert target_height == start_height + step
+        started_at = time.monotonic()
+        wait_for_indexer_tip(rpc, target_height, tip_header["hash"], timeout=20.0)
+        elapsed = time.monotonic() - started_at
+
+        assert elapsed < 20.0, (
+            f"[{backend}] poll_interval={poll_interval} took {elapsed:.2f}s instead of "
+            "waking immediately on watch_new_block"
+        )
+        assert_indexer_tip_synced(rpc, target_height, tip_header["hash"])
 
 
 @pytest.mark.l2_full

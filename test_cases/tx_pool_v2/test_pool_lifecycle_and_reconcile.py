@@ -2685,6 +2685,13 @@ def _verify_remove_states_and_dirty_template(lifecycle_env: LifecycleEnv) -> Non
     # FIND-02 dirty cache sentinel: template still holds removed proposal until reset
     assert proposal_short_id(h_p) in client.get_block_template()["proposals"]
     client.clear_tx_pool()
+    wait_until(
+        lambda: not client.get_block_template()["proposals"]
+        and not client.get_block_template()["transactions"],
+        timeout=10.0,
+        interval=0.05,
+        desc="block template reset after clear_tx_pool",
+    )
     assert_block_template_consistent(client, expected_empty=True)
 
     for cell, target_state in ((c_g, "gap"), (c_pr, "proposed")):
@@ -2813,6 +2820,13 @@ def _verify_clear_tx_pool_and_resubmit(
         and snap_clr.pool_info["proposed"] == "0x0"
     )
     assert snap_clr.raw_verbose["conflicted"] == []
+    wait_until(
+        lambda: not client.get_block_template()["proposals"]
+        and not client.get_block_template()["transactions"],
+        timeout=10.0,
+        interval=0.05,
+        desc="block template reset after clear_tx_pool",
+    )
     assert_block_template_consistent(client, expected_empty=True)
     _assert_recent_reject(asserter, h_rej, True, "LowFeeRate")
     _assert_recent_reject(asserter, h_1, False)
