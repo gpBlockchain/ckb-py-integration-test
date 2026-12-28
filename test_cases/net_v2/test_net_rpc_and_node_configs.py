@@ -610,7 +610,20 @@ def test_net_disabled_module_priority_and_p2p_sync(
     bc_info = disabled.client.get_blockchain_info()
     assert isinstance(bc_info, dict) and bc_info["chain"] == "ckb_dev"
 
-    source_peers = wait_peer_count(source, 1, timeout=15.0)
+    wait_peer_count(source, 1, timeout=15.0)
+    # Wait for Identify handshake so steady-state `version != 'unknown'` is observable.
+    source_peers = wait_until(
+        lambda: (
+            peers
+            if (
+                len(peers := source.client.get_peers()) == 1
+                and peers[0].get("version") != "unknown"
+            )
+            else None
+        ),
+        timeout=15.0,
+        desc="source observes identified peer (version != unknown)",
+    )
     assert_remote_node_schema(source_peers[0])
 
     mine_blocks(source, 3)

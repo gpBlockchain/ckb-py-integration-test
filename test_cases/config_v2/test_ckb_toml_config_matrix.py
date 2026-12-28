@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
+import signal
 import socket
 import sys
 from typing import Any, Dict, List, Optional, Tuple
@@ -1001,10 +1002,16 @@ def _assert_rpc_address_failures(node: ManagedConfigNode) -> None:
         _write_toml_dict(node.ckb_toml, cfg_busy)
         probe_busy = node.probe_startup_failure(timeout=15.0)
         assert not probe_busy.rpc_reachable
-        assert probe_busy.returncode == EXIT_PANIC
+        # Linux CKB panic teardown can abort with SIGABRT (-6) after logging the
+        # AddrInUse panic when background RocksDB/init threads race on exit.
+        assert probe_busy.returncode in (EXIT_PANIC, -signal.SIGABRT), (
+            f"Unexpected busy rpc.listen_address exit {probe_busy.returncode}: "
+            f"{probe_busy.output}"
+        )
         assert (
             "AddrInUse" in probe_busy.output
             and "Address already in use" in probe_busy.output
+            and "panicked" in probe_busy.output
         ), f"Unexpected busy rpc.listen_address output: {probe_busy.output}"
     finally:
         blocker.close()
