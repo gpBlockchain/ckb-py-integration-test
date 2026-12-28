@@ -1480,6 +1480,21 @@ def test_net_out_28_ping_peers_zero_conn_and_burst_nonblocking(
     b_id = node_b.client.local_node_info()["node_id"]
     connect_pair(node_a, node_b)
 
+    # connect_pair returns once the peer shows up in get_peers(), which can be
+    # before /ckb/ping opens. ping_peers only pings sessions whose ping protocol is
+    # already open and does not replay the request later, so wait for /ckb/ping first.
+    def _ping_protocol_open() -> bool:
+        for peer in node_a.client.get_peers():
+            if peer.get("node_id") == b_id and PING_PROTOCOL_ID in {
+                int(proto["id"], 16) for proto in peer["protocols"]
+            }:
+                return True
+        return False
+
+    wait_until(
+        _ping_protocol_open, timeout=15.0, desc=f"peer {b_id} /ckb/ping open"
+    )
+
     for _ in range(10):
         assert assert_jsonrpc_result(node_a.client.call_full("ping_peers", [])) is None
 
