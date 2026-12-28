@@ -274,11 +274,11 @@ def test_cfg_out_01_ckb_version_matches_rpc_local_node_info(
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-OUT-02", "INV-CFG-04")
 def test_cfg_out_02_init_list_chains_exact_inventory() -> None:
-    """`ckb init --list-chains` outputs the exact 5 built-in chain identifiers."""
+    """`ckb init --list-chains` outputs the exact 4 built-in chain identifiers on CKB 0.211.0."""
     res = run_ckb_cli(["init", "--list-chains"])
     assert res.returncode == 0, f"--list-chains failed: {res.combined}"
     chains = [line.strip() for line in res.stdout.splitlines() if line.strip()]
-    assert chains == ["mainnet", "testnet", "preview", "staging", "dev"]
+    assert chains == ["mainnet", "testnet", "staging", "dev"]
 
 
 @pytest.mark.domain_config
