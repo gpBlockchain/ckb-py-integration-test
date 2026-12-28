@@ -964,6 +964,13 @@ def test_real_node_parent_child_live_cells_and_multi_output_rbf(
         child_hash, expect_recorded=True, expect_type="RBFRejected"
     )
     client.clear_tx_pool()
+    wait_until(
+        lambda: not client.get_block_template()["proposals"]
+        and not client.get_block_template()["transactions"],
+        timeout=10.0,
+        interval=0.05,
+        desc="block template reset after clear_tx_pool",
+    )
     assert_block_template_consistent(client, expected_empty=True)
     assert_tx_verbosity_triplet(client, rbf_hash, "unknown")
 
