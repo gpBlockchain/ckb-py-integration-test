@@ -555,8 +555,9 @@ def test_net_cfg_05_whitelist_only_and_quota_exemption(
 
     Covers:
     (a) `whitelist_only=true, whitelist_peers=[B1]`: cold-start automatically connects B1
-        without `add_node`, while non-whitelist B2 is rejected both inbound and outbound
-        with `NonReserved`;
+        without `add_node`; inbound non-whitelist B2 is still rejected with `NonReserved`;
+        outbound `add_node(B2)` is rejected early in `can_dial` with `ignore dialing addr`
+        on 0.211.0+ (no SessionOpen / no `NonReserved` on that path);
     (b) `max_peers=0, max_outbound_peers=0, whitelist_peers=[B1]`: whitelisted B1 still
         connects breaking the 0-peer quota (`FIND-NET-09`), while non-whitelist B2 is
         rejected (`INV-NET-05`).
@@ -581,9 +582,12 @@ def test_net_cfg_05_whitelist_only_and_quota_exemption(
         wl_only_node.asserter.capture(), peer_1.asserter.capture()
     )
 
-    # Non-whitelist peer_2 rejected both inbound and outbound with PeerError::NonReserved.
+    # Inbound non-whitelist still PeerError::NonReserved after SessionOpen.
+    # Outbound from whitelist_only node is rejected before dial in can_dial (0.211.0+).
     _attempt_dial_expect_rejected(peer_2, wl_only_node, wl_only_node, "NonReserved")
-    _attempt_dial_expect_rejected(wl_only_node, peer_2, wl_only_node, "NonReserved")
+    _attempt_dial_expect_rejected(
+        wl_only_node, peer_2, wl_only_node, "ignore dialing addr"
+    )
 
     snap_wl = wl_only_node.asserter.capture()
     assert_local_node_info(snap_wl.local_info, expected_connections=1)
