@@ -41,9 +41,12 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.12"
+  PYTHONUNBUFFERED: "1"
+  PYTHONFAULTHANDLER: "1"
   DEFAULT_CKB_VERSION: "v0.211.0"
   BLACK_VERSION: "26.12.0"
   PYLINT_VERSION: "4.2.1"
+  PYTEST_TIMEOUT_VERSION: "2.3.1"
 
 jobs:
   static-gates:
@@ -94,6 +97,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install "pytest-timeout==${PYTEST_TIMEOUT_VERSION}"
 
       - name: Download CKB binary
         env:
@@ -114,6 +118,8 @@ jobs:
           echo "CKB_BIN_PATH=${RUNNER_TEMP}/ckb-bin/ckb" >> "${GITHUB_ENV}"
 
       - name: Run Foundation tests
+        env:
+          PYTEST_ARGS: "--timeout=180 --timeout-method=thread"
         run: make test-v2-foundation
 
       - name: Upload failure reports
@@ -152,6 +158,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install "pytest-timeout==${PYTEST_TIMEOUT_VERSION}"
 
       - name: Download CKB binary
         env:
@@ -172,6 +179,8 @@ jobs:
           echo "CKB_BIN_PATH=${RUNNER_TEMP}/ckb-bin/ckb" >> "${GITHUB_ENV}"
 
       - name: Run L0 Smoke for ${{ matrix.domain }}
+        env:
+          PYTEST_ARGS: "--timeout=180 --timeout-method=thread"
         run: bash scripts/run_blackbox_v2.sh l0 "${{ matrix.domain }}"
 
       - name: Upload failure reports
@@ -200,6 +209,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install "pytest-timeout==${PYTEST_TIMEOUT_VERSION}"
 
       - name: Download CKB binary
         env:
@@ -220,6 +230,8 @@ jobs:
           echo "CKB_BIN_PATH=${RUNNER_TEMP}/ckb-bin/ckb" >> "${GITHUB_ENV}"
 
       - name: Run decoupled lightweight legacy tests
+        env:
+          PYTEST_ARGS: "--timeout=180 --timeout-method=thread"
         run: make test-v2-legacy-decoupled
 
       - name: Upload failure reports
@@ -261,6 +273,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install "pytest-timeout==${PYTEST_TIMEOUT_VERSION}"
 
       - name: Download CKB binary
         env:
@@ -281,6 +294,8 @@ jobs:
           echo "CKB_BIN_PATH=${RUNNER_TEMP}/ckb-bin/ckb" >> "${GITHUB_ENV}"
 
       - name: Run L0+L1 Core for ${{ matrix.domain }}
+        env:
+          PYTEST_ARGS: "--timeout=300 --timeout-method=thread"
         run: bash scripts/run_blackbox_v2.sh l1 "${{ matrix.domain }}"
 
       - name: Upload failure reports
@@ -322,6 +337,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install "pytest-timeout==${PYTEST_TIMEOUT_VERSION}"
 
       - name: Download CKB binary
         env:
@@ -342,6 +358,8 @@ jobs:
           echo "CKB_BIN_PATH=${RUNNER_TEMP}/ckb-bin/ckb" >> "${GITHUB_ENV}"
 
       - name: Run L0+L1+L2 Full for ${{ matrix.domain }}
+        env:
+          PYTEST_ARGS: "--timeout=300 --timeout-method=thread"
         run: bash scripts/run_blackbox_v2.sh l2 "${{ matrix.domain }}"
 
       - name: Upload failure reports

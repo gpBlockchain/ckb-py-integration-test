@@ -95,7 +95,7 @@ def _run_matrix(root_dir, strict=True, require_full_coverage=False):
         cmd.append("--strict")
     if require_full_coverage:
         cmd.append("--require-full-coverage")
-    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
 
 
 # ---------------------------------------------------------------------------
@@ -1080,6 +1080,7 @@ def test_real_pytest_module_fixture_archives_logs_on_assertion_failure(tmp_path)
             text=True,
             env=env,
             check=False,
+            timeout=60,
         )
         assert proc.returncode == 1, f"Expected nested test failure:\n{proc.stdout}"
         matches = list(archive_root.glob(f"{label}_*"))
