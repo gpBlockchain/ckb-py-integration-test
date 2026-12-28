@@ -32,6 +32,7 @@ from unittest.mock import Mock
 import warnings
 
 import pytest
+import yaml
 
 from framework.boundary_cases import (
     INVALID_BOOL_CASES,
@@ -743,6 +744,43 @@ def test_matrix_script_v2_rpc_invocation_coverage_gate(tmp_path):
     wired_rpc_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
     assert wired_rpc_proc.returncode == 0, wired_rpc_proc.stdout
     assert "declared RPCs invoked : 2/2" in wired_rpc_proc.stdout
+
+
+def test_blackbox_v2_tiered_ci_trigger_policy():
+    workflow_path = (
+        Path(get_project_root()) / ".github" / "workflows" / "blackbox-v2-tiered.yml"
+    )
+    raw_text = workflow_path.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(raw_text)
+    assert isinstance(workflow, dict)
+
+    # PyYAML 1.1 parses unquoted `on:` as boolean True.
+    triggers = workflow.get("on", workflow.get(True))
+    assert isinstance(triggers, dict)
+    assert set(triggers.keys()) == {"push", "pull_request", "workflow_dispatch"}
+    assert "schedule" not in triggers
+    assert triggers["push"]["branches"] == ["rewrite/blackbox-v2"]
+    assert triggers["pull_request"]["branches"] == ["rewrite/blackbox-v2"]
+
+    dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
+    assert dispatch_inputs["tier"]["options"] == ["l0", "l1", "l2", "all"]
+    assert (
+        dispatch_inputs["ckb_version"]["default"]
+        == workflow["env"]["DEFAULT_CKB_VERSION"]
+    )
+
+    jobs = workflow["jobs"]
+    for fast_job in ("static-gates", "foundation", "l0-smoke", "legacy-decoupled"):
+        assert fast_job in jobs
+        assert "if" not in jobs[fast_job]
+
+    l1_if = jobs["l1-core"]["if"]
+    l2_if = jobs["l2-full"]["if"]
+    assert "workflow_dispatch" in l1_if and "schedule" not in l1_if
+    assert "inputs.tier == 'l1'" in l1_if and "inputs.tier == 'all'" in l1_if
+    assert "workflow_dispatch" in l2_if and "schedule" not in l2_if
+    assert "inputs.tier == 'l2'" in l2_if and "inputs.tier == 'all'" in l2_if
+    assert "github.event_name == 'schedule'" not in raw_text
 
 
 def test_light_fixture_rejects_conflicting_rpc_overrides():
