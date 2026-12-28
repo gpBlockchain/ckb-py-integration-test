@@ -483,6 +483,24 @@ def indexer_light_node(
         )
 
 
+_RELAY3_PROTOCOL_ID = 0x65
+
+
+def _has_relay3_peer(rpc: Any, peer_id: str, req_timeout: float) -> bool:
+    peers = _single_shot_rpc(rpc, "get_peers", [], req_timeout)
+    if not isinstance(peers, list):
+        return False
+    return any(
+        isinstance(peer, dict)
+        and peer.get("node_id") == peer_id
+        and any(
+            int(proto["id"], 16) == _RELAY3_PROTOCOL_ID
+            for proto in peer.get("protocols", [])
+        )
+        for peer in peers
+    )
+
+
 def connect_and_sync_indexer_pair(
     source_node: CkbNode,
     target_node: CkbNode,
@@ -495,9 +513,9 @@ def connect_and_sync_indexer_pair(
     target_height = int(tip_header["number"], 16)
     target_hash = tip_header["hash"].lower()
 
-    peer_id = source_node.get_peer_id()
-    peer_addr = source_node.get_peer_address()
-    dst_rpc.add_node(peer_id, peer_addr)
+    src_peer_id = source_node.get_peer_id()
+    dst_peer_id = target_node.get_peer_id()
+    dst_rpc.add_node(src_peer_id, source_node.get_peer_address())
 
     deadline = time.monotonic() + timeout
 
@@ -508,23 +526,35 @@ def connect_and_sync_indexer_pair(
         req_timeout = min(0.5, remaining)
         try:
             dst_header = _single_shot_rpc(dst_rpc, "get_tip_header", [], req_timeout)
-            if (
-                not isinstance(dst_header, dict)
-                or int(dst_header["number"], 16) != target_height
-                or dst_header["hash"].lower() != target_hash
-            ):
-                return False
             pool_info = _single_shot_rpc(dst_rpc, "tx_pool_info", [], req_timeout)
-            if (
-                not isinstance(pool_info, dict)
-                or int(pool_info["tip_number"], 16) != target_height
-                or pool_info["tip_hash"].lower() != target_hash
-                or time.monotonic() > deadline
-            ):
-                return False
+            header_ok = (
+                isinstance(dst_header, dict)
+                and int(dst_header["number"], 16) == target_height
+                and dst_header["hash"].lower() == target_hash
+            )
+            pool_ok = (
+                isinstance(pool_info, dict)
+                and int(pool_info["tip_number"], 16) == target_height
+                and pool_info["tip_hash"].lower() == target_hash
+            )
+            ibd_ok = True
+            if header_ok and pool_ok and target_height > 0:
+                sync_state = _single_shot_rpc(dst_rpc, "sync_state", [], req_timeout)
+                ibd_ok = isinstance(sync_state, dict) and not sync_state.get(
+                    "ibd", True
+                )
+            # Ensure /ckb/relay3 (0x65) is open on both sides so subsequent mined blocks
+            # relay immediately instead of waiting for periodic GetHeaders polling.
+            return (
+                header_ok
+                and pool_ok
+                and ibd_ok
+                and _has_relay3_peer(src_rpc, dst_peer_id, req_timeout)
+                and _has_relay3_peer(dst_rpc, src_peer_id, req_timeout)
+                and time.monotonic() <= deadline
+            )
         except requests.RequestException:
             return False
-        return True
 
     wait_until(
         _synced,
@@ -565,10 +595,10 @@ def create_indexer_golden_pair(
             request=request,
         )
     )
-    connect_and_sync_indexer_pair(indexer_node, rich_node)
-
     indexer_rpc = indexer_node.getClient()
     rich_rpc = rich_node.getClient()
+    # Seed the golden cell matrix before syncing rich_node so initial sync fetches
+    # blocks 0..tip in one pass without racing /ckb/relay3 setup mid-seed.
     matrix = seed_golden_cell_matrix(indexer_rpc)
     tip_number, tip_hash = connect_and_sync_indexer_pair(indexer_node, rich_node)
     oracle = scan_chain_oracle(indexer_rpc, max_height=tip_number)
