@@ -1017,7 +1017,7 @@ def test_net_out_13_set_ban_disconnects_and_blocks_reconnect(
 def test_net_out_14_set_ban_delete_exact_key_no_cidr_split(
     clean_pair: NetDualNodes,
 ) -> None:
-    """NET-OUT-14: set_ban(delete) unbans exact key, is idempotent, and never splits CIDRs."""
+    """NET-OUT-14: set_ban(delete) unbans the canonical key, is idempotent, and never splits CIDRs."""
     node_a, node_b = clean_pair.managed_a, clean_pair.managed_b
 
     # (a) Ban 127.0.0.1 -> disconnect -> delete 127.0.0.1 -> reconnect immediately succeeds
@@ -1050,19 +1050,26 @@ def test_net_out_14_set_ban_delete_exact_key_no_cidr_split(
         node_a.client.get_banned_addresses(), "192.0.2.0/24", expected_reason="cidr-24"
     )
 
-    # (d) Ban 192.0.2.5/24 -> delete 192.0.2.0/24 misses -> delete 192.0.2.5/24 succeeds
+    # (d) Ban 192.0.2.5/24 -> stored as 192.0.2.0/24 on 0.211.0
+    #     delete 192.0.2.0/24 removes that canonical entry
     node_a.client.set_ban("192.0.2.5/24", "insert", "0x36ee80", False, "hostbit-cidr")
+    assert_banned_entry(
+        node_a.client.get_banned_addresses(),
+        "192.0.2.0/24",
+        expected_reason="hostbit-cidr",
+    )
     assert_jsonrpc_result(
         node_a.client.call_full("set_ban", ["192.0.2.0/24", "delete", None, None, None])
     )
     banned_mid = node_a.client.get_banned_addresses()
     assert_not_banned(banned_mid, "192.0.2.0/24")
-    assert_banned_entry(banned_mid, "192.0.2.5/24", expected_reason="hostbit-cidr")
+    assert_not_banned(banned_mid, "192.0.2.5/24")
 
+    # delete of the original host-bit form is canonicalized too, and is idempotent once gone
     assert_jsonrpc_result(
         node_a.client.call_full("set_ban", ["192.0.2.5/24", "delete", None, None, None])
     )
-    assert_not_banned(node_a.client.get_banned_addresses(), "192.0.2.5/24")
+    assert node_a.client.get_banned_addresses() == []
 
 
 @pytest.mark.l0_smoke
