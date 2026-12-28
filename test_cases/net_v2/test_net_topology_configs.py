@@ -949,6 +949,22 @@ def test_net_cfg_12_bootnode_mode_inbound_eviction(
             evicted_seen = True
 
     assert evicted_seen, "Expected bootnode_mode=true to evict earlier inbound peers"
+
+    # Satellites appear in get_peers() before Identify finishes; until then the
+    # peer version is "unknown", and assert_peers_consistent_with_local_info
+    # rejects that in steady state. Wait until every retained inbound peer is
+    # identified. The assertion itself is unchanged.
+    def _retained_peers_identified() -> bool:
+        peers = boot_node.client.get_peers()
+        return bool(peers) and all(
+            peer.get("version") != "unknown" for peer in peers
+        )
+
+    wait_until(
+        _retained_peers_identified,
+        timeout=15.0,
+        desc="retained bootnode inbound peers identified (version != unknown)",
+    )
     bn_snap = boot_node.asserter.capture()
     assert_peers_consistent_with_local_info(bn_snap.local_info, bn_snap.peers)
     final_ids = {peer["node_id"] for peer in bn_snap.peers}

@@ -592,6 +592,52 @@ def _connect_hub_and_neighbors(
         connect_pair(neighbor, hub, timeout=20.0)
 
 
+def _wait_hub_neighbors_identified(
+    hub: ManagedNetNode, neighbors: Sequence[ManagedNetNode], timeout: float = 15.0
+) -> List[Dict[str, Any]]:
+    """Wait until Identify finishes on both sides of every hub-neighbor edge.
+
+    `connect_pair` / `wait_peer_count` return once peers appear in `get_peers()`,
+    which can be before Identify finishes; until then the peer version is
+    "unknown", and the steady-state checks reject that.
+    """
+    hub_id = hub.client.local_node_info()["node_id"]
+    neighbor_ids = [
+        neighbor.client.local_node_info()["node_id"] for neighbor in neighbors
+    ]
+
+    def _sees_identified(node: ManagedNetNode, peer_id: str) -> bool:
+        return any(
+            peer.get("node_id") == peer_id and peer.get("version") != "unknown"
+            for peer in node.client.get_peers()
+        )
+
+    def _all_identified() -> Optional[List[Dict[str, Any]]]:
+        hub_peers = hub.client.get_peers()
+        identified = {
+            peer.get("node_id")
+            for peer in hub_peers
+            if peer.get("version") != "unknown"
+        }
+        if len(hub_peers) != len(neighbor_ids) or not set(neighbor_ids).issubset(
+            identified
+        ):
+            return None
+        if not all(
+            _sees_identified(neighbor, hub_id) for neighbor in neighbors
+        ):
+            return None
+        return hub_peers
+
+    matched = wait_until(
+        _all_identified,
+        timeout=timeout,
+        desc="hub and neighbors identified (version != unknown) on both sides",
+    )
+    assert isinstance(matched, list)
+    return matched
+
+
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-SC-03")
 def test_net_sc_03_hub_and_six_neighbors_cidr_batch_disconnect(
@@ -621,7 +667,8 @@ def test_net_sc_03_hub_and_six_neighbors_cidr_batch_disconnect(
     )
 
     _connect_hub_and_neighbors(hub, neighbors)
-    hub_peers = wait_peer_count(hub, 6, timeout=20.0)
+    wait_peer_count(hub, 6, timeout=20.0)
+    hub_peers = _wait_hub_neighbors_identified(hub, neighbors)
     hub_snap = hub.asserter.capture(include_stats=False)
     assert hub_snap.local_info["connections"] == "0x6"
     assert_peers_consistent_with_local_info(hub_snap.local_info, hub_peers)
@@ -674,7 +721,8 @@ def test_net_sc_03_hub_and_six_neighbors_cidr_batch_disconnect(
     assert hub.client.get_banned_addresses() == []
 
     _connect_hub_and_neighbors(hub, neighbors)
-    recovered_peers = wait_peer_count(hub, 6, timeout=20.0)
+    wait_peer_count(hub, 6, timeout=20.0)
+    recovered_peers = _wait_hub_neighbors_identified(hub, neighbors)
     assert_peers_consistent_with_local_info(
         hub.client.local_node_info(), recovered_peers
     )

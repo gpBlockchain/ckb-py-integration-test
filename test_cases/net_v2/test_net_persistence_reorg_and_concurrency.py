@@ -968,6 +968,25 @@ def _verify_post_storm_consistency(
     )
     disconnect_pair(node_a, node_b)
     connect_pair(node_a, node_b)
+
+    # connect_pair returns once both peers appear in get_peers(), which can be
+    # before Identify finishes; until then the peer version is "unknown", and
+    # assert_schemas rejects that in steady state. Wait for both sides.
+    # The concurrent-read phase above still allows unknown version on purpose.
+    a_id = node_a.client.local_node_info()["node_id"]
+    b_id = node_b.client.local_node_info()["node_id"]
+
+    def _identified(node: ManagedNetNode, peer_id: str) -> bool:
+        return any(
+            peer.get("node_id") == peer_id and peer.get("version") != "unknown"
+            for peer in node.client.get_peers()
+        )
+
+    wait_until(
+        lambda: _identified(node_a, b_id) and _identified(node_b, a_id),
+        timeout=15.0,
+        desc="both peers identified (version != unknown) on both sides",
+    )
     snap_a = node_a.asserter.capture()
     snap_b = node_b.asserter.capture()
     node_a.asserter.assert_schemas(snap_a)
