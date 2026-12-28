@@ -155,9 +155,10 @@ def _wait_peer_identified(
     peer_id: str,
     *,
     expect_discovery: Optional[bool] = None,
+    expect_relay3: bool = False,
     timeout: float = 15.0,
 ) -> Dict[str, Any]:
-    """Wait until `peer_id` completes Identify + Sync negotiation on `node`."""
+    """Wait until `peer_id` completes Identify + Sync (+ optional Relay3/Discovery)."""
 
     def _ready() -> Optional[Dict[str, Any]]:
         for peer in node.client.get_peers():
@@ -168,6 +169,8 @@ def _wait_peer_identified(
             pids = _peer_protocol_ids(peer)
             if IDENTIFY_PROTOCOL_ID not in pids or SYNC_PROTOCOL_ID not in pids:
                 continue
+            if expect_relay3 and RELAY3_PROTOCOL_ID not in pids:
+                continue
             if expect_discovery is True and DISCOVERY_PROTOCOL_ID not in pids:
                 continue
             return peer
@@ -176,7 +179,10 @@ def _wait_peer_identified(
     matched = wait_until(
         _ready,
         timeout=timeout,
-        desc=f"identified peer {peer_id} (expect_discovery={expect_discovery})",
+        desc=(
+            f"identified peer {peer_id} "
+            f"(expect_discovery={expect_discovery}, expect_relay3={expect_relay3})"
+        ),
     )
     assert isinstance(matched, dict)
     return matched
@@ -242,7 +248,9 @@ def _verify_block_relay_three_outbound(
 
     for br_peer, br_id in ((satellites[1], sat_ids[1]), (satellites[2], sat_ids[2])):
         connect_pair(node_a, br_peer)
-        br_view = _wait_peer_identified(node_a, br_id, expect_discovery=False)
+        br_view = _wait_peer_identified(
+            node_a, br_id, expect_discovery=False, expect_relay3=True
+        )
         assert_remote_node_schema(br_view)
         assert (
             br_view["is_outbound"] is False
