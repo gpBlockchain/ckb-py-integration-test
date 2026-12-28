@@ -38,6 +38,7 @@ from framework.net_asserter import (
     INIT_BLOCKS_IN_TRANSIT_PER_PEER,
     NULL_H256,
     PEER_SYNC_KEYS,
+    PING_PROTOCOL_ID,
     RELAY3_PROTOCOL_ID,
     SYNC_PROTOCOL_ID,
     U64_MAX,
@@ -773,7 +774,21 @@ def test_net_out_08_get_peers_last_ping_duration_rtt_lifecycle(
     b_id = node_b.client.local_node_info()["node_id"]
     connect_pair(node_a, node_b)
 
-    fresh_peer = wait_peer_present(node_a, b_id)
+    # A peer shows up in get_peers() at SessionOpen, before Identify finishes and
+    # before /ckb/ping opens. ping_peers only pings sessions whose ping protocol is
+    # already open and does not replay the request later, so wait for /ckb/ping first.
+    def _ping_protocol_open() -> Optional[Dict[str, Any]]:
+        for peer in node_a.client.get_peers():
+            if peer.get("node_id") == b_id and PING_PROTOCOL_ID in {
+                int(proto["id"], 16) for proto in peer["protocols"]
+            }:
+                return peer
+        return None
+
+    fresh_peer = wait_until(
+        _ping_protocol_open, timeout=15.0, desc=f"peer {b_id} /ckb/ping open"
+    )
+    assert isinstance(fresh_peer, dict)
     assert fresh_peer["last_ping_duration"] is None, (
         "Expected last_ping_duration=None before first Pong with ping_interval_secs=120, "
         f"got {fresh_peer['last_ping_duration']!r}"
