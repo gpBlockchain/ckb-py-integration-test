@@ -13,7 +13,6 @@ import struct
 import subprocess
 import tempfile
 
-
 TEST_PRIVATE_KEY = "3b3b6f014ceb07c8a14dc2d5bb08f3ee6975811bbdd0d8d53fe2c9e69ef4e498"
 TEST_PUBLIC_KEY = "0x0329e3889cae7b1788836ff8841646174aeb7828a4f997c7f8e54c7257c9ff21a3"
 

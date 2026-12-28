@@ -11,7 +11,6 @@ from framework.config import MINER_PRIVATE_1
 from framework.test_node import CkbNodeConfigPath
 from framework.util import ckb_hasher, get_project_root, run_command
 
-
 CKB = 100_000_000
 SIGHASH_TYPE_HASH = "0x9bd7e06f3ecf4be0f2fcd2188b23f1b9fcc88e5d4b65a8637b17723bbda3cce8"
 

@@ -656,6 +656,23 @@ def test_cross_transport_parity_and_rpc_batch_limit(
     _verify_http_batch_limit(node, limit=5)
 
 
+def _wait_pair_identified(node_a: ManagedNetNode, node_b: ManagedNetNode) -> None:
+    id_a = node_a.client.local_node_info()["node_id"]
+    id_b = node_b.client.local_node_info()["node_id"]
+
+    def _identified(node: ManagedNetNode, peer_id: str) -> bool:
+        return any(
+            peer.get("node_id") == peer_id and peer.get("version") != "unknown"
+            for peer in node.client.get_peers()
+        )
+
+    wait_until(
+        lambda: _identified(node_a, id_b) and _identified(node_b, id_a),
+        timeout=15.0,
+        desc="both peers identified (version != unknown) on both sides",
+    )
+
+
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-CFG-06")
 def test_listen_addresses_reuse_tcp_with_ws_and_port_conflict(
@@ -699,20 +716,7 @@ def test_listen_addresses_reuse_tcp_with_ws_and_port_conflict(
     # connect_pair returns once both peers appear in get_peers(), which can be
     # before Identify finishes; until then the peer version is "unknown", and
     # assert_inv_net_01_pair rejects that in steady state. Wait for both sides.
-    dialer_id = dialer.client.local_node_info()["node_id"]
-    dual_id = dual_info["node_id"]
-
-    def _identified(node: ManagedNetNode, peer_id: str) -> bool:
-        return any(
-            peer.get("node_id") == peer_id and peer.get("version") != "unknown"
-            for peer in node.client.get_peers()
-        )
-
-    wait_until(
-        lambda: _identified(dialer, dual_id) and _identified(dual_node, dialer_id),
-        timeout=15.0,
-        desc="both peers identified (version != unknown) on both sides",
-    )
+    _wait_pair_identified(dialer, dual_node)
     dialer.asserter.assert_inv_net_01_pair(
         dialer.asserter.capture(), dual_node.asserter.capture()
     )

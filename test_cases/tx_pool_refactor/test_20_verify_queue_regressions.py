@@ -311,9 +311,7 @@ class TestVerifyQueueRegressions(CkbTest):
                 return
             time.sleep(0.1)
         missing = expected.difference(pool["pending"])
-        raise AssertionError(
-            f"receiver is missing {len(missing)} pending transactions"
-        )
+        raise AssertionError(f"receiver is missing {len(missing)} pending transactions")
 
     @staticmethod
     def _wait_for_queue_activity(queue_samples, timeout):

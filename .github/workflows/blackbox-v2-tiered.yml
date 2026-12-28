@@ -27,9 +27,9 @@ on:
           - "l2"
           - "all"
       ckb_version:
-        description: "Official CKB release tag to test against (e.g. v0.210.0)"
+        description: "Official CKB release tag to test against (e.g. v0.211.0)"
         required: true
-        default: "v0.210.0"
+        default: "v0.211.0"
         type: string
 
 permissions:
@@ -41,7 +41,7 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.12"
-  DEFAULT_CKB_VERSION: "v0.210.0"
+  DEFAULT_CKB_VERSION: "v0.211.0"
   BLACK_VERSION: "26.12.0"
   PYLINT_VERSION: "4.2.1"
 

@@ -7,7 +7,6 @@ import pytest
 from framework.basic import CkbTest
 from framework.util import get_project_root
 
-
 U64_MAX = "0xffffffffffffffff"
 
 

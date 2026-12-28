@@ -13,7 +13,6 @@ import toml
 
 from framework.util import get_project_root
 
-
 ONION_ADDRESS_PATTERN = re.compile(
     r"/onion3/[a-z2-7]{56}:\d+/p2p/[1-9A-HJ-NP-Za-km-z]+"
 )

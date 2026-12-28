@@ -2,7 +2,6 @@ import pytest
 
 from framework.helper import miner
 
-
 COMMITTED_RESPONSE = {"tx_status": {"status": "committed"}}
 
 
