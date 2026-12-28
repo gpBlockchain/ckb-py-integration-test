@@ -31,6 +31,7 @@ from framework.helper.tx_pool_builder import (
 from framework.light_fixture import assert_jsonrpc_result, wait_rpc_ready
 from framework.net_asserter import (
     NULL_H256,
+    RELAY3_PROTOCOL_ID,
     SyncOracleSpec,
     assert_banned_addr_schema,
     assert_banned_entry,
@@ -645,6 +646,45 @@ def _assert_three_node_committed(
     assert len(committed_block_hashes) == 1
 
 
+def _peer_has_protocol(node: ManagedNetNode, peer_id: str, proto_id: int) -> bool:
+    return any(
+        peer.get("node_id") == peer_id
+        and any(int(p["id"], 16) == proto_id for p in peer.get("protocols", []))
+        for peer in node.client.get_peers()
+    )
+
+
+def _wait_linear_relay_ready(
+    node_a: ManagedNetNode,
+    node_b: ManagedNetNode,
+    node_c: ManagedNetNode,
+) -> None:
+    """Wait until followers exit IBD and `/ckb/relay3` is open on both A<->B and B<->C."""
+    id_a = node_a.client.local_node_info()["node_id"]
+    id_b = node_b.client.local_node_info()["node_id"]
+    id_c = node_c.client.local_node_info()["node_id"]
+    links = (
+        (node_a, id_b),
+        (node_b, id_a),
+        (node_b, id_c),
+        (node_c, id_b),
+    )
+
+    def _ready() -> bool:
+        if node_b.client.sync_state()["ibd"] or node_c.client.sync_state()["ibd"]:
+            return False
+        return all(
+            _peer_has_protocol(local, remote_id, RELAY3_PROTOCOL_ID)
+            for local, remote_id in links
+        )
+
+    wait_until(
+        _ready,
+        timeout=20.0,
+        desc="linear A<->B<->C followers exit IBD and open /ckb/relay3",
+    )
+
+
 @pytest.mark.atomic_ids("NET-ST-07")
 def test_net_st_07_three_node_linear_relay_blocks_and_tx(
     net_custom_node_factory: NetNodeFactory,
@@ -677,6 +717,7 @@ def test_net_st_07_three_node_linear_relay_blocks_and_tx(
     connect_pair(node_c, node_b)
     wait_sync_tip(node_c, 2, expected_hash=hash_2)
     _assert_linear_topology(node_a, node_b, node_c, check_pair_symmetry=True)
+    _wait_linear_relay_ready(node_a, node_b, node_c)
 
     # 1. Block relay A -> B -> C
     assert mine_blocks(node_a, 3) == 5
