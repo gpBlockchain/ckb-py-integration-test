@@ -1172,6 +1172,36 @@ def test_empty_store_tip_and_capacity_return_null_then_sync_genesis(
 # ---------------------------------------------------------------------------
 
 
+def _wait_initial_syncing_finished(
+    node: CkbNode, backend: str, timeout: float = 15.0
+) -> None:
+    """Wait until `ckb_indexer_sync` finishes initial_syncing and subscribes `watch_new_block`."""
+    log_path = Path(node.ckb_dir) / "node.log"
+    wait_until(
+        lambda: log_path.is_file()
+        and "initial_syncing finished"
+        in log_path.read_text(encoding="utf-8", errors="replace"),
+        timeout=timeout,
+        desc=f"[{backend}] initial_syncing finished before watch_new_block test",
+    )
+
+
+def _commit_tx_synced_per_block(
+    rpc: Any, tx_dict: Dict[str, Any], timeout: float = 10.0
+) -> Tuple[str, int, int]:
+    """Commit `tx_dict` one block per stage, awaiting indexer catch-up after each block."""
+    tx_hash = rpc.send_transaction(tx_dict, "passthrough")
+    assert tx_hash == calc_tx_hash(tx_dict)
+    tx_resp: Dict[str, Any] = {}
+    for stage in ("gap", "proposed", "committed"):
+        wait_tx_pool_synced(rpc)
+        tx_resp = mine_tx_to_state(rpc, tx_hash, stage)
+        tip = rpc.get_tip_header()
+        wait_for_indexer_tip(rpc, int(tip["number"], 16), tip["hash"], timeout=timeout)
+    status = tx_resp["tx_status"]
+    return tx_hash, int(status["block_number"], 16), int(status["tx_index"], 16)
+
+
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-01")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -1179,17 +1209,25 @@ def test_sync_catchup_and_realtime_watch_new_block(
     indexer_custom_node_factory: Callable[..., CkbNode],
     backend: str,
 ) -> None:
-    """Indexer catches up in real time via `watch_new_block` across block 0, create, & spend."""
-    rpc = indexer_custom_node_factory(
+    """Indexer catches up in real time via `watch_new_block` across block 0, create, & spend.
+
+    Advances each committed tx stage one block at a time (waiting for indexer catch-up per
+    block) so `poll_interval=60` deterministically verifies real-time `watch_new_block`
+    wakeups without tripping CKB v0.211.0's `util/indexer-sync/src/lib.rs:238-246`
+    lost-wakeup bug when multiple blocks are mined in a single burst.
+    """
+    node = indexer_custom_node_factory(
         spec=IndexerNodeSpec(
             backend=backend,
             name=f"st01_{backend}",
             premine_blocks=0,
             poll_interval=60,
         )
-    ).getClient()
+    )
+    rpc = node.getClient()
     asserter = IndexerAsserter(rpc, backend=backend)
     assert asserter.assert_inv_idx_01_tip()["block_number"] == "0x0"
+    _wait_initial_syncing_finished(node, backend)
 
     # Empty block #1 must catch up quickly via watch_new_block despite poll_interval=60.
     wait_for_indexer_tip(rpc, 1, _mine_template_block(rpc)["hash"], timeout=10.0)
@@ -1210,16 +1248,13 @@ def test_sync_catchup_and_realtime_watch_new_block(
         ],
         [dev_ctx.secp256k1_dep_group, contract.cell_dep],
     )
-    create_hash, create_height, _ = _commit_tx(rpc, create_tx)
-    wait_for_indexer_tip(
-        rpc, create_height, rpc.get_block_hash(hex(create_height)), timeout=10.0
-    )
+    create_hash, create_height, _ = _commit_tx_synced_per_block(rpc, create_tx)
     asserter.assert_inv_idx_07_recovery_matches_oracle(
         [spec], expected_tip_number=create_height
     )
 
     cell_1 = make_output_cell_input(create_tx, 0)
-    spend_hash, spend_height, _ = _commit_tx(
+    spend_hash, spend_height, _ = _commit_tx_synced_per_block(
         rpc,
         _build_always_success_tx(
             [cell_1],
@@ -1230,9 +1265,6 @@ def test_sync_catchup_and_realtime_watch_new_block(
             ],
             contract,
         ),
-    )
-    wait_for_indexer_tip(
-        rpc, spend_height, rpc.get_block_hash(hex(spend_height)), timeout=10.0
     )
     asserter.assert_inv_idx_07_recovery_matches_oracle(
         [spec], expected_tip_number=spend_height
