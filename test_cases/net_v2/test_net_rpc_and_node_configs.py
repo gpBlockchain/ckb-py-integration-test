@@ -695,6 +695,24 @@ def test_listen_addresses_reuse_tcp_with_ws_and_port_conflict(
     # so both sides exit IBD before dialing and never trigger `in_ibd_process` disconnects.
     dialer = _spawn_isolated(net_custom_node_factory, "cfg06_dialer", premine_blocks=1)
     connect_pair(dialer, dual_node, prefer_ws=False)
+
+    # connect_pair returns once both peers appear in get_peers(), which can be
+    # before Identify finishes; until then the peer version is "unknown", and
+    # assert_inv_net_01_pair rejects that in steady state. Wait for both sides.
+    dialer_id = dialer.client.local_node_info()["node_id"]
+    dual_id = dual_info["node_id"]
+
+    def _identified(node: ManagedNetNode, peer_id: str) -> bool:
+        return any(
+            peer.get("node_id") == peer_id and peer.get("version") != "unknown"
+            for peer in node.client.get_peers()
+        )
+
+    wait_until(
+        lambda: _identified(dialer, dual_id) and _identified(dual_node, dialer_id),
+        timeout=15.0,
+        desc="both peers identified (version != unknown) on both sides",
+    )
     dialer.asserter.assert_inv_net_01_pair(
         dialer.asserter.capture(), dual_node.asserter.capture()
     )
