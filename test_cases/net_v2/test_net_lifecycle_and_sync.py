@@ -1013,14 +1013,20 @@ def test_net_out_13_set_ban_disconnects_and_blocks_reconnect(
         )
 
         # Attempt reconnect from both directions while banned -> must remain disconnected.
+        # `node_a` enforces the ban and never admits `node_b` into its peer registry;
+        # unbanned `node_b` may transiently open a TCP/Secio dial before `node_a` drops it,
+        # so verify `node_a` stays at 0 peers across the window and both sides settle at 0.
         assert_jsonrpc_result(node_a.client.call_full("add_node", [b_id, b_addr]))
         assert_jsonrpc_result(node_b.client.call_full("add_node", [a_id, a_addr]))
         _assert_stays_true(
-            lambda: len(node_a.client.get_peers()) == 0
-            and len(node_b.client.get_peers()) == 0,
+            lambda: len(node_a.client.get_peers()) == 0,
             duration=0.8,
-            desc=f"reconnect blocked while {canonical} is banned",
+            desc=f"banning node stays disconnected while {canonical} is banned",
         )
+        wait_peer_count(node_a, 0, timeout=5.0)
+        wait_peer_count(node_b, 0, timeout=5.0)
+        assert node_a.client.get_peers() == []
+        assert node_b.client.get_peers() == []
 
         # Clean ban before next iteration (host -> CIDR)
         node_a.client.clear_banned_addresses()

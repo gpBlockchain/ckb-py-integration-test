@@ -254,7 +254,13 @@ def _wait_template_uncles(
     return holder[-1]
 
 
-def _wait_template_empty(client: RPCClient, timeout: float = 15.0) -> Dict[str, Any]:
+def _wait_template_empty(
+    client: RPCClient,
+    timeout: float = 15.0,
+    *,
+    min_work_id: Optional[int] = None,
+    expected_number: Optional[int] = None,
+) -> Dict[str, Any]:
     """Wait until `get_block_template()` reflects an empty pool after `clear_tx_pool`."""
     deadline = time.monotonic() + timeout
     holder: List[Dict[str, Any]] = []
@@ -274,13 +280,44 @@ def _wait_template_empty(client: RPCClient, timeout: float = 15.0) -> Dict[str, 
             )
         except requests.RequestException:
             return False
-        if tpl["proposals"] == [] and tpl["transactions"] == []:
+        if tpl["proposals"] != [] or tpl["transactions"] != []:
+            return False
+        if expected_number is not None and int(tpl["number"], 16) != expected_number:
+            return False
+        if min_work_id is not None and int(tpl["work_id"], 16) < min_work_id:
+            return False
+        holder.append(tpl)
+        return True
+
+    wait_until(_ready, timeout=timeout, interval=0.05, desc="empty block template")
+    return holder[-1]
+
+
+def _clear_tx_pool_and_wait_empty_template(
+    client: RPCClient, timeout: float = 15.0
+) -> Dict[str, Any]:
+    """Wait for tip-aligned template, clear tx pool, and wait for rebuilt empty template."""
+    expected_num = client.get_tip_block_number() + 1
+    holder: List[Dict[str, Any]] = []
+
+    def _tip_aligned() -> bool:
+        tpl = client.get_block_template()
+        if int(tpl["number"], 16) == expected_num:
             holder.append(tpl)
             return True
         return False
 
-    wait_until(_ready, timeout=timeout, interval=0.05, desc="empty block template")
-    return holder[-1]
+    wait_until(
+        _tip_aligned, timeout=timeout, interval=0.05, desc="tip-aligned template"
+    )
+    prev_work_id = int(holder[-1]["work_id"], 16)
+    client.clear_tx_pool()
+    return _wait_template_empty(
+        client,
+        timeout=timeout,
+        min_work_id=prev_work_id + 1,
+        expected_number=expected_num,
+    )
 
 
 def _strip_block_hashes(block_view: Dict[str, Any]) -> Dict[str, Any]:
@@ -2136,9 +2173,7 @@ def _assert_template_work_id_dedup_and_find02(env: LifecycleEnv) -> None:
     """Verify `CMM-OUT-02`, `CMM-OUT-03(a)`, and `CMM-OUT-04` (`FIND-02`)."""
     client = env.client
     secp_dep = env.dao_ctx.dev_ctx.secp256k1_dep_group
-    client.clear_tx_pool()
-
-    tpl_a = assert_block_template_schema(client.get_block_template())
+    tpl_a = assert_block_template_schema(_clear_tx_pool_and_wait_empty_template(client))
     assert tpl_a == client.get_block_template() == client.get_block_template()
     assert tpl_a["dao"] == client.calculate_dao_field(tpl_a)
 
@@ -2381,6 +2416,7 @@ def _assert_two_phase_commit_lifecycle(env: LifecycleEnv) -> None:
     )
     _wait_template_proposals(client, [pid_t2])
     client.clear_tx_pool()
+    _wait_template_empty(client)
 
 
 @pytest.mark.l0_smoke
