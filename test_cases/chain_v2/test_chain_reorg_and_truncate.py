@@ -14,8 +14,9 @@ Known CKB upstream bugs explicitly locked with `@pytest.mark.known_ckb_bug(...)`
 - `FIND-CH-04` (`chain/src/verify.rs:886-888,262-272`; `util/indexer-sync/src/lib.rs:149-182`):
   `truncate` leaves detached blocks & `ext.verified=Some(true)` in RocksDB (blocking
   resubmission with `Ok(false)`) and stalls Indexer/RichIndexer until `old_tip + 1`.
-- `FIND-CH-10` (`rpc/src/module/chain.rs:1942-1943,2023-2024`): `verify_transaction*_proof`
-  omits `is_main_chain` check, accepting proofs against detached/truncated DB blocks.
+- `FIND-CH-10` (`rpc/src/module/chain.rs`): on CKB 0.211.0, `verify_transaction*_proof`
+  checks `is_main_chain` and rejects proofs against detached fork blocks with
+  `-32602` / `Cannot find block ... on the main chain`.
 - `FIND-CH-11` (`rpc/src/module/experiment.rs:114-130,250-295`; `data_loader_wrapper.rs:131-133`):
   `calculate_dao_maximum_withdraw(WithdrawingHeaderHash)` omits `is_main_chain` check,
   succeeding on detached side-chain/truncated headers while `WithdrawingOutPoint` rejects.
@@ -1401,7 +1402,6 @@ def _mine_econ_dao_branches(
     return pre_snap, b_b3
 
 
-@pytest.mark.known_ckb_bug("FIND-CH-10")
 @pytest.mark.known_ckb_bug("FIND-CH-11")
 @pytest.mark.atomic_ids(
     "CPD-OUT-15",
@@ -1413,13 +1413,12 @@ def _mine_econ_dao_branches(
 def test_dual_node_reorg_tx_migration_proofs_econ_state_and_dao_bugs(
     chain_dual_nodes: Callable[..., Tuple[CkbNode, CkbNode]],
 ) -> None:
-    """Verify tx migration, econ recalc & lock FIND-CH-10/FIND-CH-11 on detached blocks.
+    """Verify tx migration, econ recalc, fixed FIND-CH-10 rejection, and lock FIND-CH-11.
 
     Known upstream bugs locked to current CKB behavior:
-    - FIND-CH-10 (`rpc/src/module/chain.rs:1942-1943,2023-2024`): `verify_transaction_proof`
-      and `verify_transaction_and_witness_proof` accept proofs for detached fork blocks
-      because `snapshot.get_block` omits `is_main_chain`. When fixed upstream, flip both
-      assertions to expect `-32602` / block-not-on-main-chain rejection.
+    - FIND-CH-10 (`rpc/src/module/chain.rs`): on CKB 0.211.0, `verify_transaction_proof`
+      and `verify_transaction_and_witness_proof` reject proofs for detached fork blocks
+      with `-32602` / `Cannot find block ... on the main chain`.
     - FIND-CH-11 (`rpc/src/module/experiment.rs:114-130,250-295`): `WithdrawingHeaderHash`
       succeeds on detached side-chain header `b_a2` (`DataLoaderWrapper::get_header` omits
       `is_main_chain`). When fixed upstream, flip to expect `-5 DaoError: InvalidHeader`.
@@ -1449,17 +1448,23 @@ def test_dual_node_reorg_tx_migration_proofs_econ_state_and_dao_bugs(
     )
     assert proof_mig_b["proof"]["indices"] != pre.proof_mig_a["proof"]["indices"]
 
-    # CPD-OUT-15 + CPD-ST-02 (FIND-CH-10): get_*_proof rejects tx_a, verify_* passes!
+    # CPD-OUT-15 + CPD-ST-02 (FIND-CH-10): get_*_proof rejects tx_a.
+    # On 0.211.0, verify_* also rejects proofs whose block is no longer on the main chain.
     for method in ("get_transaction_proof", "get_transaction_and_witness_proof"):
         assert_jsonrpc_error(
             rpc_a.call_full(method, [[fix.tx_a_hash], None]), -32602, "not yet in block"
         )
-    assert rpc_a.verify_transaction_proof(pre.proof_a) == [fix.tx_a_hash]
-    assert rpc_a.verify_transaction_and_witness_proof(pre.w_proof_a) == [fix.tx_a_hash]
-    assert rpc_a.verify_transaction_proof(pre.proof_mig_a) == [fix.tx_mig_hash]
-    assert rpc_a.verify_transaction_and_witness_proof(pre.w_proof_mig_a) == [
-        fix.tx_mig_hash
-    ]
+    for method, proof in (
+        ("verify_transaction_proof", pre.proof_a),
+        ("verify_transaction_and_witness_proof", pre.w_proof_a),
+        ("verify_transaction_proof", pre.proof_mig_a),
+        ("verify_transaction_and_witness_proof", pre.w_proof_mig_a),
+    ):
+        assert_jsonrpc_error(
+            rpc_a.call_full(method, [proof]),
+            -32602,
+            "on the main chain",
+        )
 
     # CPD-ST-03: detached b_a2 econ state -> None; B_pre finalized_at & proposal updated.
     assert rpc_a.get_block_economic_state(pre.b_a2) is None
