@@ -719,11 +719,15 @@ def test_net_st_07_three_node_linear_relay_blocks_and_tx(
     _assert_linear_topology(node_a, node_b, node_c, check_pair_symmetry=True)
     _wait_linear_relay_ready(node_a, node_b, node_c)
 
-    # 1. Block relay A -> B -> C
-    assert mine_blocks(node_a, 3) == 5
+    # 1. Block relay A -> B -> C (mine block-by-block so each hop traverses live
+    # CompactBlock relay instead of a sub-30ms burst forcing middle node B onto
+    # non-relaying SyncProtocol::BlockProcess)
+    for expected_height in (3, 4, 5):
+        assert mine_blocks(node_a, 1) == expected_height
+        expected_hash = node_a.client.get_tip_header()["hash"]
+        wait_sync_tip(node_b, expected_height, expected_hash=expected_hash)
+        wait_sync_tip(node_c, expected_height, expected_hash=expected_hash)
     hash_5 = node_a.client.get_tip_header()["hash"]
-    wait_sync_tip(node_b, 5, expected_hash=hash_5)
-    wait_sync_tip(node_c, 5, expected_hash=hash_5)
     for follower in (node_b, node_c):
         follower.asserter.assert_inv_net_04_sync(
             follower.asserter.capture(),
