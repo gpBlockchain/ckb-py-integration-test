@@ -1451,19 +1451,34 @@ def build_side_chain_block(
 # ---------------------------------------------------------------------------
 
 
+_RELAY3_PROTOCOL_ID = 0x65
+
+
+def _peer_has_relay3(client: Any, peer_id: str) -> bool:
+    return any(
+        peer.get("node_id") == peer_id
+        and any(
+            int(proto["id"], 16) == _RELAY3_PROTOCOL_ID
+            for proto in peer.get("protocols", [])
+        )
+        for peer in client.get_peers()
+    )
+
+
 def connect_nodes(
     source_node: Any,
     target_node: Any,
     wait_sync: bool = True,
     timeout: float = 20.0,
 ) -> None:
-    """Connect `target_node` to `source_node` and optionally wait for tip sync."""
+    """Connect `target_node` to `source_node` and optionally wait for tip & relay sync."""
     src_client, dst_client = source_node.getClient(), target_node.getClient()
-    peer_id = source_node.get_peer_id()
+    src_peer_id = source_node.get_peer_id()
+    dst_peer_id = target_node.get_peer_id()
     peer_addr = source_node.get_peer_address()
-    dst_client.add_node(peer_id, peer_addr)
+    dst_client.add_node(src_peer_id, peer_addr)
     wait_until(
-        lambda: any(p.get("node_id") == peer_id for p in dst_client.get_peers()),
+        lambda: any(p.get("node_id") == src_peer_id for p in dst_client.get_peers()),
         timeout=timeout,
         interval=0.05,
         desc="peer connection established",
@@ -1474,7 +1489,13 @@ def connect_nodes(
     def _synced() -> bool:
         src_tip = src_client.get_tip_header()
         dst_tip = dst_client.get_tip_header()
-        return src_tip["hash"] == dst_tip["hash"]
+        if src_tip["hash"] != dst_tip["hash"]:
+            return False
+        if int(src_tip["number"], 16) > 0 and dst_client.sync_state().get("ibd", True):
+            return False
+        return _peer_has_relay3(src_client, dst_peer_id) and _peer_has_relay3(
+            dst_client, src_peer_id
+        )
 
     wait_until(_synced, timeout=timeout, interval=0.1, desc="dual-node tip sync")
 
