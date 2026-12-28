@@ -179,10 +179,10 @@ PYTEST_ARGS="-o addopts= -k test_cfg_out_01" bash scripts/run_blackbox_v2.sh l0 
 
 ### 5.3 GitHub Actions 分级工作流（`.github/workflows/blackbox-v2-tiered.yml`）
 
-- **触发范围与 GitHub Actions 激活前提**：
-  - `push` / `pull_request`（限定 `branches: ["rewrite/blackbox-v2"]`）：合入 `rewrite/blackbox-v2` 即刻生效；
-  - `schedule`（UTC 18:00 每日定时）与 `workflow_dispatch`（支持选择 `tier`：`l0` / `l1` / `l2` / `all` 以及经正则校验的 `ckb_version`，默认 `v0.210.0`）：按 GitHub Actions 平台规则，**仅当该工作流文件存在于仓库默认分支（或 `rewrite/blackbox-v2` 合入/切换为默认分支后）才激活调度**；工作流内对定时触发已显式指定检出 `rewrite/blackbox-v2`。
+- **触发范围与 GitHub Actions 激活前提（`#135` 策略定稿）**：
+  - `push` / `pull_request`（限定 `branches: ["rewrite/blackbox-v2"]`）：合入 `rewrite/blackbox-v2` 即刻生效，**仅执行快检门禁**（`static-gates`、`foundation`、`l0-smoke`、`legacy-decoupled`）；
+  - `workflow_dispatch`（无 `schedule` 自动定时触发；支持选择 `tier`：`l0` / `l1` / `l2` / `all` 以及经正则校验的 `ckb_version`，默认 `v0.211.0`）：按 GitHub Actions 平台规则，**仅当该工作流文件存在于仓库默认分支（或 `rewrite/blackbox-v2` 合入/切换为默认分支后）才会出现在手动触发 UI 中**。
 - **分层作业拓扑（下述 CI 并行墙钟均为按本机单域实测峰值推算的理论估算，尚未在 GitHub hosted runner 实测）**：
   1. `static-gates`（无二进制快检，固定版本 `black` + `pylint`）：`bash -n`、`yaml.safe_load`、`make test-v2-matrix`、`make test-v2-lint`。
   2. `foundation` + `l0-smoke`（6 域并行矩阵）+ `legacy-decoupled`：每次 `push` / `pull_request` 自动运行，理论估算并行墙钟约 **2–3 分钟** 完成 60.1% 原子点 + 全部底座 + 全部 17 存量解绑文件门禁。
-  3. `l1-core`（6 域并行矩阵）与 `l2-full`（6 域并行矩阵）：在每日定时或手动 `workflow_dispatch` 选择对应 `tier` 时运行，全量 1,082 用例 6 路并行理论估算墙钟约 **6 分钟**（按最慢单域 `indexer_v2` 347.04s 推算）；任意失败自动上传 `report/` 日志产物供排查。
+  3. `l1-core`（6 域并行矩阵）与 `l2-full`（6 域并行矩阵）：**仅在手动 `workflow_dispatch`** 选择对应 `tier`（`l1` / `l2` / `all`）时运行，全量 1,082 用例 6 路并行理论估算墙钟约 **6 分钟**（按最慢单域 `indexer_v2` 347.04s 推算）；任意失败自动上传 `report/` 日志产物供排查。
