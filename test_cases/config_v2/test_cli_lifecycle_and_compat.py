@@ -69,7 +69,7 @@ EXIT_PANIC = 101
 EXIT_FAILURE = 113
 ZERO_H256 = "0x" + "0" * 64
 BUNDLED_CHAINS = frozenset(
-    {"ckb", "ckb_testnet", "ckb_preview", "ckb_staging", "ckb_dev"}
+    {"ckb", "ckb_testnet", "ckb_staging", "ckb_dev"}
 )
 _SPEC_MISMATCH_RE = re.compile(
     r"chain_spec_hash mismatch:\s*Config\(Byte32\((0x[0-9a-f]{64})\)\),\s*"
@@ -359,7 +359,7 @@ def test_cfg_out_04_list_hashes_json_toml_bundled_and_live_genesis_parity(
     )
     assert json_entry == toml_entry
 
-    # Bundled mode MUST list the exact 5 built-in chains identically in JSON and TOML.
+    # On CKB 0.211.0, bundled mode lists the exact 4 built-in chains identically in JSON and TOML.
     res_b_json = run_ckb_cli(["list-hashes", "--bundled", "-f", "json"])
     res_b_toml = run_ckb_cli(["list-hashes", "--bundled", "-f", "toml"])
     assert (
