@@ -501,6 +501,48 @@ def _has_relay3_peer(rpc: Any, peer_id: str, req_timeout: float) -> bool:
     )
 
 
+def _peer_is_connected(rpc: Any, peer_id: str, req_timeout: float) -> bool:
+    peers = _single_shot_rpc(rpc, "get_peers", [], req_timeout)
+    return isinstance(peers, list) and any(
+        isinstance(peer, dict) and peer.get("node_id") == peer_id for peer in peers
+    )
+
+
+def _kick_stalled_sync(
+    src_rpc: Any,
+    dst_rpc: Any,
+    peer_info: Tuple[str, str, str],
+    deadline: float,
+) -> None:
+    """Reconnect a stalled peer pair so CKB Sync immediately exchanges GetHeaders."""
+    src_peer_id, dst_peer_id, src_peer_addr = peer_info
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.5:
+        return
+    req_timeout = min(0.5, remaining)
+    try:
+        _single_shot_rpc(dst_rpc, "remove_node", [src_peer_id], req_timeout)
+        _single_shot_rpc(src_rpc, "remove_node", [dst_peer_id], req_timeout)
+        disconnect_end = min(deadline, time.monotonic() + 2.0)
+        while time.monotonic() < disconnect_end:
+            if not _peer_is_connected(
+                dst_rpc, src_peer_id, min(0.3, disconnect_end - time.monotonic())
+            ) and not _peer_is_connected(
+                src_rpc, dst_peer_id, min(0.3, disconnect_end - time.monotonic())
+            ):
+                break
+            time.sleep(0.05)
+        if time.monotonic() < deadline:
+            _single_shot_rpc(
+                dst_rpc,
+                "add_node",
+                [src_peer_id, src_peer_addr],
+                min(0.5, deadline - time.monotonic()),
+            )
+    except requests.RequestException:
+        pass
+
+
 def connect_and_sync_indexer_pair(
     source_node: CkbNode,
     target_node: CkbNode,
@@ -515,28 +557,56 @@ def connect_and_sync_indexer_pair(
 
     src_peer_id = source_node.get_peer_id()
     dst_peer_id = target_node.get_peer_id()
-    dst_rpc.add_node(src_peer_id, source_node.get_peer_address())
+    src_peer_addr = source_node.get_peer_address()
+    dst_rpc.add_node(src_peer_id, src_peer_addr)
 
-    deadline = time.monotonic() + timeout
+    now = time.monotonic()
+    deadline = now + timeout
+    stall_state: Dict[str, Any] = {
+        "last_tip": None,
+        "last_progress": now,
+        "kicks": 0,
+    }
 
     def _synced() -> bool:
-        remaining = deadline - time.monotonic()
+        cur = time.monotonic()
+        remaining = deadline - cur
         if remaining <= 0:
             return False
         req_timeout = min(0.5, remaining)
         try:
             dst_header = _single_shot_rpc(dst_rpc, "get_tip_header", [], req_timeout)
             pool_info = _single_shot_rpc(dst_rpc, "tx_pool_info", [], req_timeout)
-            header_ok = (
-                isinstance(dst_header, dict)
-                and int(dst_header["number"], 16) == target_height
-                and dst_header["hash"].lower() == target_hash
+            dst_tip = (
+                (int(dst_header["number"], 16), dst_header["hash"].lower())
+                if isinstance(dst_header, dict)
+                else None
             )
+            if dst_tip != stall_state["last_tip"]:
+                stall_state["last_tip"] = dst_tip
+                stall_state["last_progress"] = cur
+
+            header_ok = dst_tip == (target_height, target_hash)
             pool_ok = (
                 isinstance(pool_info, dict)
                 and int(pool_info["tip_number"], 16) == target_height
                 and pool_info["tip_hash"].lower() == target_hash
             )
+            if (
+                not header_ok
+                and stall_state["kicks"] < 2
+                and cur - stall_state["last_progress"] >= 4.0
+            ):
+                stall_state["kicks"] += 1
+                stall_state["last_progress"] = cur
+                _kick_stalled_sync(
+                    src_rpc,
+                    dst_rpc,
+                    (src_peer_id, dst_peer_id, src_peer_addr),
+                    deadline,
+                )
+                return False
+
             ibd_ok = True
             if header_ok and pool_ok and target_height > 0:
                 sync_state = _single_shot_rpc(dst_rpc, "sync_state", [], req_timeout)
