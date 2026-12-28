@@ -9,8 +9,10 @@ Covers the exact 34 L1 Core atomic test points assigned to `FG-CHAIN-03` (`1.B.3
 - `CMM-*` (10): `CMM-OUT-08`, `CMM-OUT-17`, `CMM-OUT-18`, `CMM-OUT-22`, `CMM-ST-01`..`06`
 
 Known CKB upstream bugs explicitly locked with `@pytest.mark.known_ckb_bug(...)`:
-- `FIND-CH-03` (`chain/src/verify.rs:326-328,481-487,867-907`): `COLUMN_EPOCH` dirty index
-  after side-chain cross-epoch overwrite and cross-epoch Reorg / `truncate`.
+- `FIND-CH-03` (`chain/src/verify.rs`, `store/src/transaction.rs`): on CKB 0.211.0, a
+  side-chain epoch head does not overwrite the canonical epoch-number index, and a
+  cross-epoch Reorg deletes the detached epoch index, so `get_epoch_by_number` no longer
+  returns that detached epoch. The truncate case still locks the old stale-epoch assertion.
 - `FIND-CH-04` (`chain/src/verify.rs:886-888,262-272`; `util/indexer-sync/src/lib.rs:149-182`):
   `truncate` leaves detached blocks & `ext.verified=Some(true)` in RocksDB (blocking
   resubmission with `Ok(false)`) and stalls Indexer/RichIndexer until `old_tip + 1`.
@@ -1617,10 +1619,10 @@ def test_nc_max_daa_no_uncle_and_with_uncle_oracle(
 # ---------------------------------------------------------------------------
 
 
-def _assert_side_chain_pollutes_column_epoch(
+def _assert_side_chain_does_not_pollute_column_epoch(
     rpc_b: Any, gen_ts: int, gen_ct: int, ep1_b: Dict[str, Any]
 ) -> None:
-    """Lock `FIND-CH-03` part 2: side-chain Epoch 1 head overwrites `COLUMN_EPOCH[1]`."""
+    """On 0.211.0, a side-chain Epoch 1 head does not overwrite `COLUMN_EPOCH[1]`."""
     side_b3 = build_side_chain_block(
         rpc_b,
         rpc_b.get_block_hash("0x2"),
@@ -1639,19 +1641,15 @@ def _assert_side_chain_pollutes_column_epoch(
     assert rpc_b.get_fork_block(rpc_b.submit_block("0x0", side_b4), "0x2") is not None
     assert rpc_b.get_tip_block_number() == 7
     assert rpc_b.get_current_epoch() == ep1_b
-    polluted_ep1 = assert_epoch_view_schema(rpc_b.get_epoch_by_number("0x1"))
-    expected_side_ep1 = {
-        "number": "0x1",
-        "start_number": "0x4",
-        "length": hex(exp_l1),
-        "compact_target": hex(exp_ct1),
-    }
-    assert polluted_ep1 == expected_side_ep1
-    assert polluted_ep1 != rpc_b.get_current_epoch()
+    # The side-chain Epoch 1 head has a different compact target from the main chain.
+    assert hex(exp_ct1) != ep1_b["compact_target"]
+    ep1_by_number = assert_epoch_view_schema(rpc_b.get_epoch_by_number("0x1"))
+    assert ep1_by_number == ep1_b
+    assert ep1_by_number == rpc_b.get_current_epoch()
 
 
 def _assert_short_high_diff_reorg_state(
-    rpc_a: Any, rpc_b: Any, ep1_b: Dict[str, Any], ep2_a: Dict[str, Any]
+    rpc_a: Any, rpc_b: Any, ep1_b: Dict[str, Any]
 ) -> None:
     """Assert `CBH-ST-02` height drop 12->7, `CES-ST-01` atomic switch & `FIND-CH-03`."""
     assert rpc_a.get_tip_block_number() == 7
@@ -1677,27 +1675,22 @@ def _assert_short_high_diff_reorg_state(
     )
     assert depl_a["hash"] == tip_a["hash"] and depl_a["epoch"] == "0x1"
 
-    # FIND-CH-03 sentinel #1: COLUMN_EPOCH[2] never deleted by rollback/detach_block!
-    assert rpc_a.get_epoch_by_number("0x2") == ep2_a
+    # On 0.211.0, the cross-epoch reorg deletes COLUMN_EPOCH[2].
+    assert rpc_a.get_epoch_by_number("0x2") is None
 
 
-@pytest.mark.known_ckb_bug("FIND-CH-03")
 @pytest.mark.atomic_ids("CBH-ST-02", "CES-ST-01")
 def test_shorter_higher_difficulty_and_cross_epoch_reorg_dirty_epoch_index(
     chain_dual_nodes: Callable[..., Tuple[CkbNode, CkbNode]],
 ) -> None:
-    """Verify shorter higher-diff Reorg & lock FIND-CH-03 `COLUMN_EPOCH` dirty index.
+    """Verify shorter higher-diff Reorg and the fixed FIND-CH-03 epoch index.
 
-    Known upstream bug locked to current CKB behavior:
-    - FIND-CH-03 (`chain/src/verify.rs:326-328,481-487`; `store/src/transaction.rs:299-309`):
-      (1) `detach_block`/`rollback` never deletes `COLUMN_EPOCH[2]`, so after Reorg from
-      Epoch 2 (height 12) down to Epoch 1 (height 7), `get_epoch_by_number("0x2")` still
-      returns the detached branch's Epoch 2 instead of `null`.
-      (2) `insert_epoch_ext` writes `COLUMN_EPOCH[epoch_num]` before `if new_best_block`,
-      so submitting a competing side-chain Epoch 1 head overwrites `COLUMN_EPOCH[1]` while
-      `get_current_epoch()` remains on the canonical Epoch 1.
-      When fixed upstream, `get_epoch_by_number("0x2")` should return `None` and
-      `get_epoch_by_number("0x1")` must remain equal to `get_current_epoch()`.
+    FIND-CH-03 is fixed on CKB 0.211.0:
+    - After Reorg from Epoch 2 (height 12) down to Epoch 1 (height 7),
+      `get_epoch_by_number("0x2")` returns `None`.
+    - Submitting a competing side-chain Epoch 1 head does not overwrite
+      `COLUMN_EPOCH[1]`, so `get_epoch_by_number("0x1")` remains equal to
+      `get_current_epoch()`.
     """
     # Place genesis 30 min in the past so IBD=False (fast P2P relay) and +600s stays < now.
     gen_ts = int(time.time() * 1000) - 1_800_000
@@ -1752,10 +1745,10 @@ def test_shorter_higher_difficulty_and_cross_epoch_reorg_dirty_epoch_index(
 
     connect_nodes(node_b, node_a, wait_sync=True, timeout=20.0)
     _wait_synced_to_tip(rpc_b, rpc_a)
-    _assert_short_high_diff_reorg_state(rpc_a, rpc_b, ep1_b, ep2_a)
+    _assert_short_high_diff_reorg_state(rpc_a, rpc_b, ep1_b)
 
     disconnect_nodes(node_a, node_b)
-    _assert_side_chain_pollutes_column_epoch(rpc_b, gen_ts, gen_ct, ep1_b)
+    _assert_side_chain_does_not_pollute_column_epoch(rpc_b, gen_ts, gen_ct, ep1_b)
 
 
 # ---------------------------------------------------------------------------
