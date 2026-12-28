@@ -35,8 +35,9 @@
 > - `tx_pool_ops_and_estimation.md` 第 4.0.2 节的 6 条碰撞索引 `TPO-COL-01..06` 已全部映射到标准原子点（`TPO-IN-13/14/21`、`TPO-OUT-05/12/19/20`、`TPO-SC-02`、`TPO-CFG-01..03/07/10`），不重复计入 297 总数。
 > - **其余 4 个域 2 辅助/实验方法衔接口径**：
 >   - `clear_tx_verify_queue`（`Pool`）：已在 `TPQ-OUT-15` 与 `TPO-OUT-21` 中联动覆盖队列清空与 `clear_tx_pool` 边界对比；
->   - `notify_transaction`（`IntegrationTest`）：已在 `STX-ST-08` 异步对照中挂钩，存量由 `test_16`/`test_17`/`test_5254` 覆盖（`2.B` 保留并轻量化）；
->   - `estimate_fee_rate`（`Experiment`）：保留 `test_15_fee_estimator_user_behavior.py` 独立专项回归；
+>   - `notify_transaction`（`IntegrationTest`）：已在 `STX-ST-08`（`test_pool_lifecycle_and_reconcile.py::test_l0_preflight_verify_cache_toctou_and_async_send`）完成 V2 原生异步入池/对账/重复/超限/上下文拒绝行为覆盖，并已将轻量化解绑后的 `test_16_relayer_retry_after_full_verify_queue.py` 与 `test_17_relay_backpressure_fail_fast.py` 纳入 `LEGACY_DECOUPLED_FILES`；
+>     - 附：`test_cases/v209/test_5254_5262_vm_scheduler.py` 依赖 `ckb-cli` 与预编译 VM 合约，保留为独立旧套件 legacy-only 回归（未纳入 V2 `LEGACY_DECOUPLED_FILES`）；
+>   - `estimate_fee_rate`（`Experiment`）：已在 `test_pool_rpc_and_node_modes.py::test_l0_estimate_fee_rate_high_fee_bounds_stability_and_priorities` 完成 V2 原生高费率/全优先级/稳定性/只读非变更行为验证（配合 `CFG-CFG-09` 算法配置矩阵），并将轻量化解绑后的 `test_15_fee_estimator_user_behavior.py` 纳入 `LEGACY_DECOUPLED_FILES`；
 >   - `dry_run_transaction`（`Experiment`, Deprecated since `0.105.1`）：无 `"deprecated."` 前缀（同 `TPO-CFG-04` 机制），在 `FG-POOL-06` 附带 1 条回归冒烟即可。
 
 ---
@@ -485,5 +486,6 @@ flowchart LR
   - `test_cases/tx_pool_refactor/test_06_orphan_tx.py` 单文件启双节点预挖 300 块并含 13 处 `time.sleep`（其中 L315 硬编码 `time.sleep(150)`，单文件光盲等即超 210s）；新 `FG-POOL-03`（`test_pool_reorg_and_orphan.py`）仅需双节点 15 块（4.35s 建链同步）+ 0 处盲等即可闭环覆盖 Orphan + 双节点 Reorg + 侧链隔离全部 17 项原子点；
   - `test_cases/contracts/test_exceeded_maximum_cycles.py` 为单条超周期用例预挖 **2,000 块**；新 `FG-POOL-04`（`test_high_cycles_tiers_and_cycles_bound_weight`）仅需 **15 块**预挖并在 **4.04s** 内同时覆盖 70M/3.5B 分层与 cycles 主导 weight。
 - **`test_cases/tx_pool_refactor/` 22 个存量文件分层留存裁定**（不粗暴删除以保护外部脚本与历史 CI 引用）：
-  - **独有专项回归（明确保留）**：`test_15_fee_estimator_user_behavior.py`（`estimate_fee_rate` 实验接口专项）、`test_16_relayer_retry_after_full_verify_queue.py` 与 `test_17_relay_backpressure_fail_fast.py`（Relayer 满队重试与背压专项）、`test_18_unbounded_memory_growth.py`（内存增长防护专项）、`test_19_stale_parent_ancestor_eviction.py`（陈旧父祖先驱逐专项）、`test_20_verify_queue_regressions.py`（VerifyQueue 回归专项）、`test_21_dao_pre_script_verification.py`（PR #5236 DAO 预检专项）。
+  - **已轻量化解绑并纳入 `LEGACY_DECOUPLED_FILES` 的专项回归（V2 运行入口）**：`test_15_fee_estimator_user_behavior.py`（`estimate_fee_rate` 实验接口专项）、`test_16_relayer_retry_after_full_verify_queue.py` 与 `test_17_relay_backpressure_fail_fast.py`（Relayer 满队重试与背压专项，均已迁至 `light_dev_node` 并透传 `CKB_BIN_PATH`）。
+  - **独立旧套件专项（历史/重型 legacy-only，未纳入 V2 `LEGACY_DECOUPLED_FILES`）**：`test_18_unbounded_memory_growth.py`（内存增长防护专项）、`test_19_stale_parent_ancestor_eviction.py`（陈旧父祖先驱逐专项）、`test_20_verify_queue_regressions.py`（VerifyQueue 回归专项）、`test_21_dao_pre_script_verification.py`（PR #5236 DAO 预检专项），以及依赖 `ckb-cli` 与多 VM 合约的 `test_cases/v209/test_5254_5262_vm_scheduler.py`。
   - **已被 `test_cases/tx_pool_v2/` 完整覆盖的通用存量用例（归档留存，新 CI 门禁以 `test_cases/tx_pool_v2/` 为主）**：`test_00_rbf_config.py` ~ `test_14_verify_queue_user_behavior.py`（涵盖 RBF、生命周期、满池、池查询、广播、Orphan 与基础 VerifyQueue；PR/发版门禁统一执行 `pytest -m "domain_tx_pool and l0_smoke"` 与 `pytest -m "domain_tx_pool and (l0_smoke or l1_core)"`）。

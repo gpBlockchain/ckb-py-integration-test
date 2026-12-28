@@ -1,3 +1,4 @@
+# pylint: disable=too-many-lines
 """L0 smoke and foundation verification for the black-box test framework.
 
 Covers:
@@ -587,6 +588,161 @@ def test_matrix_script_require_full_coverage_gate(tmp_path):
     header_only_strict = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
     assert header_only_strict.returncode == 1, header_only_strict.stdout
     assert "Decisions ledger has 0 data rows" in header_only_strict.stdout
+
+
+def test_matrix_script_legacy_handoff_consistency_gate(tmp_path):
+    design_dir = tmp_path / "docs" / "test-design"
+    rpc_dir = design_dir / "rpc"
+    domains_dir = design_dir / "domains"
+    legacy_dir = tmp_path / "test_cases" / "legacy"
+    scripts_dir = tmp_path / "scripts"
+    for directory in (rpc_dir, domains_dir, legacy_dir, scripts_dir):
+        directory.mkdir(parents=True)
+
+    (design_dir / "decisions.tsv").write_text(
+        "ts\tphase\tdecision\twhy\tevidence\tresult\n"
+        "2026-12-28T00:00:00Z\tphase-f3\tgate\tlegacy handoff\tPR\tadopted\n",
+        encoding="utf-8",
+    )
+    (rpc_dir / "sample.md").write_text(
+        "| ID | Desc |\n| --- | --- |\n| `GT-IN-01` | ok |\n",
+        encoding="utf-8",
+    )
+    (legacy_dir / "test_fee_legacy.py").write_text(
+        "import pytest\n@pytest.mark.atomic_ids('GT-IN-01')\ndef test_fee(): pass\n",
+        encoding="utf-8",
+    )
+    runner_sh = scripts_dir / "run_blackbox_v2.sh"
+    runner_sh.write_text("LEGACY_DECOUPLED_FILES=(\n)\n", encoding="utf-8")
+
+    # 1. Active fallback reference missing from LEGACY_DECOUPLED_FILES -> exit 1
+    domain_doc = domains_dir / "pool.md"
+    domain_doc.write_text(
+        "# Pool\n"
+        "- [`sample.md`](../rpc/sample.md)\n"
+        "> - `estimate_fee_rate`：保留 `test_fee_legacy.py` 独立专项回归。\n",
+        encoding="utf-8",
+    )
+    unwired_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert unwired_proc.returncode == 1, unwired_proc.stdout
+    assert (
+        "Unwired legacy handoff test 'test_cases/legacy/test_fee_legacy.py'"
+        in unwired_proc.stdout
+    )
+
+    # 2. Wire the file into LEGACY_DECOUPLED_FILES -> exit 0
+    runner_sh.write_text(
+        'LEGACY_DECOUPLED_FILES=(\n  "test_cases/legacy/test_fee_legacy.py"\n)\n',
+        encoding="utf-8",
+    )
+    wired_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert wired_proc.returncode == 0, wired_proc.stdout
+    assert "legacy decoupled files: 1 (handoff refs=1)" in wired_proc.stdout
+
+    # 3. Explicitly retired / legacy-only reference does NOT need to be wired -> exit 0
+    domain_doc.write_text(
+        "# Pool\n"
+        "- [`sample.md`](../rpc/sample.md)\n"
+        "- `test_cases/legacy/test_retired_only.py` 保留为独立旧套件 legacy-only（未纳入）。\n",
+        encoding="utf-8",
+    )
+    retired_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert retired_proc.returncode == 0, retired_proc.stdout
+
+    # 4. Missing file listed in LEGACY_DECOUPLED_FILES -> exit 1
+    runner_sh.write_text(
+        'LEGACY_DECOUPLED_FILES=(\n  "test_cases/legacy/test_missing.py"\n)\n',
+        encoding="utf-8",
+    )
+    missing_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert missing_proc.returncode == 1, missing_proc.stdout
+    assert "Missing file 'test_cases/legacy/test_missing.py'" in missing_proc.stdout
+
+
+def test_matrix_script_v2_rpc_invocation_coverage_gate(tmp_path):
+    design_dir = tmp_path / "docs" / "test-design"
+    rpc_dir = design_dir / "rpc"
+    domains_dir = design_dir / "domains"
+    v2_dir = tmp_path / "test_cases" / "tx_pool_v2"
+    legacy_dir = tmp_path / "test_cases" / "legacy"
+    scripts_dir = tmp_path / "scripts"
+    for directory in (rpc_dir, domains_dir, v2_dir, legacy_dir, scripts_dir):
+        directory.mkdir(parents=True)
+
+    (design_dir / "decisions.tsv").write_text(
+        "ts\tphase\tdecision\twhy\tevidence\tresult\n"
+        "2026-12-28T00:00:00Z\tphase-f3\tgate\trpc invocation\tPR\tadopted\n",
+        encoding="utf-8",
+    )
+    (rpc_dir / "sample.md").write_text(
+        "| ID | Desc |\n| --- | --- |\n| `STX-ST-08` | async send |\n",
+        encoding="utf-8",
+    )
+    (domains_dir / "pool.md").write_text(
+        "# Domain Pool\n"
+        "### 1.1 Summary\n"
+        "| No | Card | 覆盖主 RPC 接口 | Count |\n"
+        "| :-: | --- | --- | :-: |\n"
+        "| 1 | [`sample.md`](../rpc/sample.md) | `send_transaction` | 1 |\n"
+        "> - `notify_transaction`（`IntegrationTest`）：已在 `STX-ST-08` 覆盖。\n",
+        encoding="utf-8",
+    )
+    runner_sh = scripts_dir / "run_blackbox_v2.sh"
+    runner_sh.write_text("LEGACY_DECOUPLED_FILES=(\n)\n", encoding="utf-8")
+
+    # 1. Synthetic #132 regression: docstring/comment/plain string MUST NOT count -> exit 1
+    v2_test = v2_dir / "test_pool.py"
+    v2_test.write_text(
+        "import pytest\n"
+        'UNUSED_LABEL = "notify_transaction"\n'
+        "@pytest.mark.atomic_ids('STX-ST-08')\n"
+        "def test_async(client):\n"
+        '    """Covers notify_transaction in prose only."""\n'
+        "    # notify_transaction\n"
+        '    client.call_full("send_transaction", [])\n',
+        encoding="utf-8",
+    )
+    uninvoked_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert uninvoked_proc.returncode == 1, uninvoked_proc.stdout
+    assert "Declared RPC 'notify_transaction'" in uninvoked_proc.stdout
+    assert "has zero actual invocations" in uninvoked_proc.stdout
+
+    # 2. Adding a real RPC call in test_cases/tx_pool_v2/ satisfies the gate -> exit 0
+    v2_test.write_text(
+        "import pytest\n"
+        "@pytest.mark.atomic_ids('STX-ST-08')\n"
+        "def test_async(client):\n"
+        "    client.send_transaction({})\n"
+        "    client.notify_transaction({})\n",
+        encoding="utf-8",
+    )
+    invoked_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert invoked_proc.returncode == 0, invoked_proc.stdout
+    assert "declared RPCs invoked : 2/2" in invoked_proc.stdout
+
+    # 3. Call present only in an unwired legacy file fails; wiring it passes
+    v2_test.write_text(
+        "import pytest\n"
+        "@pytest.mark.atomic_ids('STX-ST-08')\n"
+        "def test_async(client):\n"
+        "    client.send_transaction({})\n",
+        encoding="utf-8",
+    )
+    (legacy_dir / "test_notify_legacy.py").write_text(
+        'def test_notify(client):\n    client.call_full("notify_transaction", [{}])\n',
+        encoding="utf-8",
+    )
+    unwired_rpc_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert unwired_rpc_proc.returncode == 1, unwired_rpc_proc.stdout
+    assert "Declared RPC 'notify_transaction'" in unwired_rpc_proc.stdout
+
+    runner_sh.write_text(
+        'LEGACY_DECOUPLED_FILES=(\n  "test_cases/legacy/test_notify_legacy.py"\n)\n',
+        encoding="utf-8",
+    )
+    wired_rpc_proc = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+    assert wired_rpc_proc.returncode == 0, wired_rpc_proc.stdout
+    assert "declared RPCs invoked : 2/2" in wired_rpc_proc.stdout
 
 
 def test_light_fixture_rejects_conflicting_rpc_overrides():

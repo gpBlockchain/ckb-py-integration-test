@@ -5,7 +5,7 @@ Covers all 108 atomic test points assigned to `FG-POOL-02` (93 `l0_smoke` + 15 `
 across `get_transaction`, `send_transaction`, `get_raw_tx_pool`, `tx_pool_info`,
 `get_pool_tx_detail_info`, `test_tx_pool_accept`, `estimate_cycles`,
 `get_fee_rate_statistics`/`get_fee_rate_statics`, `remove_transaction`,
-`clear_tx_pool`, `send_test_transaction`, and `tx_pool_ready`.
+`clear_tx_pool`, `send_test_transaction`, `notify_transaction`, and `tx_pool_ready`.
 
 Adheres strictly to `.pylintrc` (`max-args=5`, `max-line-length=100`), zero bare
 `time.sleep()`, and zero child-process leaks.
@@ -2289,6 +2289,123 @@ def _verify_async_send_test_transaction(lifecycle_env: LifecycleEnv) -> None:
         _assert_recent_reject(asserter, async_hash, True, exp_rej)
 
 
+def _wait_verify_queue_empty(client: Any) -> None:
+    wait_until(
+        lambda: client.tx_pool_info()["verify_queue_size"] == "0x0",
+        timeout=10.0,
+        interval=0.05,
+        desc="verify_queue_size drains to 0",
+    )
+
+
+def _verify_notify_valid_and_duplicate(
+    lifecycle_env: LifecycleEnv, cell: InputCell
+) -> None:
+    client, asserter = lifecycle_env.client, lifecycle_env.asserter
+    assert_jsonrpc_error(client.call_full("notify_transaction", ["bad_tx"]), -32602)
+
+    tx_ok = lifecycle_env.make_fast_tx(cell, fee=6_666)
+    h_ok = assert_jsonrpc_result(client.call_full("notify_transaction", [tx_ok]))
+    assert h_ok == calc_tx_hash(tx_ok)
+    _wait_tx_status(client, h_ok, "pending")
+    _wait_verify_queue_empty(client)
+    assert_tx_views_reconciled(
+        client,
+        h_ok,
+        ExpectedTxState(
+            "pending",
+            fee=6_666,
+            size_in_block=serialized_size_in_block(tx_ok),
+        ),
+    )
+    assert_pool_snapshot_consistent(client)
+
+    pending_before = int(client.tx_pool_info()["pending"], 16)
+    assert_jsonrpc_error(
+        client.call_full("send_transaction", [tx_ok, "passthrough"]), -1107
+    )
+    assert client.notify_transaction(tx_ok) == h_ok
+    _wait_verify_queue_empty(client)
+    assert int(client.tx_pool_info()["pending"], 16) == pending_before
+    assert h_ok in client.get_raw_tx_pool(False)["pending"]
+    assert client.remove_transaction(h_ok) is True
+    _assert_recent_reject(asserter, h_ok, False)
+
+
+def _verify_async_notify_transaction(lifecycle_env: LifecycleEnv) -> None:
+    """Verify `notify_transaction` admission, reconcile, duplicate, and async reject parity."""
+    client, asserter = lifecycle_env.client, lifecycle_env.asserter
+    cells = lifecycle_env.take_fast(4)
+    ok_dep = lifecycle_env.contracts.always_ok_dep
+    ok_lock = lifecycle_env.contracts.always_ok_lock
+
+    _verify_notify_valid_and_duplicate(lifecycle_env, cells[0])
+
+    # Oversized 512_001B tx diverges from `send_test_transaction`: `notify_transaction`
+    # returns `tx_hash` immediately, then drops it asynchronously without recent_reject.
+    tx_512k_plus = build_sized_tx(
+        TxBuildParams(inputs=[cells[2]], fee=600_000, cell_deps=[ok_dep], sign=False),
+        target_size_in_block=TX_SIZE_LIMIT + 1,
+        pad_via="witnesses",
+    )
+    h_512k_plus = client.notify_transaction(tx_512k_plus)
+    assert h_512k_plus == calc_tx_hash(tx_512k_plus)
+    _wait_verify_queue_empty(client)
+    raw_pool = client.get_raw_tx_pool(False)
+    assert h_512k_plus not in raw_pool["pending"]
+    assert h_512k_plus not in raw_pool["proposed"]
+    _assert_recent_reject(asserter, h_512k_plus, False)
+
+    # Base valid tx via `notify_transaction` (also used as RBF conflict target and committed).
+    tx_base = lifecycle_env.make_fast_tx(cells[1], fee=5_000)
+    h_base = client.notify_transaction(tx_base)
+    assert h_base == calc_tx_hash(tx_base)
+    _wait_tx_status(client, h_base, "pending")
+
+    # Async context-rejection parity with `send_test_transaction` -> recorded in recent_reject.
+    notify_reject_cases = (
+        (lifecycle_env.make_fast_tx(cells[2], fee=1), "LowFeeRate"),
+        (
+            lifecycle_env.make_fast_tx(
+                InputCell("0x" + "ef" * 32, 1, 1_000 * SHANNON_PER_CKB, ok_lock),
+                fee=5_000,
+            ),
+            "Resolve",
+        ),
+        (
+            build_transfer_tx(
+                TxBuildParams(
+                    inputs=[cells[3]],
+                    fee=5_000,
+                    outputs=[
+                        OutputSpec(
+                            cells[3].capacity - 5_000,
+                            ok_lock,
+                            type_script=lifecycle_env.contracts.fail_type,
+                        )
+                    ],
+                    cell_deps=[ok_dep, lifecycle_env.contracts.fail_dep],
+                    sign=False,
+                )
+            ),
+            "Verification",
+        ),
+        (lifecycle_env.make_fast_tx(cells[1], fee=5_001, data="0x02"), "RBFRejected"),
+    )
+    for async_tx, exp_rej in notify_reject_cases:
+        async_hash = client.notify_transaction(async_tx)
+        assert async_hash == calc_tx_hash(async_tx)
+        _wait_tx_status(client, async_hash, "rejected")
+        _assert_recent_reject(asserter, async_hash, True, exp_rej)
+
+    assert (
+        mine_tx_to_state(client, h_base, "committed")["tx_status"]["status"]
+        == "committed"
+    )
+    assert h_base not in client.get_raw_tx_pool(False)["pending"]
+    assert_pool_snapshot_consistent(client)
+
+
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-07")
 @pytest.mark.atomic_ids(
@@ -2307,7 +2424,7 @@ def _verify_async_send_test_transaction(lifecycle_env: LifecycleEnv) -> None:
 def test_l0_preflight_verify_cache_toctou_and_async_send(
     lifecycle_env: LifecycleEnv,
 ):
-    """Verify test_tx_pool_accept, VerifyCacheKey, TOCTOU, and send_test_transaction."""
+    """Verify preflight accept, VerifyCacheKey, TOCTOU, and async send/notify paths."""
     client, asserter = lifecycle_env.client, lifecycle_env.asserter
     c_ok, c_dep = lifecycle_env.take_fast(2)
 
@@ -2347,6 +2464,7 @@ def test_l0_preflight_verify_cache_toctou_and_async_send(
 
     _verify_preflight_errors_and_toctou(lifecycle_env)
     _verify_async_send_test_transaction(lifecycle_env)
+    _verify_async_notify_transaction(lifecycle_env)
 
 
 # ---------------------------------------------------------------------------

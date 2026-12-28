@@ -21,6 +21,16 @@ Zero third-party dependencies (Python 3 stdlib only). Checks:
    Plain string constants, arbitrary calls, or legacy comments are never counted
    as coverage or dangling references; dangling explicit annotations are always
    checked even when zero IDs are defined.
+4. Structural consistency gates (preventing silent coverage gaps):
+   - Legacy handoff consistency: legacy test files referenced in
+     `docs/test-design/` as active fallback/decoupled coverage must be wired
+     into `LEGACY_DECOUPLED_FILES` in `scripts/run_blackbox_v2.sh` (or
+     explicitly marked retired/migrated/legacy-only), and every path listed in
+     `LEGACY_DECOUPLED_FILES` must exist on disk.
+   - V2 RPC invocation coverage: RPC methods declared as covered in
+     `docs/test-design/domains/*.md` Section 1.1 must have at least one actual
+     AST-verified RPC invocation in `test_cases/*_v2/` or
+     `LEGACY_DECOUPLED_FILES`.
 
 Exit code:
 - 0: clean (or warnings only when `--strict` is not enabled)
@@ -78,6 +88,57 @@ RPC_DOC_LINK_PATTERN = re.compile(
     r"(?:docs/test-design/rpc/|\.\./rpc/)([A-Za-z0-9_.-]+\.md)"
 )
 
+LEGACY_DECOUPLED_BLOCK_PATTERN = re.compile(
+    r"LEGACY_DECOUPLED_FILES=\((.*?)\)", re.DOTALL
+)
+LEGACY_HANDOFF_ACTIVE_PATTERN = re.compile(
+    r"(?:"
+    r"LEGACY_DECOUPLED_FILES|legacy[-_]decoupled|\bdecoupled\b|\bfallback\b"
+    r"|解绑后"
+    r"|保留[^。；;\n]*?(?:专项|回归|覆盖|轻量化)"
+    r"|存量由[^。；;\n]*?覆盖"
+    r"|轻量化(?:解绑|迁移|纳入)"
+    r")",
+    re.IGNORECASE,
+)
+LEGACY_HANDOFF_RETIRED_PATTERN = re.compile(
+    r"(?:"
+    r"\bretired\b|\bmigrated\b|\blegacy[-_]only\b|\barchived\b|\bstandalone\b"
+    r"|\bremoved\b|\bdeleted\b|\bsuperseded\b|not\s+wired|outside\s+v2"
+    r"|归档|替代|取代|删除|历史|不纳入|未纳入|原样保留|原样留存|非域|独立旧套件"
+    r")",
+    re.IGNORECASE,
+)
+LEGACY_TEST_REF_PATTERN = re.compile(
+    r"(?:test_cases/[A-Za-z0-9_./-]+|(?<![A-Za-z0-9_/])test_[A-Za-z0-9_]+)\.py"
+)
+SEC_11_START_PATTERN = re.compile(r"^\s*###\s+1\.1\b")
+SEC_11_END_PATTERN = re.compile(r"^\s*(?:###\s+1\.2\b|##\s+2\b)")
+BACKTICK_RPC_PATTERN = re.compile(r"`([a-z][a-z0-9_]+)`")
+AUX_RPC_BULLET_PATTERN = re.compile(r"^\s*>?\s*[-*]\s*`([a-z][a-z0-9_]+)`\s*[（(:]")
+SINGLE_WORD_RPCS = frozenset({"subscribe", "unsubscribe", "truncate", "ping"})
+NON_RPC_PREFIXES = (
+    "test_",
+    "domain_",
+    "l0_",
+    "l1_",
+    "l2_",
+    "ckb_",
+    "rpc_",
+)
+NON_RPC_SUFFIXES = ("_v2", "_py", "_md", "_toml", "_sh")
+IGNORED_CALL_NAMES = frozenset(
+    {
+        "atomic_ids",
+        "known_ckb_bug",
+        "skip",
+        "skipif",
+        "xfail",
+        "raises",
+        "warn",
+    }
+)
+
 
 @dataclass
 class ValidationReport:  # pylint: disable=too-many-instance-attributes
@@ -96,6 +157,14 @@ class ValidationReport:  # pylint: disable=too-many-instance-attributes
     decisions_rows: int = 0
     design_files_scanned: int = 0
     test_files_scanned: int = 0
+    legacy_decoupled_files: List[str] = field(default_factory=list)
+    legacy_handoff_refs: Dict[str, List[str]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+    declared_rpcs: Dict[str, List[str]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
+    invoked_rpcs: Set[str] = field(default_factory=set)
 
 
 def _strip_md_decorations(text: str) -> str:
@@ -506,6 +575,303 @@ def scan_test_cases(root: Path, report: ValidationReport) -> None:
             )
 
 
+def _parse_legacy_decoupled_files(root: Path, report: ValidationReport) -> Set[str]:
+    """Parse `LEGACY_DECOUPLED_FILES` from `scripts/run_blackbox_v2.sh` if present."""
+    runner_path = root / "scripts" / "run_blackbox_v2.sh"
+    if not runner_path.is_file():
+        return set()
+
+    text = runner_path.read_text(encoding="utf-8", errors="ignore")
+    block_match = LEGACY_DECOUPLED_BLOCK_PATTERN.search(text)
+    if not block_match:
+        return set()
+
+    seen: Set[str] = set()
+    for entry in re.findall(r'"([^"]+)"', block_match.group(1)):
+        cleaned = entry.strip()
+        if not cleaned:
+            continue
+        if cleaned in seen:
+            report.errors.append(
+                f"Duplicate entry '{cleaned}' in LEGACY_DECOUPLED_FILES "
+                f"({runner_path.relative_to(root).as_posix()})"
+            )
+            continue
+        seen.add(cleaned)
+        report.legacy_decoupled_files.append(cleaned)
+        if not (root / cleaned).is_file():
+            report.errors.append(
+                f"Missing file '{cleaned}' listed in LEGACY_DECOUPLED_FILES "
+                f"({runner_path.relative_to(root).as_posix()})"
+            )
+    return seen
+
+
+def _is_legacy_test_path(rel_path: str) -> bool:
+    if "_v2/" in rel_path or "foundation" in rel_path:
+        return False
+    name = Path(rel_path).name
+    if name in (
+        "node_fixture.py",
+        "check_test_design_matrix.py",
+        "test_design_matrix.py",
+    ):
+        return False
+    return name.startswith("test_") and name.endswith(".py")
+
+
+def _build_test_basename_indexes(root: Path) -> Tuple[Dict[str, List[str]], Set[str]]:
+    legacy_index: Dict[str, List[str]] = defaultdict(list)
+    non_legacy_names: Set[str] = set()
+    test_root = root / "test_cases"
+    if not test_root.is_dir():
+        return legacy_index, non_legacy_names
+    for py_path in sorted(test_root.rglob("*.py")):
+        rel = py_path.relative_to(root).as_posix()
+        if _is_legacy_test_path(rel):
+            legacy_index[py_path.name].append(rel)
+        else:
+            non_legacy_names.add(py_path.name)
+    return legacy_index, non_legacy_names
+
+
+def _resolve_legacy_ref(
+    ref: str,
+    by_base: Dict[str, List[str]],
+    non_legacy_names: Set[str],
+) -> Optional[str]:
+    if ref.startswith("test_cases/"):
+        return ref if _is_legacy_test_path(ref) else None
+    if not _is_legacy_test_path(ref) or ref in non_legacy_names:
+        return None
+    matches = by_base.get(ref, [])
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        return None
+    # Unresolved basename (e.g. deleted or synthetic test reference): keep basename if test_*
+    return ref
+
+
+def _scan_doc_legacy_handoffs(
+    md_path: Path,
+    root: Path,
+    indexes: Tuple[Dict[str, List[str]], Set[str]],
+    report: ValidationReport,
+) -> None:
+    by_base, non_legacy_names = indexes
+    rel_doc = md_path.relative_to(root).as_posix()
+    in_code_fence = False
+    for lineno, line in enumerate(
+        md_path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if line.strip().startswith("```"):
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence or not LEGACY_HANDOFF_ACTIVE_PATTERN.search(line):
+            continue
+        if LEGACY_HANDOFF_RETIRED_PATTERN.search(line):
+            continue
+        for raw_ref in LEGACY_TEST_REF_PATTERN.findall(line):
+            resolved = _resolve_legacy_ref(raw_ref, by_base, non_legacy_names)
+            if resolved is not None:
+                report.legacy_handoff_refs[resolved].append(f"{rel_doc}:{lineno}")
+
+
+def validate_legacy_handoff(root: Path, report: ValidationReport) -> None:
+    """Verify active legacy fallback refs in `docs/test-design/` are wired in runner."""
+    wired = _parse_legacy_decoupled_files(root, report)
+    design_root = root / "docs" / "test-design"
+    if not design_root.is_dir():
+        return
+
+    indexes = _build_test_basename_indexes(root)
+    for subdir in ("domains", "rpc"):
+        sub_path = design_root / subdir
+        if not sub_path.is_dir():
+            continue
+        for md_path in sorted(sub_path.glob("*.md")):
+            _scan_doc_legacy_handoffs(md_path, root, indexes, report)
+
+    for legacy_path, locs in sorted(report.legacy_handoff_refs.items()):
+        if legacy_path not in wired:
+            joined = ", ".join(locs[:3])
+            report.errors.append(
+                f"Unwired legacy handoff test '{legacy_path}' referenced at {joined} "
+                f"is missing from LEGACY_DECOUPLED_FILES in scripts/run_blackbox_v2.sh"
+            )
+
+
+def _is_rpc_method_name(token: str) -> bool:
+    if token in SINGLE_WORD_RPCS:
+        return True
+    if "_" not in token:
+        return False
+    if token.startswith(NON_RPC_PREFIXES) or token.endswith(NON_RPC_SUFFIXES):
+        return False
+    return True
+
+
+def _find_rpc_column_idx(cells: List[str]) -> Optional[int]:
+    for idx, cell in enumerate(cells):
+        if "RPC" in cell and (
+            "覆盖" in cell or "接口" in cell or "method" in cell.lower()
+        ):
+            return idx
+    return None
+
+
+def _record_table_row_rpcs(
+    cells: List[str],
+    rpc_col_idx: int,
+    loc: str,
+    report: ValidationReport,
+) -> None:
+    if len(cells) <= rpc_col_idx or set(cells[0]) <= set("-: "):
+        return
+    if any(mark in cells[0].lower() for mark in ("合计", "总计", "total")):
+        return
+    for tok in BACKTICK_RPC_PATTERN.findall(cells[rpc_col_idx]):
+        if _is_rpc_method_name(tok):
+            report.declared_rpcs[tok].append(loc)
+
+
+def _scan_domain_declared_rpcs(
+    md_path: Path, root: Path, report: ValidationReport
+) -> None:
+    rel_doc = md_path.relative_to(root).as_posix()
+    in_code_fence = False
+    in_sec_11 = False
+    rpc_col_idx: Optional[int] = None
+
+    for lineno, line in enumerate(
+        md_path.read_text(encoding="utf-8").splitlines(), start=1
+    ):
+        if line.strip().startswith("```"):
+            in_code_fence = not in_code_fence
+            continue
+        if in_code_fence:
+            continue
+        if SEC_11_START_PATTERN.match(line):
+            in_sec_11 = True
+            rpc_col_idx = None
+            continue
+        if in_sec_11 and SEC_11_END_PATTERN.match(line):
+            in_sec_11 = False
+            rpc_col_idx = None
+            continue
+        if not in_sec_11:
+            continue
+
+        loc = f"{rel_doc}:{lineno}"
+        stripped = line.strip()
+        if stripped.startswith("|"):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if rpc_col_idx is None:
+                rpc_col_idx = _find_rpc_column_idx(cells)
+            else:
+                _record_table_row_rpcs(cells, rpc_col_idx, loc, report)
+        bullet_match = AUX_RPC_BULLET_PATTERN.match(line)
+        if bullet_match and _is_rpc_method_name(bullet_match.group(1)):
+            report.declared_rpcs[bullet_match.group(1)].append(loc)
+
+
+def _collect_declared_rpcs(root: Path, report: ValidationReport) -> None:
+    """Extract RPC methods declared as covered in `docs/test-design/domains/*.md` §1.1."""
+    domains_dir = root / "docs" / "test-design" / "domains"
+    if not domains_dir.is_dir():
+        return
+    for md_path in sorted(domains_dir.glob("*.md")):
+        _scan_domain_declared_rpcs(md_path, root, report)
+
+
+def _call_func_name(func: ast.AST) -> str:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return ""
+
+
+def _collect_nested_strings(node: ast.AST, out: Set[str]) -> None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        out.add(node.value)
+    elif isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        for elt in node.elts:
+            _collect_nested_strings(elt, out)
+
+
+def _collect_dict_method_names(node: ast.Dict, invoked: Set[str]) -> None:
+    for key, val in zip(node.keys, node.values):
+        if (
+            isinstance(key, ast.Constant)
+            and key.value == "method"
+            and isinstance(val, ast.Constant)
+            and isinstance(val.value, str)
+        ):
+            invoked.add(val.value)
+
+
+def _collect_call_rpc_names(node: ast.Call, invoked: Set[str]) -> None:
+    func_name = _call_func_name(node.func)
+    if isinstance(node.func, ast.Attribute):
+        invoked.add(node.func.attr)
+    if func_name in IGNORED_CALL_NAMES:
+        return
+    values = list(node.args) + [keyword.value for keyword in node.keywords]
+    for val in values:
+        if isinstance(val, ast.Constant) and isinstance(val.value, str):
+            invoked.add(val.value)
+        elif func_name == "parametrize":
+            _collect_nested_strings(val, invoked)
+
+
+def _extract_invoked_rpc_names(source: str) -> Set[str]:
+    """Extract RPC method names actually invoked in Python test code via AST."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set()
+
+    invoked: Set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Dict):
+            _collect_dict_method_names(node, invoked)
+        elif isinstance(node, ast.Call):
+            _collect_call_rpc_names(node, invoked)
+    return invoked
+
+
+def validate_v2_rpc_invocations(root: Path, report: ValidationReport) -> None:
+    """Verify every RPC declared in `docs/test-design/domains/*.md` is invoked in V2."""
+    _collect_declared_rpcs(root, report)
+    if not report.declared_rpcs:
+        return
+
+    runnable_files: List[Path] = []
+    test_root = root / "test_cases"
+    if test_root.is_dir():
+        for domain_dir in sorted(test_root.glob("*_v2")):
+            if domain_dir.is_dir():
+                runnable_files.extend(sorted(domain_dir.rglob("*.py")))
+    for rel_legacy in report.legacy_decoupled_files:
+        legacy_file = root / rel_legacy
+        if legacy_file.is_file():
+            runnable_files.append(legacy_file)
+
+    for py_path in runnable_files:
+        text = py_path.read_text(encoding="utf-8", errors="ignore")
+        report.invoked_rpcs.update(_extract_invoked_rpc_names(text))
+
+    for rpc_name, locs in sorted(report.declared_rpcs.items()):
+        if rpc_name not in report.invoked_rpcs:
+            joined = ", ".join(locs[:3])
+            report.errors.append(
+                f"Declared RPC '{rpc_name}' (at {joined}) has zero actual invocations "
+                f"in runnable V2 tests (test_cases/*_v2/ and LEGACY_DECOUPLED_FILES)"
+            )
+
+
 def run_validation(root: Path, require_full_coverage: bool = False) -> ValidationReport:
     """Run all test-design matrix checks rooted at `root`."""
     report = ValidationReport()
@@ -513,6 +879,8 @@ def run_validation(root: Path, require_full_coverage: bool = False) -> Validatio
     validate_decisions_tsv(decisions_path, report)
     scan_design_docs(root, report)
     scan_test_cases(root, report)
+    validate_legacy_handoff(root, report)
+    validate_v2_rpc_invocations(root, report)
 
     if require_full_coverage:
         if not report.decisions_checked:
@@ -554,6 +922,18 @@ def format_report(report: ValidationReport) -> str:
         f"atomic IDs defined    : {total}",
         f"atomic IDs covered    : {covered}/{total} ({pct:.1f}%)",
     ]
+    if report.legacy_decoupled_files or report.legacy_handoff_refs:
+        lines.append(
+            f"legacy decoupled files: {len(report.legacy_decoupled_files)} "
+            f"(handoff refs={len(report.legacy_handoff_refs)})"
+        )
+    if report.declared_rpcs:
+        invoked_declared = sum(
+            1 for rpc in report.declared_rpcs if rpc in report.invoked_rpcs
+        )
+        lines.append(
+            f"declared RPCs invoked : {invoked_declared}/{len(report.declared_rpcs)}"
+        )
     if uncovered:
         preview = ", ".join(uncovered[:20])
         suffix = f" (+{len(uncovered) - 20} more)" if len(uncovered) > 20 else ""
