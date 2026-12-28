@@ -119,7 +119,7 @@ jobs:
 
       - name: Run Foundation tests
         env:
-          PYTEST_ARGS: "--timeout=180 --timeout-method=thread"
+          PYTEST_ARGS: "--timeout=180 --timeout-method=thread --show-capture=no"
         run: make test-v2-foundation
 
       - name: Upload failure reports
@@ -180,7 +180,7 @@ jobs:
 
       - name: Run L0 Smoke for ${{ matrix.domain }}
         env:
-          PYTEST_ARGS: "--timeout=180 --timeout-method=thread"
+          PYTEST_ARGS: "--timeout=180 --timeout-method=thread --show-capture=no"
         run: bash scripts/run_blackbox_v2.sh l0 "${{ matrix.domain }}"
 
       - name: Upload failure reports
@@ -231,7 +231,7 @@ jobs:
 
       - name: Run decoupled lightweight legacy tests
         env:
-          PYTEST_ARGS: "--timeout=180 --timeout-method=thread"
+          PYTEST_ARGS: "--timeout=180 --timeout-method=thread --show-capture=no"
         run: make test-v2-legacy-decoupled
 
       - name: Upload failure reports
@@ -295,7 +295,7 @@ jobs:
 
       - name: Run L0+L1 Core for ${{ matrix.domain }}
         env:
-          PYTEST_ARGS: "--timeout=300 --timeout-method=thread"
+          PYTEST_ARGS: "--timeout=300 --timeout-method=thread --show-capture=no"
         run: bash scripts/run_blackbox_v2.sh l1 "${{ matrix.domain }}"
 
       - name: Upload failure reports
@@ -359,7 +359,7 @@ jobs:
 
       - name: Run L0+L1+L2 Full for ${{ matrix.domain }}
         env:
-          PYTEST_ARGS: "--timeout=300 --timeout-method=thread"
+          PYTEST_ARGS: "--timeout=300 --timeout-method=thread --show-capture=no"
         run: bash scripts/run_blackbox_v2.sh l2 "${{ matrix.domain }}"
 
       - name: Upload failure reports

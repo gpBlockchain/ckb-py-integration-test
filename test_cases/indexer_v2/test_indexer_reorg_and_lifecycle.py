@@ -58,6 +58,7 @@ from framework.helper.tx_pool_builder import (
     mine_empty_blocks,
     mine_tx_to_state,
     proposal_short_id,
+    wait_tx_pool_synced,
     wait_until,
 )
 from framework.indexer_asserter import (
@@ -1701,6 +1702,7 @@ def test_sigkill_crash_recovery_consistency(
     _sigkill_under_active_mining(node)
 
     node.indexer_managed.restart_in_place(wait_indexer=True)
+    wait_tx_pool_synced(rpc, timeout=25.0)
     asserter = IndexerAsserter(rpc, backend=backend)
     spec = IndexerQuerySpec(
         _make_search_key(tracked_lock, "lock", "exact"), "asc", 20, backend
