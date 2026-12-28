@@ -316,7 +316,7 @@ def test_net_in_04_extra_positional_args_asymmetry(net_client: RPCClient) -> Non
         ("ipv4_slash32", "192.0.2.2/32", "192.0.2.2/32"),
         ("ipv4_slash24", "192.0.2.0/24", "192.0.2.0/24"),
         ("ipv4_slash8", "10.0.0.0/8", "10.0.0.0/8"),
-        ("ipv4_nonzero_host_bits", "192.0.2.5/24", "192.0.2.5/24"),
+        ("ipv4_nonzero_host_bits", "192.0.2.5/24", "192.0.2.0/24"),
         ("ipv4_loopback", "127.0.0.1", "127.0.0.1/32"),
         ("ipv4_wide_slash1", "0.0.0.0/1", "0.0.0.0/1"),
     ],
