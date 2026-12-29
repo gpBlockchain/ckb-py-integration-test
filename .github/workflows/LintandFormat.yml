@@ -1,31 +1,45 @@
 name: Lint and Format
 
-on: [push, pull_request]
+on:
+  push:
+    paths:
+      - '**/*.py'
+      - '**/*.pyi'
+      - 'pyproject.toml'
+      - '.github/workflows/LintandFormat.yml'
+  pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   lint_and_format:
-    runs-on: ubuntu-latest
-
+    runs-on: ubuntu-24.04
     steps:
-    - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
 
-    - name: Set up Python
-      uses: actions/setup-python@v2
-      with:
-        python-version: '3.8'
+      # Keep the PR check visible even when no Python files changed.
+      - name: Check for Python or lint configuration changes
+        if: github.event_name == 'pull_request'
+        id: changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          files=$(git diff --name-only "$BASE_SHA" HEAD -- '*.py' '*.pyi' pyproject.toml .github/workflows/LintandFormat.yml)
+          if [ -z "$files" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install black pylint
+      - uses: actions/setup-python@v7
+        if: steps.changes.outputs.skip != 'true'
+        with:
+          python-version: '3.8'
 
-    - name: Run black
-      run: black --check .
-
-#    - name: Run pylint
-#      run: pylint $(find . -name "*.py")
-
-    - name: Format code
-      run: |
-        chmod +x format_code.sh
-        ./format_code.sh
+      - name: Check formatting with Black
+        if: steps.changes.outputs.skip != 'true'
+        run: |
+          python -m pip install black
+          python -m black --check .
