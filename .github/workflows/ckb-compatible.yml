@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-14, ubuntu-22.04, ubuntu-24.04-arm, ubuntu-latest, windows-latest]
+        runner: [macos-15-intel, macos-26, ubuntu-22.04, ubuntu-24.04-arm, ubuntu-latest, windows-latest]
         include:
           - runner: ubuntu-22.04
             arch: x64
@@ -28,12 +28,12 @@ jobs:
           - runner: ubuntu-24.04-arm
             arch: arm64
             os: ubuntu-24.04-arm
-          - runner: macos-15
+          - runner: macos-15-intel
             arch: x86
-            os: macos-15
-          - runner: macos-14
+            os: macos-15-intel
+          - runner: macos-26
             arch: arm64
-            os: macos-14
+            os: macos-26
           - runner: ubuntu-latest
             arch: x64
             os: centos-8
@@ -71,10 +71,10 @@ jobs:
             "ubuntu-24.04-arm-arm64")
               curl -LO $CKB_RELEASE_URL/ckb_${{ github.event.inputs.ckb_version }}_aarch64-unknown-linux-gnu.tar.gz
               ;;
-            "macos-15-x86")
+            "macos-15-intel-x86")
               curl -LO $CKB_RELEASE_URL/ckb_${{ github.event.inputs.ckb_version }}_x86_64-apple-darwin-portable.zip
               ;;
-            "macos-14-arm64")
+            "macos-26-arm64")
               curl -LO $CKB_RELEASE_URL/ckb_${{ github.event.inputs.ckb_version }}_aarch64-apple-darwin-portable.zip
               ;;
             "centos-8-x64")
@@ -108,11 +108,11 @@ jobs:
               tar -xzf ckb_${{ github.event.inputs.ckb_version }}_aarch64-unknown-linux-gnu.tar.gz
               ./ckb_${{ github.event.inputs.ckb_version }}_aarch64-unknown-linux-gnu/ckb init 
               ;;
-            "macos-15")
+            "macos-15-intel")
               unzip ckb_${{ github.event.inputs.ckb_version }}_x86_64-apple-darwin-portable.zip
               ./ckb_${{ github.event.inputs.ckb_version }}_x86_64-apple-darwin-portable/ckb init 
               ;;
-            "macos-14")
+            "macos-26")
               unzip ckb_${{ github.event.inputs.ckb_version }}_aarch64-apple-darwin-portable.zip
               ./ckb_${{ github.event.inputs.ckb_version }}_aarch64-apple-darwin-portable/ckb init 
               ;;
