@@ -559,6 +559,7 @@ def fixture_modules_transport_nodes(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-CFG-01
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-IDX-12")
 @pytest.mark.atomic_ids("IDX-CFG-01")
@@ -608,6 +609,7 @@ def test_disabled_indexer_modules_return_32601_and_create_secondary_db(
     )
 
 
+# TEST-MAP: IDX-CFG-01
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-01")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -631,6 +633,7 @@ def test_rpc_modules_enables_indexer_without_cli_flags(
     _assert_all_four_methods_valid(entry.rpc, entry.search_key, backend)
 
 
+# TEST-MAP: IDX-CFG-02
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-02")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -663,6 +666,7 @@ def _patch_modules(modules_to_add: Tuple[str, ...]) -> Callable[[Dict[str, Any]]
     return _patch
 
 
+# TEST-MAP: IDX-CFG-02
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-02")
 @pytest.mark.parametrize(
@@ -730,6 +734,7 @@ def _assert_transport_error_parity(
         )
 
 
+# TEST-MAP: IDX-ST-13
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-13")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -769,6 +774,7 @@ def test_multi_transport_http_ws_tcp_parity(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-CFG-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-03")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -793,6 +799,8 @@ def test_request_limit_omitted_allows_u32_max(
         assert page["objects"], f"[{backend}] expected non-empty {method} result"
 
 
+# TEST-MAP: IDX-CFG-03
+# TEST-MAP: IDX-IN-26
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-03", "IDX-IN-26")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -812,6 +820,7 @@ def test_request_limit_ten_exact_boundary_on_both_backends(
     _assert_request_limit_ten_boundaries(rpc, search_key, backend)
 
 
+# TEST-MAP: IDX-CFG-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-03")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -836,6 +845,7 @@ def test_request_limit_zero_rejects_limit_one(
         assert_jsonrpc_error(err_zero, -1200, "limit should be greater than 0")
 
 
+# TEST-MAP: IDX-CFG-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-03")
 def test_request_limit_negative_rejects_startup() -> None:
@@ -853,6 +863,7 @@ def test_request_limit_negative_rejects_startup() -> None:
     )
 
 
+# TEST-MAP: IDX-CFG-04
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-04")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -893,6 +904,7 @@ def test_timeout_limit_zero_dual_backend_divergence(
             ), f"RichIndexer must ignore timeout_limit=0 (FIND-IDX-13) on {method}"
 
 
+# TEST-MAP: IDX-CFG-04
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-04")
 def test_timeout_limit_invalid_string_rejects_startup() -> None:
@@ -910,6 +922,7 @@ def test_timeout_limit_invalid_string_rejects_startup() -> None:
     )
 
 
+# TEST-MAP: IDX-CFG-05
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-CFG-05")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -962,6 +975,7 @@ def test_poll_interval_and_realtime_watch_new_block(
         assert_indexer_tip_synced(rpc, target_height, tip_header["hash"])
 
 
+# TEST-MAP: IDX-CFG-05
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-CFG-05")
 def test_poll_interval_negative_rejects_startup() -> None:
@@ -979,6 +993,7 @@ def test_poll_interval_negative_rejects_startup() -> None:
     )
 
 
+# TEST-MAP: IDX-CFG-15
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-CFG-15")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -1225,6 +1240,7 @@ def _verify_index_tx_pool_startup_gate(
     _submit_pending_and_hide(rpc, setup, cell, tracked_key)
 
 
+# TEST-MAP: IDX-CFG-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-06")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -1311,6 +1327,7 @@ def _assert_pool_pending_overlay_and_sql_bind(
     assert live_resp["status"] == "unknown"
 
 
+# TEST-MAP: IDX-ST-10
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-10")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -1378,6 +1395,7 @@ def test_index_tx_pool_full_overlay_lifecycle(
     _assert_capacity_matches_value(rpc, tracked_key, cap_before_reject, backend)
 
 
+# TEST-MAP: IDX-ST-11
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-IDX-11")
 @pytest.mark.atomic_ids("IDX-ST-11")

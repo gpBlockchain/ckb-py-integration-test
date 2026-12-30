@@ -72,6 +72,7 @@ from framework.tx_pool_asserter import (
     wait_until,
 )
 
+# Builder/asserter self-tests, not RPC design-card cases.
 pytestmark = [pytest.mark.l0_smoke, pytest.mark.domain_tx_pool]
 
 _DUMMY_TX_HASH = "0x" + "11" * 32
@@ -228,6 +229,7 @@ def _make_chain_pool_snapshot() -> PoolSnapshot:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.foundation
 def test_unit_secp256k1_key_derivation_matches_dev_accounts():
     assert (
         private_key_to_pubkey(ACCOUNT_PRIVATE_1).hex()
@@ -247,6 +249,7 @@ def test_unit_secp256k1_key_derivation_matches_dev_accounts():
     )
 
 
+@pytest.mark.foundation
 def test_unit_molecule_roundtrip_hash_and_size():
     params = TxBuildParams(
         inputs=[_dummy_input()],
@@ -268,6 +271,7 @@ def test_unit_molecule_roundtrip_hash_and_size():
     )
 
 
+@pytest.mark.foundation
 @pytest.mark.parametrize(
     "target_size,pad_via",
     [
@@ -296,6 +300,7 @@ def test_unit_build_sized_tx_exact_byte_lengths(target_size, pad_via):
             assert len(bytes.fromhex(wit[2:])) <= SECP256K1_MAX_WITNESS_BYTES
 
 
+@pytest.mark.foundation
 def test_unit_capacity_validation_and_multi_output_rbf():
     lock = make_secp_lock(private_key_to_lock_arg(ACCOUNT_PRIVATE_1))
     assert occupied_capacity({"lock": lock, "type": None}, b"") == 61 * SHANNON_PER_CKB
@@ -347,6 +352,7 @@ def test_unit_capacity_validation_and_multi_output_rbf():
     assert calc_tx_hash(rbf_tx) != calc_tx_hash(orig_tx)
 
 
+@pytest.mark.foundation
 def test_unit_cell_dep_chain_exact_fee_without_remainder_leak():
     lock = make_secp_lock(private_key_to_lock_arg(ACCOUNT_PRIVATE_1))
     # Capacity chosen so (capacity - fee_per_tx) % 3 == 2
@@ -368,6 +374,7 @@ def test_unit_cell_dep_chain_exact_fee_without_remainder_leak():
     assert chain[2]["cell_deps"][-1]["out_point"]["tx_hash"] == calc_tx_hash(chain[1])
 
 
+@pytest.mark.foundation
 def test_unit_math_oracles_and_wait_until():
     assert calc_tx_weight(500, 500_000) == 500
     assert calc_tx_weight(500, 3_500_000_000) == 597_000
@@ -404,6 +411,7 @@ def test_unit_math_oracles_and_wait_until():
         wait_until(lambda: False, timeout=0.03, interval=0.01, desc="never ready")
 
 
+@pytest.mark.foundation
 def test_unit_asserter_rejects_trailing_newline_and_unhashable_enums():
     snap = _make_chain_pool_snapshot()
     parent_h = snap.raw_ids["pending"][1]
@@ -437,6 +445,7 @@ def test_unit_asserter_rejects_trailing_newline_and_unhashable_enums():
         assert_pool_tx_detail_schema(bad_detail)
 
 
+@pytest.mark.foundation
 def test_unit_asserter_detects_schema_uint_reject_and_molecule_mutations():
     snap = _make_chain_pool_snapshot()
     parent_h = snap.raw_ids["pending"][1]
@@ -495,6 +504,7 @@ def test_unit_asserter_detects_schema_uint_reject_and_molecule_mutations():
         TxPoolAsserter(bad_rpc).assert_inv_chain_02_block_cycles("0x" + "11" * 32)
 
 
+@pytest.mark.foundation
 def test_unit_extra_tx_dedupe_and_preflight_invariance():
     # 1. build_block_from_template deduplicates extra_transactions already in template
     tx_a = build_transfer_tx(
@@ -667,6 +677,7 @@ def _build_65_io_pending_mock(bad_kind: str):
     return client, big_h
 
 
+@pytest.mark.foundation
 def test_unit_live_cells_65_inputs_outputs_no_truncation():
     """Verify full input/output live_cell checks catch input[64] and output[16]."""
     ok_client, big_h = _build_65_io_pending_mock("none")
@@ -686,6 +697,7 @@ def test_unit_live_cells_65_inputs_outputs_no_truncation():
     )
 
 
+@pytest.mark.foundation
 def test_unit_asserter_detects_graph_rbf_forged_and_committed_mutations():
     snap = _make_chain_pool_snapshot()
     child_h, parent_h = snap.raw_ids["pending"][0], snap.raw_ids["pending"][1]
@@ -822,12 +834,20 @@ def fixture_smoke_wallet_cells(
     return [make_output_cell_input(split_tx, idx) for idx in range(split_count)]
 
 
+# TEST-MAP: GT-OUT-03
+# TEST-MAP: TPO-OUT-01
+# TEST-MAP: TPQ-OUT-18
+@pytest.mark.atomic_ids("GT-OUT-03", "TPO-OUT-01", "TPQ-OUT-18")
 def test_real_node_pure_python_tx_full_lifecycle(
     pool_single_node: CkbNode,
     pool_dev_context: DevGenesisContext,
     pool_asserter: TxPoolAsserter,
     smoke_wallet_cells: List[InputCell],
 ):
+    """1. 构造独立签名交易，在提交前确认各视图均为未知。
+    2. 预检后实发，核对原始字节及提案、池和上链视图。
+    """
+    # 1. 构造独立签名交易，在提交前确认各视图均为未知。
     client = pool_single_node.getClient()
     fee = 6_000
     tx_dict = build_transfer_tx(
@@ -841,7 +861,9 @@ def test_real_node_pure_python_tx_full_lifecycle(
     expected_size = serialized_size_in_block(tx_dict)
     expected_raw_hex = "0x" + pack_transaction(tx_dict).hex()
 
-    # Preflight INV-POOL-04 + send_transaction + block template proposal refresh
+    assert_tx_views_reconciled(client, calc_tx_hash(tx_dict), "unknown")
+
+    # 2. 预检后实发，核对原始字节及提案、池和上链视图。
     rpc_hash, accept = assert_preflight_matches_pool(client, tx_dict)
     assert (
         client.get_transaction(rpc_hash, "0x0", False)["transaction"]
@@ -900,12 +922,20 @@ def test_real_node_pure_python_tx_full_lifecycle(
     assert_fee_rate_statistics_consistent(client)
 
 
+# TEST-MAP: STX-ST-02
+# TEST-MAP: GT-OUT-17
+# TEST-MAP: GT-OUT-15
+@pytest.mark.atomic_ids("STX-ST-02", "GT-OUT-17", "GT-OUT-15")
 def test_real_node_parent_child_live_cells_and_multi_output_rbf(
     pool_single_node: CkbNode,
     pool_dev_context: DevGenesisContext,
     pool_asserter: TxPoolAsserter,
     smoke_wallet_cells: List[InputCell],
 ):
+    """1. 将双输出父交易与消费其首个输出的子交易入池。
+    2. 按父子包总费用计算替换门槛，核对两笔拒绝原因和清池结果。
+    """
+    # 1. 将双输出父交易与消费其首个输出的子交易入池。
     client = pool_single_node.getClient()
     lock = pool_dev_context.account1_cell.lock
     parent_params = TxBuildParams(
@@ -937,7 +967,7 @@ def test_real_node_parent_child_live_cells_and_multi_output_rbf(
     assert_tx_views_reconciled(client, parent_hash, "pending")
     assert_tx_views_reconciled(client, child_hash, "pending")
 
-    # Multi-output RBF replacement using independent formula
+    # 2. 按父子包总费用计算替换门槛，核对两笔拒绝原因和清池结果。
     probe_size = serialized_size_in_block(
         build_rbf_replacement_tx(parent_params, new_fee=20_000, change_data="0xaa")
     )
@@ -975,12 +1005,17 @@ def test_real_node_parent_child_live_cells_and_multi_output_rbf(
     assert_tx_verbosity_triplet(client, rbf_hash, "unknown")
 
 
+# TEST-MAP: TPQ-OUT-18
+@pytest.mark.atomic_ids("TPQ-OUT-18")
 def test_real_node_mine_empty_blocks_with_proposed_data_tx(
     pool_single_node: CkbNode,
     pool_dev_context: DevGenesisContext,
     smoke_wallet_cells: List[InputCell],
 ):
-    """Verify `mine_empty_blocks` recalculates DAO when a Proposed tx changes U."""
+    """1. 带数据的交易进入提案期后挖空块，核对仍为已提案。
+    2. 把已提案交易再次放入模板，核对去重后的上链结果。
+    """
+    # 1. 带数据的交易进入提案期后挖空块，核对仍为已提案。
     client = pool_single_node.getClient()
     tx_dict = build_transfer_tx(
         TxBuildParams(
@@ -999,7 +1034,9 @@ def test_real_node_mine_empty_blocks_with_proposed_data_tx(
     assert client.get_tip_block_number() == tip_before + 1
     assert client.get_pool_tx_detail_info(tx_hash)["entry_status"] == "proposed"
 
-    # Passing already-proposed tx via extra_transactions must deduplicate (no duplicate error)
+    assert_tx_views_reconciled(client, tx_hash, "proposed")
+
+    # 2. 把已提案交易再次放入模板，核对去重后的上链结果。
     mine_block(
         client,
         BlockBuildOptions(include_transactions=True, extra_transactions=[tx_dict]),
@@ -1029,12 +1066,20 @@ def _commit_tx_via_submit_block(client: Any, tx_dict: Dict[str, Any]) -> str:
     return tx_hash
 
 
+# TEST-MAP: TPQ-SC-01
+# TEST-MAP: STX-SC-02
+# TEST-MAP: GT-SC-03
+@pytest.mark.atomic_ids("TPQ-SC-01", "STX-SC-02", "GT-SC-03")
 def test_real_node_sized_tx_outputs_data_and_witnesses_secp256k1(
     pool_single_node: CkbNode,
     pool_dev_context: DevGenesisContext,
     smoke_wallet_cells: List[InputCell],
 ):
-    """Verify 512000B/512001B/550000B secp256k1 txs via both outputs_data and witnesses."""
+    """1. 分别用输出数据和见证填满交易池的单笔大小上限，逐笔对账。
+    2. 多一个字节时应拒绝入池，但可直接随合法区块上链。
+    3. 直接打包 550000 字节交易，按提交原文验证已确认交易字节。
+    """
+    # 1. 分别用输出数据和见证填满交易池的单笔大小上限，逐笔对账。
     client = pool_single_node.getClient()
     dep = [pool_dev_context.secp256k1_dep_group]
 
@@ -1054,6 +1099,7 @@ def test_real_node_sized_tx_outputs_data_and_witnesses_secp256k1(
         assert int(snap.raw_verbose["pending"][tx_h]["size"], 16) == TX_SIZE_LIMIT
         assert client.remove_transaction(tx_h) is True
 
+    # 2. 多一个字节时应拒绝入池，但可直接随合法区块上链。
     tx_512001 = build_sized_tx(
         TxBuildParams(
             inputs=[smoke_wallet_cells[5]],
@@ -1071,6 +1117,7 @@ def test_real_node_sized_tx_outputs_data_and_witnesses_secp256k1(
         client, _commit_tx_via_submit_block(client, tx_512001), "committed"
     )
 
+    # 3. 直接打包 550000 字节交易，按提交原文验证已确认交易字节。
     tx_550k = build_sized_tx(
         TxBuildParams(
             inputs=[smoke_wallet_cells[6]],
@@ -1081,12 +1128,21 @@ def test_real_node_sized_tx_outputs_data_and_witnesses_secp256k1(
         target_size_in_block=550_000,
         pad_via="witnesses",
     )
-    assert_tx_views_reconciled(
-        client, _commit_tx_via_submit_block(client, tx_550k), "committed"
+    large_hash = _commit_tx_via_submit_block(client, tx_550k)
+    assert_tx_views_reconciled(client, large_hash, "committed")
+    assert (
+        client.get_transaction(large_hash, "0x0", True)["transaction"]
+        == "0x" + pack_transaction(tx_550k).hex()
     )
 
 
+# TEST-MAP: TPQ-CFG-04
+@pytest.mark.atomic_ids("TPQ-CFG-04")
 def test_real_node_custom_factory_genesis_zero_sync(pool_node_factory):
+    """1. 在创世高度启动最低费率与替换费率相等的节点。
+    2. 核对自定义费率原样回显和空池状态。
+    """
+    # 1. 在创世高度启动最低费率与替换费率相等的节点。
     custom_node = pool_node_factory(
         name="pool_v2_custom_rbf_off",
         premine_blocks=0,
@@ -1098,13 +1154,21 @@ def test_real_node_custom_factory_genesis_zero_sync(pool_node_factory):
     )
     client = custom_node.getClient()
     assert wait_tx_pool_synced(client, timeout=5.0) == 0
+
+    # 2. 核对自定义费率原样回显和空池状态。
     info: Dict[str, str] = client.tx_pool_info()
     assert int(info["min_fee_rate"], 16) == 2000
     assert int(info["min_rbf_rate"], 16) == 2000
     assert_pool_snapshot_consistent(client)
 
 
+# TEST-MAP: TPQ-OUT-10
+@pytest.mark.atomic_ids("TPQ-OUT-10")
 def test_real_node_pair_fixture_synced(pool_node_pair):
+    """1. 在高度 15 核对双节点链尖和交易池基线。
+    2. 推进一个空块，等待两端交易池追平，再与各自链尖逐字段比对。
+    """
+    # 1. 在高度 15 核对双节点链尖和交易池基线。
     node_a, node_b = pool_node_pair
     client_a, client_b = node_a.getClient(), node_b.getClient()
     assert client_a.get_tip_block_number() == 15
@@ -1112,3 +1176,18 @@ def test_real_node_pair_fixture_synced(pool_node_pair):
     assert client_a.get_tip_header()["hash"] == client_b.get_tip_header()["hash"]
     assert_pool_snapshot_consistent(client_a)
     assert_pool_snapshot_consistent(client_b)
+
+    # 2. 推进一个空块，等待两端交易池追平，再与各自链尖逐字段比对。
+    mine_empty_blocks(client_a, 1)
+    tip = client_a.get_tip_header()
+    assert int(tip["number"], 16) == 16
+    wait_until(
+        lambda: client_b.tx_pool_info()["tip_hash"] == tip["hash"],
+        timeout=15.0,
+        interval=0.05,
+        desc="pool tip synced after empty block",
+    )
+    for client in (client_a, client_b):
+        info = client.tx_pool_info()
+        assert info["tip_hash"] == client.get_tip_header()["hash"] == tip["hash"]
+        assert info["tip_number"] == client.get_tip_header()["number"] == tip["number"]

@@ -942,15 +942,14 @@ def _assert_size_limit_1110_unrecorded(
     """Verify 512_001..=597_000B tx returns -1110 without pollution and estimate_cycles passes."""
     info_before, raw_before = pool_before
     tx_h = calc_tx_hash(tx_over)
-    for method in ("send_transaction", "test_tx_pool_accept", "send_test_transaction"):
+    for method in ("test_tx_pool_accept", "send_transaction", "send_test_transaction"):
         err = assert_jsonrpc_error(
             client.call_full(method, [tx_over, "passthrough"]), -1110, str(target_size)
         )
         assert "512000" in err["message"]
-
-    TxPoolAsserter(client).assert_inv_pool_05_reject_boundary(
-        tx_h, expect_recorded=False
-    )
+        TxPoolAsserter(client).assert_inv_pool_05_reject_boundary(
+            tx_h, expect_recorded=False
+        )
     assert (
         assert_tx_pool_info_schema(
             assert_jsonrpc_result(client.call_full("tx_pool_info", []))
@@ -1355,6 +1354,7 @@ def _verify_over_max_cycles_tpo(scale_env: ScaleEnv) -> None:
         -302,
         "ExceededMaximumCycles",
     )
+    assert client.get_transaction(burn_h)["tx_status"]["status"] == "unknown"
     assert (
         assert_jsonrpc_result(
             client.call_full(
@@ -1612,6 +1612,11 @@ def _prepare_550kb_gap_txs_committed(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: GT-SC-01
+# TEST-MAP: STX-SC-01
+# TEST-MAP: STX-SC-03
+# TEST-MAP: TPQ-SC-01
+# TEST-MAP: TPO-SC-01
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids(
     "GT-SC-01",
@@ -1701,13 +1706,15 @@ def test_512kb_boundary_and_five_bloat_sources(scale_env: ScaleEnv) -> None:
     _verify_multi_input_and_dep_expansion(scale_env)
 
 
+# TEST-MAP: GT-SC-02
+# TEST-MAP: STX-OUT-10
+# TEST-MAP: STX-SC-02
+# TEST-MAP: TPQ-SC-02
+# TEST-MAP: TPO-SC-02
+# TEST-MAP: STX-OUT-17
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids(
-    "GT-SC-02",
-    "STX-OUT-10",
-    "STX-SC-02",
-    "TPQ-SC-02",
-    "TPO-SC-02",
+    "GT-SC-02", "STX-OUT-10", "STX-SC-02", "TPQ-SC-02", "TPO-SC-02", "STX-OUT-17"
 )
 def test_512001b_and_597001b_size_rejection_boundaries(scale_env: ScaleEnv) -> None:
     """Verify 512_001B/597_000B (-1110) vs 597_001B (-302), zero pollution & estimate_cycles."""
@@ -1757,6 +1764,9 @@ def test_512001b_and_597001b_size_rejection_boundaries(scale_env: ScaleEnv) -> N
     )
 
 
+# TEST-MAP: GT-SC-04
+# TEST-MAP: TPQ-SC-04
+# TEST-MAP: TPO-SC-04
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("GT-SC-04", "TPQ-SC-04", "TPO-SC-04")
 def test_full_block_high_tx_index_proposals_and_pool_batch_scale(
@@ -1834,15 +1844,26 @@ def test_full_block_high_tx_index_proposals_and_pool_batch_scale(
     _verify_full_block_and_oversize_rejection(scale_env)
 
 
+# TEST-MAP: TPO-SC-05
+# TEST-MAP: TPO-OUT-04
 @pytest.mark.l1_core
-@pytest.mark.atomic_ids("TPO-SC-05")
+@pytest.mark.atomic_ids("TPO-OUT-04", "TPO-SC-05")
 def test_high_cycles_tiers_and_cycles_bound_weight(scale_env: ScaleEnv) -> None:
-    """Verify 70M < cycles <= 3.5B cycles-bound weight & > max_block_cycles sync/async reject."""
+    """1. 验证高开销交易以执行开销决定权重。
+    2. 超过区块上限时，对照同步预检不落库和异步拒绝落库。
+    """
+    # 1. 验证高开销交易以执行开销决定权重。
     scale_env.client.clear_tx_pool()
     _verify_100m_cycles_weight(scale_env)
+
+    # 2. 超过区块上限时，对照同步预检不落库和异步拒绝落库。
     _verify_over_max_cycles_tpo(scale_env)
 
 
+# TEST-MAP: GT-SC-05
+# TEST-MAP: STX-SC-04
+# TEST-MAP: TPQ-SC-05
+# TEST-MAP: TPO-SC-06
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-03")
 @pytest.mark.atomic_ids("GT-SC-05", "STX-SC-04", "TPQ-SC-05", "TPO-SC-06")
@@ -1872,6 +1893,9 @@ def test_rpc_2mib_body_limit_across_http_ws_and_tcp(scale_env: ScaleEnv) -> None
     _verify_2mib_payload_and_query_batches(scale_env, tx_wit, tx_wit_hash)
 
 
+# TEST-MAP: GT-SC-03
+# TEST-MAP: TPQ-SC-03
+# TEST-MAP: TPO-SC-03
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-04")
 @pytest.mark.atomic_ids("GT-SC-03", "TPQ-SC-03", "TPO-SC-03")
@@ -1971,6 +1995,13 @@ def _run_ancestor_limit_chain(
     assert int(tail_detail["ancestors_count"], 16) == effective_limit - 1
 
     overflow_tx = chain_txs[effective_limit]
+    preflight = assert_jsonrpc_result(
+        client.call_full("test_tx_pool_accept", [overflow_tx, "passthrough"])
+    )
+    assert int(preflight["fee"], 16) == 1_000
+    TxPoolAsserter(client).assert_inv_pool_05_reject_boundary(
+        calc_tx_hash(overflow_tx), expect_recorded=False
+    )
     assert_jsonrpc_error(
         client.call_full("send_transaction", [overflow_tx, "passthrough"]),
         -1105,
@@ -2093,13 +2124,25 @@ def _run_max_ancestors_node_case(
             )
 
 
+# TEST-MAP: STX-OUT-06
+# TEST-MAP: STX-OUT-12
+# TEST-MAP: STX-CFG-09
+# TEST-MAP: STX-OUT-17
+# TEST-MAP: TPO-OUT-06
 @pytest.mark.l2_full
-@pytest.mark.atomic_ids("STX-OUT-06", "STX-OUT-12", "STX-CFG-09")
+@pytest.mark.atomic_ids(
+    "STX-OUT-06", "STX-OUT-12", "STX-CFG-09", "STX-OUT-17", "TPO-OUT-06"
+)
 def test_max_ancestors_count_clamp_raise_and_cell_ref_eviction() -> None:
-    """Verify max_ancestors_count=25 clamp to 1000 (-1105), cell_ref Invalidated & 1005 raise."""
+    """1. 配置 25 个祖先，验证实际下限 1000、预检与实发差异及引用驱逐。
+    2. 提高至 1005，核对新上限及再多一个祖先的拒绝。
+    """
+    # 1. 配置 25 个祖先，验证实际下限 1000、预检与实发差异及引用驱逐。
     _run_max_ancestors_node_case(
         "pool_v2_anc25", cfg_value=25, expected_limit=1_000, run_eviction=True
     )
+
+    # 2. 提高至 1005，核对新上限及再多一个祖先的拒绝。
     _run_max_ancestors_node_case(
         "pool_v2_anc1005", cfg_value=1005, expected_limit=1_005, run_eviction=False
     )
@@ -2252,6 +2295,8 @@ def _verify_v211_cpu_budget_sentinel(scale_env: ScaleEnv) -> None:
     )
 
 
+# TEST-MAP: STX-SC-05
+# TEST-MAP: STX-SC-07
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("STX-SC-05", "STX-SC-07")
 def test_cycles_limit_fork_reorg_and_v211_cpu_budget_sentinel(

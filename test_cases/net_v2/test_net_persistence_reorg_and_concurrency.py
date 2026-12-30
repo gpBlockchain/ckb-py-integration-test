@@ -251,6 +251,7 @@ def _assert_banned_dial_rejected(
 # ===========================================================================
 
 
+# TEST-MAP: NET-ST-01
 @pytest.mark.atomic_ids("NET-ST-01")
 def test_net_st_01_ban_list_graceful_restart_persistence(
     net_custom_node_factory: NetNodeFactory,
@@ -326,6 +327,7 @@ def test_net_st_01_ban_list_graceful_restart_persistence(
     )
 
 
+# TEST-MAP: NET-ST-02
 @pytest.mark.atomic_ids("NET-ST-02")
 def test_net_st_02_ban_list_sigkill_loses_unflushed_delta(
     net_custom_node_factory: NetNodeFactory,
@@ -396,6 +398,7 @@ def test_net_st_02_ban_list_sigkill_loses_unflushed_delta(
 # ===========================================================================
 
 
+# TEST-MAP: NET-ST-03
 @pytest.mark.atomic_ids("NET-ST-03")
 def test_net_st_03_node_id_persistence_and_secret_key_regeneration(
     net_custom_node_factory: NetNodeFactory,
@@ -452,6 +455,7 @@ def test_net_st_03_node_id_persistence_and_secret_key_regeneration(
 # ===========================================================================
 
 
+# TEST-MAP: NET-ST-04
 @pytest.mark.atomic_ids("NET-ST-04")
 def test_net_st_04_disconnect_fork_recover_reorg_convergence(
     net_custom_node_factory: NetNodeFactory,
@@ -685,6 +689,7 @@ def _wait_linear_relay_ready(
     )
 
 
+# TEST-MAP: NET-ST-07
 @pytest.mark.atomic_ids("NET-ST-07")
 def test_net_st_07_three_node_linear_relay_blocks_and_tx(
     net_custom_node_factory: NetNodeFactory,
@@ -786,6 +791,7 @@ def test_net_st_07_three_node_linear_relay_blocks_and_tx(
 # ===========================================================================
 
 
+# TEST-MAP: NET-OUT-22
 @pytest.mark.atomic_ids("NET-OUT-22")
 def test_net_out_22_sync_state_nonzero_min_chain_work_and_assume_valid_target(
     net_custom_node_factory: NetNodeFactory,
@@ -874,6 +880,7 @@ def test_net_out_22_sync_state_nonzero_min_chain_work_and_assume_valid_target(
 # ===========================================================================
 
 
+# TEST-MAP: NET-OUT-29
 @pytest.mark.atomic_ids("NET-OUT-29")
 def test_net_out_29_cross_chain_identify_auto_ban(
     net_custom_node_factory: NetNodeFactory,
@@ -1047,6 +1054,7 @@ def _verify_post_storm_consistency(
     )
 
 
+# TEST-MAP: NET-ST-11
 @pytest.mark.atomic_ids("NET-ST-11")
 def test_net_st_11_concurrent_net_rpc_reads_and_topology_mutations(
     net_custom_node_factory: NetNodeFactory,

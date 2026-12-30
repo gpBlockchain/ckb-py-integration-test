@@ -616,6 +616,8 @@ def _run_noverify_fault_matrix(
         assert client.get_tip_header()["hash"] == clean_tip_hash
 
 
+# TEST-MAP: CBH-OUT-06
+# TEST-MAP: CMM-OUT-19
 @pytest.mark.l1_core
 @pytest.mark.domain_chain
 @pytest.mark.atomic_ids("CBH-OUT-06", "CMM-OUT-19")
@@ -657,6 +659,7 @@ def test_noverify_disable_all_skip_matrix_and_null_cycles() -> None:
         assert fee_stats is None
 
 
+# TEST-MAP: CMM-OUT-20
 @pytest.mark.l1_core
 @pytest.mark.domain_chain
 @pytest.mark.atomic_ids("CMM-OUT-20")
@@ -753,6 +756,7 @@ def _assert_noverify_valid_broadcast_pair(
     return hash_relay
 
 
+# TEST-MAP: CMM-OUT-21
 @pytest.mark.l1_core
 @pytest.mark.domain_chain
 @pytest.mark.atomic_ids("CMM-OUT-21")
@@ -837,6 +841,7 @@ def test_noverify_broadcast_switch_and_fail_still_broadcasts_trap() -> None:
         assert client_b.get_tip_header()["hash"] == synced_hash
 
 
+# TEST-MAP: CMM-ST-09
 @pytest.mark.l1_core
 @pytest.mark.domain_chain
 @pytest.mark.atomic_ids("CMM-ST-09")
@@ -1002,6 +1007,7 @@ def _assert_dao_expect_panic(
     assert int(tip_probe, 16) == int(client.get_tip_header()["number"], 16)
 
 
+# TEST-MAP: CMM-IN-24
 @pytest.mark.l1_core
 @pytest.mark.domain_chain
 @pytest.mark.atomic_ids("CMM-IN-24")
@@ -1119,11 +1125,17 @@ def _sigkill_during_active_mining_and_reads(sentinel: ManagedSentinelNode) -> No
         reader_t.join(timeout=5.0)
 
 
+# TEST-MAP: CBH-ST-06
+# TEST-MAP: CES-ST-04
+# TEST-MAP: CES-OUT-22
 @pytest.mark.l1_core
 @pytest.mark.domain_chain
-@pytest.mark.atomic_ids("CBH-ST-06", "CES-ST-04")
+@pytest.mark.atomic_ids("CBH-ST-06", "CES-ST-04", "CES-OUT-22")
 def test_graceful_and_sigkill_restart_persistence_and_crash_recovery() -> None:
-    """Graceful restart & mid-flight SIGKILL preserve full chain/epoch/stats state.
+    """1. 准备持久化链数据，对比正常重启前后的六个统计接口和空警报。
+    2. 空闲时强制停机，核对恢复后的持久状态。
+    3. 并发读写时停机，按恢复后的链尖检查各接口一致性。
+    4. 回到创世高度后重启，验证初始同步标志重置。
 
     Verifies:
     - `CES-ST-04`: Across multiple epochs (`>= 4`) and beyond the 37-block median window
@@ -1135,6 +1147,7 @@ def test_graceful_and_sigkill_restart_persistence_and_crash_recovery() -> None:
       recovers with zero `-201`/`-202` errors and passes `ChainAsserter` (`INV-CHAIN-01..05`,
       `10..13`) across every height `0..=tip`.
     """
+    # 1. 准备持久化链数据，对比正常重启前后的六个统计接口和空警报。
     spec = SentinelNodeSpec(
         name="fg06_sigkill_persist",
         premine_blocks=0,
@@ -1155,19 +1168,20 @@ def test_graceful_and_sigkill_restart_persistence_and_crash_recovery() -> None:
         _wait_block_filter_tip(client)
         assert int(client.get_current_epoch()["number"], 16) >= 3
 
-        # 1. CES-ST-04: Graceful restart byte-for-byte persistence across all 6 CES RPCs.
+        # CES-ST-04：六个接口的持久化字段按字节对账。
         before_graceful = _sample_all_ces_rpcs(client)
         assert before_graceful["ibd"] is False
         sentinel.graceful_restart()
         after_graceful = _sample_all_ces_rpcs(client)
         assert after_graceful == before_graceful
+        assert client.get_blockchain_info()["alerts"] == []
 
-        # 2. CES-ST-04: Quiescent SIGKILL byte-for-byte persistence across all 6 CES RPCs.
+        # 2. 空闲时强制停机，核对恢复后的持久状态。
         sentinel.kill_and_restart()
         after_quiescent_kill = _sample_all_ces_rpcs(client)
         assert after_quiescent_kill == before_graceful
 
-        # 3. CBH-ST-06: Mid-flight SIGKILL during active mining & concurrent reading.
+        # 3. 并发读写时停机，按恢复后的链尖检查各接口一致性。
         _sigkill_during_active_mining_and_reads(sentinel)
         sentinel.start_again()
         wait_tx_pool_synced(client, timeout=15.0)
@@ -1187,7 +1201,7 @@ def test_graceful_and_sigkill_restart_persistence_and_crash_recovery() -> None:
             ),
         )
 
-        # 4. CES-ST-04: Verify IBD AtomicBool latch resets across process restart.
+        # 4. 回到创世高度后重启，验证初始同步标志重置。
         genesis_hash = client.get_block_hash("0x0")
         assert_jsonrpc_result(client.call_full("truncate", [genesis_hash]))
         assert client.get_blockchain_info()["is_initial_block_download"] is False
@@ -1316,6 +1330,8 @@ def _trigger_single_node_reorg(
         known_fork_hashes.append(resp_1["result"])
 
 
+# TEST-MAP: CBH-ST-10
+# TEST-MAP: CES-ST-07
 @pytest.mark.l1_core
 @pytest.mark.domain_chain
 @pytest.mark.atomic_ids("CBH-ST-10", "CES-ST-07")
@@ -1532,6 +1548,7 @@ def _seed_cpd_race_context(
     return dao_ctx.dev_ctx, wallet_cells, ctx
 
 
+# TEST-MAP: CPD-ST-09
 @pytest.mark.l1_core
 @pytest.mark.domain_chain
 @pytest.mark.atomic_ids("CPD-ST-09")
@@ -1652,6 +1669,7 @@ def _execute_cmm_race_barrier(
     return outcomes
 
 
+# TEST-MAP: CMM-ST-10
 @pytest.mark.l1_core
 @pytest.mark.domain_chain
 @pytest.mark.atomic_ids("CMM-ST-10")
@@ -1979,6 +1997,7 @@ class TestFreezerSixInOneSentinels:
         with _managed_sentinel_node(spec) as sentinel:
             yield _prepare_freezer_six_in_one_node(sentinel)
 
+    # TEST-MAP: CBH-CFG-04
     @pytest.mark.atomic_ids("CBH-CFG-04")
     def test_01_freezer_canonical_read_after_cold_restart(
         self, freezer_env: _FreezerBaseline
@@ -2021,6 +2040,7 @@ class TestFreezerSixInOneSentinels:
             == freezer_env.pre_freeze_genesis_v2
         )
 
+    # TEST-MAP: CBH-CFG-05
     @pytest.mark.atomic_ids("CBH-CFG-05")
     @pytest.mark.known_ckb_bug("FIND-CH-01")
     def test_02_freezer_get_packed_block_warm_and_cold_cache_bug(
@@ -2061,6 +2081,7 @@ class TestFreezerSixInOneSentinels:
         cold_by_num = client.call_full("get_block_by_number", [n_tx_hex, "0x0", False])
         assert_jsonrpc_error(cold_by_num, -201)
 
+    # TEST-MAP: CBH-CFG-06
     @pytest.mark.atomic_ids("CBH-CFG-06")
     def test_03_freezer_side_chain_purge_and_custom_ancient_path(
         self, freezer_env: _FreezerBaseline
@@ -2086,6 +2107,7 @@ class TestFreezerSixInOneSentinels:
             == freezer_env.pre_freeze_tx_block_v2
         )
 
+    # TEST-MAP: CES-CFG-10
     @pytest.mark.atomic_ids("CES-CFG-10")
     def test_04_freezer_epoch_and_median_time_compat(
         self, freezer_env: _FreezerBaseline
@@ -2103,6 +2125,7 @@ class TestFreezerSixInOneSentinels:
             == freezer_env.pre_freeze_median_tx
         )
 
+    # TEST-MAP: CMM-CFG-11
     @pytest.mark.atomic_ids("CMM-CFG-11")
     def test_05_freezer_truncate_compatibility(
         self, freezer_env: _FreezerBaseline
@@ -2131,6 +2154,7 @@ class TestFreezerSixInOneSentinels:
         assert client.get_tip_block_number() == target_num + 3
         wait_tx_pool_synced(client, timeout=10.0)
 
+    # TEST-MAP: CPD-CFG-06
     @pytest.mark.atomic_ids("CPD-CFG-06")
     @pytest.mark.known_ckb_bug("FIND-CH-02")
     def test_06_freezer_proofs_cells_dao_ok_then_economic_state_panic(

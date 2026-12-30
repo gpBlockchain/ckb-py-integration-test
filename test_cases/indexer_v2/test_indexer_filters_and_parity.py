@@ -274,6 +274,7 @@ def _assert_indexer_rpc_error(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-OUT-01
 @pytest.mark.atomic_ids("IDX-OUT-01")
 def test_idx_out_01_indexer_tip_schema_and_anchor(
     indexer_golden_pair: IndexerGoldenPair,
@@ -296,6 +297,7 @@ def test_idx_out_01_indexer_tip_schema_and_anchor(
     assert_dual_backend_parity(tips[0], tips[1], mode="tip")
 
 
+# TEST-MAP: IDX-OUT-03
 @pytest.mark.atomic_ids("IDX-OUT-03")
 def test_idx_out_03_get_cells_schema_and_chain_reconcile(
     indexer_golden_pair: IndexerGoldenPair,
@@ -354,6 +356,7 @@ def _assert_with_data_filter_orthogonal(
         assert all(c["output_data"] is None for c in idx_f + rich_f)
 
 
+# TEST-MAP: IDX-OUT-04
 @pytest.mark.atomic_ids("IDX-OUT-04")
 def test_idx_out_04_with_data_orthogonality(
     indexer_golden_pair: IndexerGoldenPair,
@@ -395,6 +398,7 @@ def test_idx_out_04_with_data_orthogonality(
     )
 
 
+# TEST-MAP: IDX-OUT-05
 @pytest.mark.atomic_ids("IDX-OUT-05")
 def test_idx_out_05_script_type_and_prefix_exact_modes(
     indexer_golden_pair: IndexerGoldenPair,
@@ -428,6 +432,7 @@ def test_idx_out_05_script_type_and_prefix_exact_modes(
             assert len(rich_cells) == len(idx_cells)
 
 
+# TEST-MAP: IDX-OUT-06
 @pytest.mark.atomic_ids("IDX-OUT-06")
 def test_idx_out_06_rich_indexer_partial_search_mode(
     indexer_golden_pair: IndexerGoldenPair,
@@ -467,6 +472,7 @@ def test_idx_out_06_rich_indexer_partial_search_mode(
         )
 
 
+# TEST-MAP: IDX-OUT-07
 @pytest.mark.atomic_ids("IDX-OUT-07")
 def test_idx_out_07_prefix_upper_bound_pr5166_positive(
     indexer_golden_pair: IndexerGoldenPair,
@@ -499,6 +505,7 @@ _ALL_FF_SET = frozenset(
 )
 
 
+# TEST-MAP: IDX-OUT-07
 @pytest.mark.known_ckb_bug("FIND-IDX-05")
 @pytest.mark.atomic_ids("IDX-OUT-07")
 def test_idx_out_07_all_ff_prefix_upper_bound_find_idx_05(
@@ -557,6 +564,7 @@ def test_idx_out_07_all_ff_prefix_upper_bound_find_idx_05(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-OUT-08
 @pytest.mark.atomic_ids("IDX-OUT-08")
 def test_idx_out_08_filter_script_dual_prefix(
     indexer_golden_pair: IndexerGoldenPair,
@@ -594,6 +602,7 @@ def test_idx_out_08_filter_script_dual_prefix(
     }
 
 
+# TEST-MAP: IDX-OUT-09
 @pytest.mark.atomic_ids("IDX-OUT-09")
 def test_idx_out_09_filter_script_len_range_formula(
     indexer_golden_pair: IndexerGoldenPair,
@@ -653,6 +662,7 @@ def test_idx_out_09_filter_script_len_range_formula(
             assert not cells and not expected
 
 
+# TEST-MAP: IDX-OUT-10
 @pytest.mark.atomic_ids("IDX-OUT-10")
 def test_idx_out_10_filter_output_data_modes_and_special_bytes(
     indexer_golden_pair: IndexerGoldenPair,
@@ -685,6 +695,7 @@ def test_idx_out_10_filter_output_data_modes_and_special_bytes(
             assert len(idx_cells) == 2
 
 
+# TEST-MAP: IDX-OUT-11
 @pytest.mark.atomic_ids("IDX-OUT-11")
 def test_idx_out_11_data_len_and_capacity_half_open_ranges(
     indexer_golden_pair: IndexerGoldenPair,
@@ -742,6 +753,7 @@ def test_idx_out_11_data_len_and_capacity_half_open_ranges(
         assert bool(idx_cells) == expect_non_empty
 
 
+# TEST-MAP: IDX-OUT-12
 @pytest.mark.atomic_ids("IDX-OUT-12")
 def test_idx_out_12_block_range_half_open_boundaries(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1000,6 +1012,7 @@ def _build_pairwise_matrix(
     ]
 
 
+# TEST-MAP: IDX-OUT-13
 @pytest.mark.atomic_ids("IDX-OUT-13")
 def test_idx_out_13_pairwise_12_filter_combinations(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1029,6 +1042,7 @@ def test_idx_out_13_pairwise_12_filter_combinations(
     assert non_empty_hits >= 10 and empty_hits >= 1
 
 
+# TEST-MAP: IDX-OUT-14
 @pytest.mark.atomic_ids("IDX-OUT-14")
 def test_idx_out_14_dual_backend_sort_order_and_empty_cursor(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1085,6 +1099,7 @@ def test_idx_out_14_dual_backend_sort_order_and_empty_cursor(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-OUT-15
 @pytest.mark.atomic_ids("IDX-OUT-15")
 def test_idx_out_15_get_transactions_ungrouped_schema_and_falsy_variants(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1117,6 +1132,7 @@ def test_idx_out_15_get_transactions_ungrouped_schema_and_falsy_variants(
         assert _flatten_ungrouped(res_false) == _flatten_ungrouped(expected)
 
 
+# TEST-MAP: IDX-OUT-16
 @pytest.mark.atomic_ids("IDX-OUT-16")
 def test_idx_out_16_get_transactions_grouped_schema_and_lossless_merge(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1141,6 +1157,7 @@ def test_idx_out_16_get_transactions_grouped_schema_and_lossless_merge(
             assert _flatten_grouped(grouped) == _flatten_ungrouped(ungrouped)
 
 
+# TEST-MAP: IDX-OUT-17
 @pytest.mark.atomic_ids("IDX-OUT-17")
 def test_idx_out_17_tx_history_monotonic_bidirectional_and_cellbase(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1200,6 +1217,7 @@ def test_idx_out_17_tx_history_monotonic_bidirectional_and_cellbase(
         assert len(live) == 3
 
 
+# TEST-MAP: IDX-OUT-18
 @pytest.mark.known_ckb_bug("FIND-IDX-03")
 @pytest.mark.atomic_ids("IDX-OUT-18")
 def test_idx_out_18_get_transactions_filter_script_divergence_find_idx_03(
@@ -1316,6 +1334,7 @@ def _build_rich_tx_7_filter_cases(
     ]
 
 
+# TEST-MAP: IDX-OUT-19
 @pytest.mark.atomic_ids("IDX-OUT-19")
 def test_idx_out_19_rich_indexer_get_transactions_all_7_filters_io(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1341,6 +1360,7 @@ def test_idx_out_19_rich_indexer_get_transactions_all_7_filters_io(
             assert grouped[0]["cells"] == [["input", "0x0"]]
 
 
+# TEST-MAP: IDX-OUT-20
 @pytest.mark.atomic_ids("IDX-OUT-20")
 def test_idx_out_20_same_tx_io_ordering_dual_backend(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1391,6 +1411,7 @@ def test_idx_out_20_same_tx_io_ordering_dual_backend(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-OUT-26
 @pytest.mark.atomic_ids("IDX-OUT-26")
 def test_idx_out_26_get_cells_capacity_schema_and_tip_anchor(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1411,6 +1432,7 @@ def test_idx_out_26_get_cells_capacity_schema_and_tip_anchor(
         assert int(cap_resp["capacity"], 16) > 0
 
 
+# TEST-MAP: IDX-OUT-27
 @pytest.mark.atomic_ids("IDX-OUT-27")
 def test_idx_out_27_capacity_conservation_across_filters(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1472,6 +1494,7 @@ def test_idx_out_27_capacity_conservation_across_filters(
     )
 
 
+# TEST-MAP: IDX-OUT-28
 @pytest.mark.known_ckb_bug("FIND-IDX-01")
 @pytest.mark.atomic_ids("IDX-OUT-28")
 def test_idx_out_28_empty_capacity_divergence_find_idx_01(
@@ -1558,6 +1581,7 @@ def _assert_closed_len_equal_bug(
     assert rich_a.rpc.get_cells_capacity(key) is None
 
 
+# TEST-MAP: IDX-OUT-29
 @pytest.mark.known_ckb_bug("FIND-IDX-07")
 @pytest.mark.atomic_ids("IDX-OUT-29")
 def test_idx_out_29_rocksdb_capacity_script_len_range_closed_bug_find_idx_07(
@@ -1652,6 +1676,7 @@ def _assert_dyn_reconcile(
             assert int(cap_resp["capacity"], 16) == expected_cap
 
 
+# TEST-MAP: IDX-OUT-30
 @pytest.mark.atomic_ids("IDX-OUT-30")
 def test_idx_out_30_dynamic_create_spend_capacity_and_live_cell(
     indexer_mutation_pair: MutationPairState,
@@ -1700,6 +1725,7 @@ def test_idx_out_30_dynamic_create_spend_capacity_and_live_cell(
         assert rpc.get_live_cell("0x1", create_hash, True)["status"] == "unknown"
 
 
+# TEST-MAP: IDX-OUT-31
 @pytest.mark.atomic_ids("IDX-OUT-31")
 def test_idx_out_31_large_64bit_capacity_no_u32_overflow(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1888,6 +1914,7 @@ def _assert_mirror_divergences(
         )
 
 
+# TEST-MAP: IDX-ST-14
 @pytest.mark.atomic_ids("IDX-ST-14")
 def test_idx_st_14_dual_backend_mirror_reconciliation(
     indexer_golden_pair: IndexerGoldenPair,

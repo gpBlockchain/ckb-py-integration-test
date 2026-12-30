@@ -551,6 +551,7 @@ def fixture_source_20_node(
 # ===========================================================================
 
 
+# TEST-MAP: NET-OUT-01
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-01")
 def test_net_out_01_local_node_info_schema_and_wire(
@@ -572,6 +573,7 @@ def test_net_out_01_local_node_info_schema_and_wire(
     clean_cold_node.asserter.assert_inv_net_01_local(snap)
 
 
+# TEST-MAP: NET-OUT-02
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-02")
 def test_net_out_02_local_addresses_derivation_and_score_one(
@@ -619,6 +621,7 @@ def test_net_out_02_local_addresses_derivation_and_score_one(
     assert all(entry["score"] == "0x1" for entry in explicit_info["addresses"])
 
 
+# TEST-MAP: NET-OUT-03
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-03")
 def test_net_out_03_local_protocols_11_active(
@@ -641,6 +644,7 @@ def test_net_out_03_local_protocols_11_active(
     assert 0x6E not in by_id, "Removed Alert protocol (0x6e) must not be present"
 
 
+# TEST-MAP: NET-OUT-04
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-04")
 def test_net_out_04_connections_dynamic_conservation(
@@ -695,6 +699,7 @@ def test_net_out_04_connections_dynamic_conservation(
     node_a.asserter.assert_inv_net_01_local(snap4)
 
 
+# TEST-MAP: NET-OUT-05
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-05")
 def test_net_out_05_get_peers_empty_and_schema(
@@ -719,6 +724,7 @@ def test_net_out_05_get_peers_empty_and_schema(
     assert_remote_node_schema(peers_b[0])
 
 
+# TEST-MAP: NET-OUT-06
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-06")
 def test_net_out_06_get_peers_bidirectional_symmetry(
@@ -731,6 +737,7 @@ def test_net_out_06_get_peers_bidirectional_symmetry(
     clean_pair.managed_a.asserter.assert_inv_net_01_pair(snap_a, snap_b)
 
 
+# TEST-MAP: NET-OUT-07
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-07")
 def test_net_out_07_get_peers_addresses_duration_protocols(
@@ -764,6 +771,7 @@ def test_net_out_07_get_peers_addresses_duration_protocols(
         assert ver == "3", f"Peer protocol {hex(pid)} expected version '3', got {ver!r}"
 
 
+# TEST-MAP: NET-OUT-08
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-08")
 def test_net_out_08_get_peers_last_ping_duration_rtt_lifecycle(
@@ -821,6 +829,7 @@ def _assert_peer_sync_oracle(
     ), f"{label}: can_fetch_count ({can_fetch}) < {INIT_BLOCKS_IN_TRANSIT_PER_PEER}"
 
 
+# TEST-MAP: NET-OUT-09
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-09")
 def test_net_out_09_get_peers_sync_state_seven_keys(
@@ -857,6 +866,7 @@ def test_net_out_09_get_peers_sync_state_seven_keys(
     _assert_peer_sync_oracle("source->follower", sync_on_b, height_a, tip_a["hash"])
 
 
+# TEST-MAP: NET-OUT-10
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-10")
 def test_net_out_10_get_banned_addresses_empty_and_schema(
@@ -885,6 +895,7 @@ def test_net_out_10_get_banned_addresses_empty_and_schema(
         assert_banned_entry(banned, canonical, expected_reason=reason)
 
 
+# TEST-MAP: NET-OUT-11
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-NET-01")
 @pytest.mark.atomic_ids("NET-OUT-11")
@@ -934,6 +945,7 @@ def test_net_out_11_set_ban_insert_double_add_formula(
             assert ban_until == U64_MAX
 
 
+# TEST-MAP: NET-OUT-12
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-12")
 def test_net_out_12_set_ban_overwrite_and_prefix_coexistence(
@@ -980,6 +992,7 @@ def test_net_out_12_set_ban_overwrite_and_prefix_coexistence(
     assert_banned_entry(banned_coexist, "192.0.2.0/24", expected_reason="subnet")
 
 
+# TEST-MAP: NET-OUT-13
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-13")
 def test_net_out_13_set_ban_disconnects_and_blocks_reconnect(
@@ -1033,6 +1046,7 @@ def test_net_out_13_set_ban_disconnects_and_blocks_reconnect(
         wait_banned_count(node_a, 0)
 
 
+# TEST-MAP: NET-OUT-14
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-14")
 def test_net_out_14_set_ban_delete_exact_key_no_cidr_split(
@@ -1093,6 +1107,7 @@ def test_net_out_14_set_ban_delete_exact_key_no_cidr_split(
     assert node_a.client.get_banned_addresses() == []
 
 
+# TEST-MAP: NET-OUT-15
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-15")
 def test_net_out_15_set_ban_expired_visible_but_allows_connect(
@@ -1137,6 +1152,7 @@ def test_net_out_15_set_ban_expired_visible_but_allows_connect(
     )
 
 
+# TEST-MAP: NET-OUT-16
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-16")
 def test_net_out_16_clear_banned_addresses_full_lifecycle(
@@ -1181,6 +1197,7 @@ def test_net_out_16_clear_banned_addresses_full_lifecycle(
     wait_sync_tip(node_a, new_height, expected_hash=new_tip["hash"])
 
 
+# TEST-MAP: NET-OUT-17
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-17")
 def test_net_out_17_sync_state_schema_and_no_deprecated_field(
@@ -1192,6 +1209,7 @@ def test_net_out_17_sync_state_schema_and_no_deprecated_field(
     assert "orphan_blocks_size" not in state
 
 
+# TEST-MAP: NET-OUT-18
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-18")
 def test_net_out_18_sync_state_cold_start_ibd_oracle(
@@ -1238,6 +1256,7 @@ def test_net_out_18_sync_state_cold_start_ibd_oracle(
     )
 
 
+# TEST-MAP: NET-OUT-23
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-NET-05")
 @pytest.mark.atomic_ids("NET-OUT-23")
@@ -1300,6 +1319,7 @@ def test_net_out_23_set_network_active_pause_and_resume(
     assert len(snap_a.peers) == 1 and snap_a.peers[0]["node_id"] == b_id
 
 
+# TEST-MAP: NET-IN-17
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-IN-17")
 def test_net_in_17_add_node_multi_transport_separated_params(
@@ -1381,6 +1401,7 @@ def _assert_bidirectional_block_and_tx_sync(
     )
 
 
+# TEST-MAP: NET-OUT-25
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-25")
 def test_net_out_25_add_node_tcp_and_ws_sync_closure(
@@ -1417,6 +1438,7 @@ def test_net_out_25_add_node_tcp_and_ws_sync_closure(
         disconnect_pair(node_a, node_b)
 
 
+# TEST-MAP: NET-OUT-26
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-26")
 def test_net_out_26_remove_node_bidirectional_disconnect(
@@ -1446,6 +1468,7 @@ def test_net_out_26_remove_node_bidirectional_disconnect(
     )
 
 
+# TEST-MAP: NET-OUT-27
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-27")
 def test_net_out_27_remove_node_no_ban_immediate_reconnect(
@@ -1468,6 +1491,7 @@ def test_net_out_27_remove_node_no_ban_immediate_reconnect(
     wait_sync_tip(node_a, start_height + 1, expected_hash=new_tip["hash"])
 
 
+# TEST-MAP: NET-OUT-28
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("NET-OUT-28")
 def test_net_out_28_ping_peers_zero_conn_and_burst_nonblocking(
@@ -1512,6 +1536,7 @@ def test_net_out_28_ping_peers_zero_conn_and_burst_nonblocking(
 # ===========================================================================
 
 
+# TEST-MAP: NET-OUT-19
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-OUT-19")
 def test_net_out_19_sync_state_ibd_one_way_latch(
@@ -1567,6 +1592,7 @@ def test_net_out_19_sync_state_ibd_one_way_latch(
     )
 
 
+# TEST-MAP: NET-OUT-20
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-NET-12")
 @pytest.mark.atomic_ids("NET-OUT-20")
@@ -1649,6 +1675,7 @@ def test_net_out_20_sync_state_local_mining_vs_p2p_best_known(
     )
 
 
+# TEST-MAP: NET-OUT-21
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-OUT-21")
 def test_net_out_21_sync_state_inflight_unverified_reconciliation(
@@ -1715,6 +1742,7 @@ def test_net_out_21_sync_state_inflight_unverified_reconciliation(
         wait_peer_count(source_20_node, 0)
 
 
+# TEST-MAP: NET-OUT-24
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-NET-05")
 @pytest.mark.atomic_ids("NET-OUT-24")
@@ -1786,6 +1814,7 @@ def test_net_out_24_set_network_active_false_add_node_sync_state_null(
     assert set(recovered_peer["sync_state"].keys()) == PEER_SYNC_KEYS
 
 
+# TEST-MAP: NET-ST-05
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-NET-05")
 @pytest.mark.atomic_ids("NET-ST-05")
@@ -1877,6 +1906,7 @@ def test_net_st_05_set_network_active_repeated_toggle_idempotent(
     assert len(node_a.client.get_peers()) == 1
 
 
+# TEST-MAP: NET-ST-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-ST-06")
 def test_net_st_06_add_remove_node_rapid_cyclic_reconnect(
@@ -1903,6 +1933,7 @@ def test_net_st_06_add_remove_node_rapid_cyclic_reconnect(
         assert node_a.client.local_node_info()["connections"] == "0x0"
 
 
+# TEST-MAP: NET-ST-08
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-ST-08")
 def test_net_st_08_cold_follower_ibd_catchup_transition(
@@ -1964,6 +1995,7 @@ def test_net_st_08_cold_follower_ibd_catchup_transition(
         wait_peer_count(source_20_node, 0)
 
 
+# TEST-MAP: NET-ST-10
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-NET-05")
 @pytest.mark.atomic_ids("NET-ST-10")
@@ -2014,6 +2046,7 @@ def test_net_st_10_network_inactive_ban_clear_independence(
     wait_peer_count(node_a, 1)
 
 
+# TEST-MAP: NET-ST-14
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-ST-14")
 def test_net_st_14_sync_state_cross_domain_four_checkpoints(

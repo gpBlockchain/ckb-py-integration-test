@@ -93,11 +93,40 @@ All test tiers and coverage markers are registered in `pytest.ini` so marker fil
 
 ### 3.1 Explicit Atomic Test Point Coverage Annotations
 
-To map tests back to `docs/test-design/` atomic IDs cleanly (without counting ordinary string constants, arbitrary `.atomic_ids(...)` method calls, or legacy comments), annotate tests using **either**:
+For the **static ID inventory** only, to map tests back to `docs/test-design/` atomic IDs cleanly (without counting ordinary string constants, arbitrary `.atomic_ids(...)` method calls, or legacy comments), annotate tests using **either**:
 - Pytest decorator on a test function or class: `@pytest.mark.atomic_ids("GT-IN-01", "GT-IN-02")` (or `from pytest import mark; @mark.atomic_ids(...)`)
 - Structured Python comment: `# atomic-ids: GT-IN-01, GT-IN-02`
 
 `scripts/check_test_design_matrix.py --strict` parses only these two explicit forms (via `ast` `decorator_list` and `tokenize` `COMMENT` tokens) and validates them against `docs/test-design/{rpc,domains}/*.md` even when 0 IDs are defined.
+
+<a id="case-links"></a>
+
+#### Executable V2 case links
+
+Run `PYTHON=python3.12 make test-v2-matrix` from the repository root with the test
+dependencies installed. No node is started. The first stage checks the inventory;
+`--require-full-coverage` means **at least one annotation per ID**. It cannot tell
+that another test of the same point lost its marker. The second stage runs a full
+six-domain pytest collection with `scripts.check_atomic_cases`.
+
+- In the **definition row** of each RPC card, link every contributing test, including
+  auxiliary fixtures. Example: `- [x]` followed by
+  `test_cases/tx_pool_v2/test_pool_params_and_protocol.py::test_gt_in_01_malformed_json_and_utf8`
+  `[truncated_json]` `[empty_body]` `[invalid_utf8]` → `http_resp.status_code == 200` + `assert_jsonrpc_error(-32700)`.
+  Use backticks as in the cards. Append each suffix separately to the base nodeid;
+  a class name belongs in the base. Group only branches with the same checks. Use
+  `<br>` between links. A check is an assert predicate (Python AST spelling), a
+  reachable assertion helper, or `assert_jsonrpc_error(code)` naming its code argument.
+- In Python, put one `# TEST-MAP: GT-IN-01` per ID above the outermost decorator and
+  repeat the same atomic IDs in `@pytest.mark.atomic_ids(...)`. Do not attach the
+  union of unrelated parameters to every branch. Split tests if the IDs differ.
+  Invariants (`INV-*`) and fixture groups are not point IDs. Only framework-only
+  `test_unit_*` checks marked `foundation` may have no point. A helper call is not a test node.
+- The checkbox records an **association**, not a passing result. The gate compares
+  both directions and checks the named predicates/calls against the test and local
+  helpers. Static lookup cannot establish branch execution, oracle independence or
+  protocol effects. For each changed branch run the linked nodeid on real CKB,
+  inspect the observed effect and record unobservable subcases as gaps, not passes.
 
 ### 3.2 By Tier Marker (`L0` / `L1` / `L2` / `foundation`)
 
@@ -163,7 +192,7 @@ Every PR touching `framework/`, `scripts/`, or `test_cases/` should include:
 1. Exact CKB binary version (`ckb --version`).
 2. `black --check` pass output on all modified/added Python files.
 3. `pylint` (0 errors, respecting `.pylintrc` `max-line-length=100`, `max-args=5`) pass output.
-4. `python3 scripts/check_test_design_matrix.py --strict` output (exit `0`).
+4. `make test-v2-matrix` output (both the static inventory and collected case links, exit `0`).
 5. `pytest -v --durations=10 ...` pass output with exact wall-clock runtime.
 6. Clean `git status` (no binaries, no `tmp/`, no `report/`, no `.DS_Store` or `._*` files).
 

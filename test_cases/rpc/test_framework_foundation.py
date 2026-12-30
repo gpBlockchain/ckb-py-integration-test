@@ -591,6 +591,91 @@ def test_matrix_script_require_full_coverage_gate(tmp_path):
     assert "Decisions ledger has 0 data rows" in header_only_strict.stdout
 
 
+def test_matrix_collected_cases_require_each_branch_and_oracle(tmp_path):
+    """1. 为同一点建立主场景与参数化辅助场景，确认完整映射通过。
+    2. 移除辅助反标、错写参数或移除断言，确认旧门禁仍绿而新门禁拒绝。
+    """
+    # 1. 主场景和辅助场景共用 ID，辅助场景有两个独立分支。
+    design = tmp_path / "docs" / "test-design"
+    card = design / "rpc" / "sample.md"
+    case = tmp_path / "test_cases" / "test_sample.py"
+    card.parent.mkdir(parents=True)
+    case.parent.mkdir()
+    (design / "decisions.tsv").write_text(
+        "ts\tphase\tdecision\twhy\tevidence\tresult\n"
+        "2026-12-30T00:00:00Z\tgate\tmap\tshared\ttest\tadopted\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\nmarkers = atomic_ids\n", encoding="utf-8"
+    )
+    prefix = "test_cases/test_sample.py::"
+    row = (
+        "| ID | Case |\n| --- | --- |\n"
+        f"| `CMM-IN-17` | - [x] `{prefix}test_dummy` → `root == 1`<br>"
+        f"- [x] `{prefix}test_eaglesong` `[1]` `[2]` → `nonce > 0` |\n"
+    )
+    mark = "# TEST-MAP: CMM-IN-17\n@pytest.mark.atomic_ids('CMM-IN-17')\n"
+    main = (
+        f"import pytest\n{mark}def test_dummy():\n    root = 1\n    assert root == 1\n"
+    )
+    aux = (
+        "@pytest.mark.parametrize('nonce', [1, 2])\n"
+        "def test_eaglesong(nonce):\n    assert nonce > 0\n"
+    )
+
+    # 2. 逐项变异；每次都保留主场景的 ID，让集合交集仍为 1/1。
+    for doc, source, error in [
+        (row, mark + aux, None),
+        (row, aux, "unmarked V2 test"),
+        (row, "@pytest.mark.foundation\n" + aux, "unmarked V2 test"),
+        (row, mark.split("\n", 1)[1] + aux, "TEST-MAP"),
+        (row.replace("[2]", "[3]"), mark + aux, "undocumented case"),
+        (row, mark + aux.replace("assert nonce > 0", "pass"), "missing assertion"),
+        (row, mark + aux + mark + "def helper(): pass\n", "unattached"),
+        (
+            row.replace("nonce > 0", "check_nonce"),
+            mark
+            + aux.replace(
+                "assert nonce > 0", "check_nonce(nonce)\ndef check_nonce(nonce): pass"
+            ),
+            "missing assertion",
+        ),
+    ]:
+        card.write_text(doc, encoding="utf-8")
+        case.write_text(main + source, encoding="utf-8")
+        static = _run_matrix(tmp_path, strict=True, require_full_coverage=True)
+        assert static.returncode == 0 and "1/1 (100.0%)" in static.stdout, static.stdout
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "--collect-only",
+                "-q",
+                "-p",
+                "scripts.check_atomic_cases",
+                "test_cases",
+            ],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(get_project_root()),
+                "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+                "PYTHONDONTWRITEBYTECODE": "1",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        output = proc.stdout + proc.stderr
+        if error:
+            assert proc.returncode != 0 and error in output, output
+        else:
+            assert proc.returncode == 0 and "3 case links" in output, output
+
+
 def test_matrix_script_legacy_handoff_consistency_gate(tmp_path):
     design_dir = tmp_path / "docs" / "test-design"
     rpc_dir = design_dir / "rpc"

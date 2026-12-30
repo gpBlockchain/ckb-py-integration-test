@@ -1038,6 +1038,10 @@ def _verify_cmm_8_parity(
     assert seed.transfer_tx_hash
 
 
+# TEST-MAP: CBH-ST-09
+# TEST-MAP: CPD-ST-08
+# TEST-MAP: CES-ST-06
+# TEST-MAP: CMM-ST-12
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CBH-ST-09", "CPD-ST-08", "CES-ST-06", "CMM-ST-12")
 def test_cfg1_cross_transport_parity_all_30_rpcs() -> None:
@@ -1122,6 +1126,11 @@ def _verify_cfg1_batch_7_6_4_and_body_cap(
     assert_wire_hex_uint(assert_jsonrpc_result(med_resp.json()), "tip_block_number")
 
 
+# TEST-MAP: CBH-CFG-03
+# TEST-MAP: CPD-CFG-04
+# TEST-MAP: CES-CFG-04
+# TEST-MAP: CMM-CFG-10
+# TEST-MAP: CBH-CFG-11
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids(
     "CBH-CFG-03", "CPD-CFG-04", "CES-CFG-04", "CMM-CFG-10", "CBH-CFG-11"
@@ -1268,6 +1277,14 @@ def _verify_cfg2_disable_exp_stats_miner(
     return manual_tpl
 
 
+# TEST-MAP: CBH-CFG-01
+# TEST-MAP: CPD-CFG-01
+# TEST-MAP: CES-CFG-02
+# TEST-MAP: CPD-CFG-02
+# TEST-MAP: CES-CFG-01
+# TEST-MAP: CMM-CFG-01
+# TEST-MAP: CMM-CFG-06
+# TEST-MAP: CMM-IN-23
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids(
     "CBH-CFG-01",
@@ -1277,6 +1294,7 @@ def _verify_cfg2_disable_exp_stats_miner(
     "CES-CFG-01",
     "CMM-CFG-01",
     "CMM-CFG-06",
+    "CMM-IN-23",
 )
 def test_cfg2_rpc_module_disable_matrix() -> None:
     """Cfg-2a: Independent RPC module disable (`-4` pre-serde) across all 5 modules."""
@@ -1453,6 +1471,8 @@ def _verify_ba_advanced_guard() -> None:
         }
 
 
+# TEST-MAP: CMM-CFG-02
+# TEST-MAP: CMM-CFG-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CMM-CFG-02", "CMM-CFG-03")
 def test_cfg2_missing_block_assembler_and_ba_advanced() -> None:
@@ -1461,6 +1481,8 @@ def test_cfg2_missing_block_assembler_and_ba_advanced() -> None:
     _verify_ba_advanced_guard()
 
 
+# TEST-MAP: CMM-CFG-07
+# TEST-MAP: CBH-CFG-10
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CMM-CFG-07", "CBH-CFG-10")
 def test_cfg2_eaglesong_integration_test_panic_and_filter_backfill() -> None:
@@ -1726,6 +1748,8 @@ def _verify_block_assembler_notify_modes(tmp_path: Path) -> None:
         _verify_notify_active_interval(recorder, tmp_path)
 
 
+# TEST-MAP: CMM-CFG-04
+# TEST-MAP: CMM-CFG-05
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CMM-CFG-04", "CMM-CFG-05")
 def test_cfg3_block_assembler_witness_and_notify_matrix(tmp_path: Path) -> None:
@@ -1897,6 +1921,11 @@ def _set_all_store_caches(
     )
 
 
+# TEST-MAP: CBH-CFG-07
+# TEST-MAP: CBH-CFG-08
+# TEST-MAP: CBH-CFG-09
+# TEST-MAP: CPD-CFG-05
+# TEST-MAP: CPD-CFG-07
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids(
     "CBH-CFG-07", "CBH-CFG-08", "CBH-CFG-09", "CPD-CFG-05", "CPD-CFG-07"
@@ -2133,6 +2162,10 @@ def _verify_cfg5_bytes_econ_and_epoch(
     assert client.get_tip_block_number() == tip_at_ep + 20
 
 
+# TEST-MAP: CES-OUT-09
+# TEST-MAP: CES-CFG-05
+# TEST-MAP: CPD-CFG-08
+# TEST-MAP: CMM-CFG-09
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CES-OUT-09", "CES-CFG-05", "CPD-CFG-08", "CMM-CFG-09")
 def test_cfg5_custom_dev_spec_consensus_economic_and_limits() -> None:
@@ -2172,6 +2205,8 @@ def test_cfg5_custom_dev_spec_consensus_economic_and_limits() -> None:
         assert exit_code != 0 and f"unknown field `{field_name}`" in err_out
 
 
+# TEST-MAP: CES-CFG-06
+# TEST-MAP: CES-CFG-08
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CES-CFG-06", "CES-CFG-08")
 def test_cfg5_epoch_difficulty_and_ibd_genesis_timestamp() -> None:
@@ -2377,6 +2412,11 @@ def _verify_rfc0043_signal_and_oracle(client: RPCClient) -> None:
     )
 
 
+# TEST-MAP: CES-OUT-10
+# TEST-MAP: CES-OUT-11
+# TEST-MAP: CES-OUT-25
+# TEST-MAP: CES-OUT-26
+# TEST-MAP: CES-CFG-07
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids(
     "CES-OUT-10", "CES-OUT-11", "CES-OUT-25", "CES-OUT-26", "CES-CFG-07"
@@ -2463,6 +2503,7 @@ def test_cfg5_three_chain_hardforks_softforks_and_rfc0043_baseline() -> None:
             assert snap.deployments_info["deployments"] == {}
 
 
+# TEST-MAP: CES-CFG-09
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CES-CFG-09")
 @pytest.mark.parametrize(
@@ -2488,6 +2529,12 @@ def test_cfg5_three_chain_hardforks_softforks_and_rfc0043_baseline() -> None:
             {"params.nonexistent_param_cfg09": 1},
             "nonexistent_param_cfg09",
         ),
+    ],
+    ids=[
+        "genesis_epoch_length_0",
+        "epoch_duration_target_0",
+        "orphan_rate_denom_0",
+        "unknown_param_key",
     ],
 )
 def test_cfg5_invalid_spec_params_startup_rejected(
@@ -2614,6 +2661,8 @@ def _verify_new_block_notify_matrix(tmp_path: Path) -> None:
         )
 
 
+# TEST-MAP: CMM-CFG-08
+# TEST-MAP: CMM-CFG-12
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CMM-CFG-08", "CMM-CFG-12")
 def test_cfg6_eaglesong_pow_verifier_and_new_block_notify_script(

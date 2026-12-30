@@ -53,6 +53,8 @@ from framework.helper.tx_pool_builder import (
     mine_tx_to_state,
     occupied_capacity,
     pack_out_point,
+    pack_transaction,
+    sign_secp256k1_tx,
     proposal_short_id,
     serialized_size_in_block,
     wait_tx_pool_synced,
@@ -653,6 +655,13 @@ def _custom_spec_dev_node(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: GT-OUT-06
+# TEST-MAP: GT-OUT-07
+# TEST-MAP: GT-OUT-14
+# TEST-MAP: TPQ-OUT-01
+# TEST-MAP: TPQ-OUT-09
+# TEST-MAP: TPO-OUT-24
+# TEST-MAP: GT-ST-12
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids(
     "GT-OUT-06",
@@ -661,6 +670,7 @@ def _custom_spec_dev_node(
     "TPQ-OUT-01",
     "TPQ-OUT-09",
     "TPO-OUT-24",
+    "GT-ST-12",
 )
 def test_l0_cold_start_genesis_and_pool_ready(lifecycle_env: LifecycleEnv):
     """Verify tip=0 empty baseline, genesis/cellbase cycles=null, unknown tx, and ready."""
@@ -749,6 +759,7 @@ def _build_rich_secp_tx(lifecycle_env: LifecycleEnv, fee: int) -> Dict[str, Any]
     return build_transfer_tx(
         TxBuildParams(
             inputs=[cell],
+            witnesses=["0x", "0x", "0x" + "ab" * 65, "0x" + "cd" * 66],
             fee=fee,
             outputs=[
                 OutputSpec(
@@ -757,7 +768,15 @@ def _build_rich_secp_tx(lifecycle_env: LifecycleEnv, fee: int) -> Dict[str, Any]
                     type_script=lifecycle_env.contracts.always_ok_lock,
                     data="0x" + "ab" * 65,
                 ),
-                OutputSpec(cell.capacity - 1_000 * SHANNON_PER_CKB - fee, lock),
+                OutputSpec(
+                    1_000 * SHANNON_PER_CKB,
+                    {**lock, "args": "0x" + "ab" * 65},
+                    data="0x" + "cd" * 66,
+                ),
+                OutputSpec(
+                    cell.capacity - 2_000 * SHANNON_PER_CKB - fee,
+                    {**lock, "args": "0x" + "cd" * 66},
+                ),
             ],
             cell_deps=[
                 lifecycle_env.dev_ctx.secp256k1_dep_group,
@@ -788,15 +807,38 @@ def _assert_sync_admit_deltas(
     )
 
 
+def _assert_submitted_tx(client: Any, tx_dict: Dict[str, Any], expected: str) -> None:
+    """Compare both wire encodings (including witnesses) to the submitted transaction."""
+    tx_hash = calc_tx_hash(tx_dict)
+    view = client.get_transaction(tx_hash, "0x2", False)
+    assert view["tx_status"]["status"] == expected
+    assert view["transaction"] == {**tx_dict, "hash": tx_hash}
+    assert (
+        client.get_transaction(tx_hash, "0x0", False)["transaction"]
+        == "0x" + pack_transaction(tx_dict).hex()
+    )
+    if expected == "committed":
+        status = view["tx_status"]
+        block = client.get_block(status["block_hash"])
+        assert block["transactions"][int(status["tx_index"], 16)] == view["transaction"]
+
+
 def _assert_single_tx_stages(
     client: Any,
-    rpc_hash: str,
+    tx_dict: Dict[str, Any],
     tx_meta: Tuple[int, int, int],
     ts_pending: int,
 ) -> None:
     fee, expected_size, est_cycles = tx_meta
+    rpc_hash = calc_tx_hash(tx_dict)
     for stage, expect_mrbf_null in (("gap", False), ("proposed", True)):
         mine_tx_to_state(client, rpc_hash, stage)
+        _assert_submitted_tx(client, tx_dict, "pending" if stage == "gap" else stage)
+        assert_jsonrpc_error(
+            client.call_full("send_transaction", [tx_dict, "passthrough"]),
+            -1107,
+            "already exists",
+        )
         snap_s = assert_tx_views_reconciled(
             client,
             rpc_hash,
@@ -810,6 +852,7 @@ def _assert_single_tx_stages(
         assert int(snap_s.tx_views[rpc_hash]["time_added_to_pool"], 16) == ts_pending
 
     mine_tx_to_state(client, rpc_hash, "committed")
+    _assert_submitted_tx(client, tx_dict, "committed")
     assert_tx_views_reconciled(
         client,
         rpc_hash,
@@ -817,6 +860,21 @@ def _assert_single_tx_stages(
     )
 
 
+# TEST-MAP: GT-OUT-01
+# TEST-MAP: GT-OUT-02
+# TEST-MAP: GT-OUT-03
+# TEST-MAP: GT-OUT-04
+# TEST-MAP: GT-OUT-05
+# TEST-MAP: GT-OUT-08
+# TEST-MAP: GT-OUT-09
+# TEST-MAP: GT-OUT-10
+# TEST-MAP: GT-OUT-12
+# TEST-MAP: GT-OUT-21
+# TEST-MAP: GT-ST-12
+# TEST-MAP: STX-OUT-01
+# TEST-MAP: STX-OUT-02
+# TEST-MAP: TPQ-OUT-03
+# TEST-MAP: STX-OUT-08
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-06")
 @pytest.mark.atomic_ids(
@@ -834,9 +892,14 @@ def _assert_single_tx_stages(
     "STX-OUT-01",
     "STX-OUT-02",
     "TPQ-OUT-03",
+    "STX-OUT-08",
 )
 def test_l0_single_tx_lifecycle_and_verbosity_matrix(lifecycle_env: LifecycleEnv):
-    """Track one tx across pending -> gap -> proposed -> committed + rejected/unknown."""
+    """1. 构造含多种长度字节字段的签名交易，独立计算哈希、费用和大小。
+    2. 从未知到上链逐阶段核对池增量、交易原文、序列化字节与区块内容。
+    3. 另发低费率交易，核对错误码与拒绝记录。
+    """
+    # 1. 构造含多种长度字节字段的签名交易，独立计算哈希、费用和大小。
     client = lifecycle_env.client
     fee = 12_345
     tx_dict = _build_rich_secp_tx(lifecycle_env, fee)
@@ -855,7 +918,9 @@ def test_l0_single_tx_lifecycle_and_verbosity_matrix(lifecycle_env: LifecycleEnv
         {**tx_dict, "witnesses": [*tx_dict["witnesses"], "0xdead"]}
     ) == (expected_hash)
 
+    # 2. 从未知到上链逐阶段核对池增量、交易原文、序列化字节与区块内容。
     info_before = client.tx_pool_info()
+    assert_tx_verbosity_triplet(client, expected_hash, "unknown")
     rpc_hash = client.send_transaction(tx_upper, "passthrough")
     assert assert_wire_h256(rpc_hash, "send_transaction") == expected_hash
     info_after = client.tx_pool_info()
@@ -875,8 +940,10 @@ def test_l0_single_tx_lifecycle_and_verbosity_matrix(lifecycle_env: LifecycleEnv
     ) == calc_min_replace_fee(
         tx_meta[0], 0, tx_meta[1], int(info_after["min_rbf_rate"], 16)
     )
-    _assert_single_tx_stages(client, rpc_hash, tx_meta, int(entry_p["timestamp"], 16))
+    _assert_submitted_tx(client, tx_dict, "pending")
+    _assert_single_tx_stages(client, tx_dict, tx_meta, int(entry_p["timestamp"], 16))
 
+    # 3. 另发低费率交易，核对错误码与拒绝记录。
     low_tx = lifecycle_env.make_fast_tx(lifecycle_env.take_fast()[0], fee=1)
     assert_jsonrpc_error(
         client.call_full("send_transaction", [low_tx, "passthrough"]), -1104
@@ -955,6 +1022,16 @@ def _verify_multi_tx_block_commit(
     lifecycle_env.asserter.assert_inv_chain_02_block_cycles(blk_hash)
 
 
+# TEST-MAP: GT-OUT-13
+# TEST-MAP: GT-ST-01
+# TEST-MAP: STX-OUT-03
+# TEST-MAP: TPQ-OUT-05
+# TEST-MAP: TPQ-OUT-06
+# TEST-MAP: TPQ-OUT-10
+# TEST-MAP: TPQ-OUT-11
+# TEST-MAP: TPQ-OUT-18
+# TEST-MAP: TPQ-OUT-23
+# TEST-MAP: TPQ-ST-01
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids(
     "GT-OUT-13",
@@ -1211,6 +1288,16 @@ def _verify_dual_weight_non_additivity(lifecycle_env: LifecycleEnv) -> None:
     assert int(snap_w.pool_info["total_tx_size"], 16) < w_sz + w_cyc
 
 
+# TEST-MAP: GT-OUT-11
+# TEST-MAP: STX-ST-05
+# TEST-MAP: TPQ-OUT-02
+# TEST-MAP: TPQ-OUT-04
+# TEST-MAP: TPQ-OUT-12
+# TEST-MAP: TPQ-OUT-17
+# TEST-MAP: TPQ-OUT-19
+# TEST-MAP: TPQ-OUT-20
+# TEST-MAP: TPQ-OUT-21
+# TEST-MAP: TPQ-OUT-22
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-05", "FIND-08", "FIND-09")
 @pytest.mark.atomic_ids(
@@ -1508,6 +1595,13 @@ def _verify_conflicts_cache_recovery(lifecycle_env: LifecycleEnv) -> None:
     assert client.get_raw_tx_pool(True)["conflicted"] == []
 
 
+# TEST-MAP: GT-OUT-17
+# TEST-MAP: STX-OUT-11
+# TEST-MAP: STX-ST-01
+# TEST-MAP: STX-ST-02
+# TEST-MAP: STX-ST-03
+# TEST-MAP: STX-ST-04
+# TEST-MAP: TPQ-OUT-07
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-06")
 @pytest.mark.atomic_ids(
@@ -1535,6 +1629,18 @@ def test_l0_rbf_lifecycle_rules_proposed_and_conflicts_cache(
 # ---------------------------------------------------------------------------
 
 
+def _assert_preflight_rejection(
+    client: Any, tx_dict: Dict[str, Any], code: int, reason: str = ""
+) -> Dict[str, Any]:
+    """TPO-OUT-04: reject at the expected layer without populating recent_reject."""
+    error = assert_jsonrpc_error(
+        client.call_full("test_tx_pool_accept", [tx_dict, "passthrough"]), code, reason
+    )
+    status = client.get_transaction(calc_tx_hash(tx_dict), "0x2", False)["tx_status"]
+    assert status["status"] == "unknown" and status["reason"] is None
+    return error
+
+
 def _verify_header_deps_and_fork(
     lifecycle_env: LifecycleEnv, cell_a: InputCell
 ) -> None:
@@ -1551,6 +1657,7 @@ def _verify_header_deps_and_fork(
                 sign=False,
             )
         )
+        _assert_preflight_rejection(client, tx_hdr, -301, "InvalidHeader")
         assert_jsonrpc_error(
             client.call_full("send_transaction", [tx_hdr, "passthrough"]),
             -301,
@@ -1660,6 +1767,7 @@ def _verify_inputs_and_onchain_double_spend(lifecycle_env: LifecycleEnv) -> None
             fee=5_000,
         ),
     ):
+        _assert_preflight_rejection(client, bad_in_tx, -301)
         assert_jsonrpc_error(
             client.call_full("send_transaction", [bad_in_tx, "passthrough"]), -301
         )
@@ -1720,6 +1828,7 @@ def _verify_since_boundaries(lifecycle_env: LifecycleEnv) -> None:
         tx_im = lifecycle_env.make_fast_tx(
             InputCell(c_s.tx_hash, c_s.index, c_s.capacity, c_s.lock, since=imm_since)
         )
+        _assert_preflight_rejection(client, tx_im, -302, "Immature")
         assert_jsonrpc_error(
             client.call_full("send_transaction", [tx_im, "passthrough"]),
             -302,
@@ -1817,6 +1926,7 @@ def _verify_capacity_and_stage_splits(lifecycle_env: LifecycleEnv) -> None:
         "outputs_data": [],
         "witnesses": ["0x"],
     }
+    _assert_preflight_rejection(client, cb_like, -1108)
     assert_jsonrpc_error(
         client.call_full("send_transaction", [cb_like, "passthrough"]), -1108
     )
@@ -1830,10 +1940,10 @@ def _verify_capacity_and_stage_splits(lifecycle_env: LifecycleEnv) -> None:
     _assert_recent_reject(asserter, calc_tx_hash(tx_bad_ver), False)
 
 
-def _verify_witness_fee_and_committed_resend(lifecycle_env: LifecycleEnv) -> None:
-    """Verify STX-IN-25, STX-OUT-05, STX-OUT-16, GT-OUT-19."""
+def _verify_witnesses(lifecycle_env: LifecycleEnv) -> None:
+    """STX-IN-25: empty, invalid, and correctly re-signed extra witnesses."""
     client, asserter = lifecycle_env.client, lifecycle_env.asserter
-    c_w, c_fee, c_res = lifecycle_env.take_fast(3)
+    c_w = lifecycle_env.take_fast()[0]
     c_secp = lifecycle_env.take_secp()[0]
 
     tx_nw = build_transfer_tx(
@@ -1857,17 +1967,35 @@ def _verify_witness_fee_and_committed_resend(lifecycle_env: LifecycleEnv) -> Non
             sign=False,
         )
     )
+    _assert_preflight_rejection(client, tx_secp_nw, -302, "ValidationFailure")
     err_sig = client.call_full("send_transaction", [tx_secp_nw, "passthrough"])
     assert_jsonrpc_error(err_sig, -302, "ValidationFailure")
     assert "stack backtrace" not in str(err_sig).lower()
     _assert_recent_reject(asserter, calc_tx_hash(tx_secp_nw), True, "Verification")
-    assert_jsonrpc_error(
-        client.call_full(
-            "send_transaction", [{**tx_nw, "witnesses": ["0x0"]}, "passthrough"]
-        ),
-        -32602,
-    )
+    for invalid in ("0x0", "abcd", 123, None):
+        assert_jsonrpc_error(
+            client.call_full(
+                "send_transaction", [{**tx_nw, "witnesses": [invalid]}, "passthrough"]
+            ),
+            -32602,
+        )
 
+    # The extra bytes do not affect tx_hash but are covered by the signature.
+    signed = lifecycle_env.make_secp_tx(c_secp)
+    extra = sign_secp256k1_tx(
+        {**signed, "witnesses": [*signed["witnesses"], "0xdeadbeef"]},
+        [c_secp],
+        ACCOUNT_PRIVATE_1,
+    )
+    assert serialized_size_in_block(extra) > serialized_size_in_block(signed)
+    assert client.send_transaction(extra, "passthrough") == calc_tx_hash(signed)
+    assert client.remove_transaction(calc_tx_hash(extra)) is True
+
+
+def _verify_fee_and_committed_resend(lifecycle_env: LifecycleEnv) -> None:
+    """Verify STX-OUT-05, STX-OUT-16, GT-OUT-19."""
+    client, asserter = lifecycle_env.client, lifecycle_env.asserter
+    c_fee, c_res = lifecycle_env.take_fast(2)
     min_rate = int(client.tx_pool_info()["min_fee_rate"], 16)
     exact_min = calc_min_fee(
         serialized_size_in_block(lifecycle_env.make_fast_tx(c_fee)), min_rate
@@ -1898,8 +2026,24 @@ def _verify_witness_fee_and_committed_resend(lifecycle_env: LifecycleEnv) -> Non
     )
 
 
+# TEST-MAP: GT-OUT-18
+# TEST-MAP: GT-OUT-19
+# TEST-MAP: STX-IN-10
+# TEST-MAP: STX-IN-13
+# TEST-MAP: STX-IN-16
+# TEST-MAP: STX-IN-17
+# TEST-MAP: STX-IN-18
+# TEST-MAP: STX-IN-21
+# TEST-MAP: STX-IN-25
+# TEST-MAP: STX-OUT-05
+# TEST-MAP: STX-OUT-09
+# TEST-MAP: STX-OUT-13
+# TEST-MAP: STX-OUT-14
+# TEST-MAP: STX-OUT-16
+# TEST-MAP: TPO-OUT-04
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids(
+    "TPO-OUT-04",
     "GT-OUT-18",
     "GT-OUT-19",
     "STX-IN-10",
@@ -1918,12 +2062,18 @@ def _verify_witness_fee_and_committed_resend(lifecycle_env: LifecycleEnv) -> Non
 def test_l0_input_validation_resolve_verify_and_reject_recording(
     lifecycle_env: LifecycleEnv,
 ):
-    """Verify resolve/verify error codes, stage-1 vs stage-3 recent_reject, and double-spends."""
+    """1. 逐一改变依赖、输入和时间锁，核对解析或验证错误及拒绝记录。
+    2. 区分容量与见证检查阶段，再验证手续费边界及已上链重发。
+    """
+    # 1. 逐一改变依赖、输入和时间锁，核对解析或验证错误及拒绝记录。
     _verify_dep_group_and_headers(lifecycle_env)
     _verify_inputs_and_onchain_double_spend(lifecycle_env)
     _verify_since_boundaries(lifecycle_env)
+
+    # 2. 区分容量与见证检查阶段，再验证手续费边界及已上链重发。
     _verify_capacity_and_stage_splits(lifecycle_env)
-    _verify_witness_fee_and_committed_resend(lifecycle_env)
+    _verify_witnesses(lifecycle_env)
+    _verify_fee_and_committed_resend(lifecycle_env)
 
 
 # ---------------------------------------------------------------------------
@@ -1968,6 +2118,7 @@ def _verify_aux_cellbase_maturity(
             private_key=MINER_PRIVATE_1,
         )
     )
+    _assert_preflight_rejection(client, tx_imm_in, -302, "CellbaseImmaturity")
     assert_jsonrpc_error(
         client.call_full("send_transaction", [tx_imm_in, "passthrough"]),
         -302,
@@ -2027,6 +2178,7 @@ def _verify_aux_dao_precheck(
             private_key=ACCOUNT_PRIVATE_1,
         )
     )
+    _assert_preflight_rejection(client, tx_dao_data, -302, "DAO output data")
     assert_jsonrpc_error(
         client.call_full("send_transaction", [tx_dao_data, "passthrough"]),
         -302,
@@ -2067,11 +2219,29 @@ def _verify_aux_rbf_off_unlock(
     assert client.get_transaction(h_b, "0x2", False)["tx_status"]["status"] == "pending"
 
 
+# TEST-MAP: STX-IN-11
+# TEST-MAP: STX-IN-24
+# TEST-MAP: TPO-OUT-05
+# TEST-MAP: TPO-ST-07
+# TEST-MAP: STX-OUT-17
+# TEST-MAP: STX-IN-17
+# TEST-MAP: TPO-OUT-04
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-07")
-@pytest.mark.atomic_ids("STX-IN-11", "STX-IN-24", "TPO-OUT-05", "TPO-ST-07")
+@pytest.mark.atomic_ids(
+    "TPO-OUT-04",
+    "STX-IN-11",
+    "STX-IN-24",
+    "TPO-OUT-05",
+    "TPO-ST-07",
+    "STX-OUT-17",
+    "STX-IN-17",
+)
 def test_l0_maturity_dao_precheck_and_rbf_off_boundaries(lifecycle_env: LifecycleEnv):
-    """Verify immature cellbase, DAO pre-script checks, RBF-off accept divergence & unlock."""
+    """1. 构造替换冲突，区分预检成功与实际入池被拒。
+    2. 关闭替换策略，核对未成熟输入、DAO 前置检查和解除冲突后的结果。
+    """
+    # 1. 构造替换冲突，区分预检成功与实际入池被拒。
     main_c = lifecycle_env.client
     cell_rbf = lifecycle_env.take_fast()[0]
     h_base = main_c.send_transaction(
@@ -2095,6 +2265,7 @@ def test_l0_maturity_dao_precheck_and_rbf_off_boundaries(lifecycle_env: Lifecycl
         )
     main_c.clear_tx_pool()
 
+    # 2. 关闭替换策略，核对未成熟输入、DAO 前置检查和解除冲突后的结果。
     overrides = {"ckb_tx_pool_min_fee_rate": 1000, "ckb_tx_pool_min_rbf_rate": 1000}
     with _custom_spec_dev_node(
         "pool_v2_aux_mat_dao",
@@ -2147,10 +2318,9 @@ def test_l0_maturity_dao_precheck_and_rbf_off_boundaries(lifecycle_env: Lifecycl
 # ---------------------------------------------------------------------------
 
 
-def _verify_preflight_errors_and_toctou(lifecycle_env: LifecycleEnv) -> None:
+def _verify_preflight_rejection_parity(lifecycle_env: LifecycleEnv) -> None:
     client, asserter = lifecycle_env.client, lifecycle_env.asserter
-    c_ch, c_toc = lifecycle_env.take_fast(2)
-    c_secp = lifecycle_env.take_secp()[0]
+    c_ch = lifecycle_env.take_fast()[0]
     ok_dep = lifecycle_env.contracts.always_ok_dep
     ok_lock = lifecycle_env.contracts.always_ok_lock
 
@@ -2194,11 +2364,19 @@ def _verify_preflight_errors_and_toctou(lifecycle_env: LifecycleEnv) -> None:
         ),
     )
     for bad_tx, exp_code in bad_cases:
-        assert_jsonrpc_error(
-            client.call_full("test_tx_pool_accept", [bad_tx, "passthrough"]), exp_code
-        )
+        preflight = _assert_preflight_rejection(client, bad_tx, exp_code)
         _assert_recent_reject(asserter, calc_tx_hash(bad_tx), False)
+        sent = assert_jsonrpc_error(
+            client.call_full("send_transaction", [bad_tx, "passthrough"]), exp_code
+        )
+        assert preflight["data"] == sent["data"]
 
+
+def _verify_preflight_errors_and_toctou(lifecycle_env: LifecycleEnv) -> None:
+    _verify_preflight_rejection_parity(lifecycle_env)
+    client, asserter = lifecycle_env.client, lifecycle_env.asserter
+    c_toc = lifecycle_env.take_fast()[0]
+    c_secp = lifecycle_env.take_secp()[0]
     tx_secp = lifecycle_env.make_secp_tx(c_secp, fee=5_000)
     h_secp = client.send_transaction(tx_secp, "passthrough")
     assert client.remove_transaction(h_secp) is True
@@ -2406,6 +2584,17 @@ def _verify_async_notify_transaction(lifecycle_env: LifecycleEnv) -> None:
     assert_pool_snapshot_consistent(client)
 
 
+# TEST-MAP: STX-OUT-08
+# TEST-MAP: STX-OUT-17
+# TEST-MAP: STX-OUT-18
+# TEST-MAP: STX-ST-08
+# TEST-MAP: TPO-OUT-01
+# TEST-MAP: TPO-OUT-02
+# TEST-MAP: TPO-OUT-03
+# TEST-MAP: TPO-OUT-04
+# TEST-MAP: TPO-OUT-22
+# TEST-MAP: TPO-OUT-23
+# TEST-MAP: TPO-ST-01
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-07")
 @pytest.mark.atomic_ids(
@@ -2424,7 +2613,11 @@ def _verify_async_notify_transaction(lifecycle_env: LifecycleEnv) -> None:
 def test_l0_preflight_verify_cache_toctou_and_async_send(
     lifecycle_env: LifecycleEnv,
 ):
-    """Verify preflight accept, VerifyCacheKey, TOCTOU, and async send/notify paths."""
+    """1. 提交父交易，对账消费父输出和引用父输出的两种子交易预检与实发开销。
+    2. 比较重复交易预检、实发与异步入队，并核对移除后的拒绝记录。
+    3. 逐一验证预检错误、验证缓存、状态改变后的重新校验和异步通知。
+    """
+    # 1. 提交父交易，对账消费父输出和引用父输出的两种子交易预检与实发开销。
     client, asserter = lifecycle_env.client, lifecycle_env.asserter
     c_ok, c_dep = lifecycle_env.take_fast(2)
 
@@ -2452,6 +2645,12 @@ def test_l0_preflight_verify_cache_toctou_and_async_send(
             == "unknown"
         )
 
+        # TPO-OUT-03：对账两种派生交易的真实入池开销，逐笔清理避免交叉影响。
+        child_hash, admitted = assert_preflight_matches_pool(client, child_tx)
+        assert admitted == res
+        assert client.remove_transaction(child_hash) is True
+
+    # 2. 比较重复交易预检、实发与异步入队，并核对移除后的拒绝记录。
     assert_jsonrpc_error(
         client.call_full("test_tx_pool_accept", [tx_ok, "passthrough"]), -1107
     )
@@ -2462,6 +2661,7 @@ def test_l0_preflight_verify_cache_toctou_and_async_send(
     assert client.remove_transaction(h_ok) is True
     _assert_recent_reject(asserter, h_ok, False)
 
+    # 3. 逐一验证预检错误、验证缓存、状态改变后的重新校验和异步通知。
     _verify_preflight_errors_and_toctou(lifecycle_env)
     _verify_async_send_test_transaction(lifecycle_env)
     _verify_async_notify_transaction(lifecycle_env)
@@ -2625,6 +2825,11 @@ def _verify_estimate_cycles_zero_and_skips(
     return h_inpool
 
 
+# TEST-MAP: TPO-OUT-07
+# TEST-MAP: TPO-OUT-08
+# TEST-MAP: TPO-OUT-09
+# TEST-MAP: TPO-OUT-10
+# TEST-MAP: TPO-OUT-11
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids(
     "TPO-OUT-07",
@@ -2895,6 +3100,18 @@ def _verify_8_point_reconcile_sweep(lifecycle_env: LifecycleEnv) -> None:
     assert_pool_snapshot_consistent(client)  # 8: cleared
 
 
+# TEST-MAP: GT-OUT-15
+# TEST-MAP: GT-ST-02
+# TEST-MAP: STX-ST-07
+# TEST-MAP: TPQ-OUT-13
+# TEST-MAP: TPQ-OUT-16
+# TEST-MAP: TPQ-OUT-24
+# TEST-MAP: TPQ-ST-09
+# TEST-MAP: TPO-OUT-16
+# TEST-MAP: TPO-OUT-17
+# TEST-MAP: TPO-OUT-19
+# TEST-MAP: TPO-OUT-20
+# TEST-MAP: TPO-ST-06
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-02", "FIND-05", "FIND-08")
 @pytest.mark.atomic_ids(
@@ -2928,6 +3145,10 @@ def test_l0_remove_clear_dirty_template_revival_and_8_point_reconcile(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: TPO-OUT-12
+# TEST-MAP: TPO-OUT-13
+# TEST-MAP: TPO-OUT-14
+# TEST-MAP: TPO-OUT-15
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("TPO-OUT-12", "TPO-OUT-13", "TPO-OUT-14", "TPO-OUT-15")
 def test_l1_fee_rate_statistics_window_math_and_alias_parity(
@@ -3006,6 +3227,8 @@ def test_l1_fee_rate_statistics_window_math_and_alias_parity(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: GT-OUT-20
+# TEST-MAP: STX-ST-12
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("GT-OUT-20", "STX-ST-12")
 def test_l1_duplicated_no_recent_reject_and_batch_chain(lifecycle_env: LifecycleEnv):
@@ -3169,6 +3392,10 @@ def _seed_restart_state(client: Any) -> Dict[str, Any]:
     }
 
 
+# TEST-MAP: GT-ST-09
+# TEST-MAP: TPQ-ST-04
+# TEST-MAP: TPO-ST-02
+# TEST-MAP: TPO-ST-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("GT-ST-09", "TPQ-ST-04", "TPO-ST-02", "TPO-ST-03")
 def test_l1_graceful_restart_persistence_and_pool_ready():
@@ -3349,6 +3576,11 @@ def _assert_conflict_race(
     client.clear_tx_pool()
 
 
+# TEST-MAP: STX-ST-09
+# TEST-MAP: STX-ST-10
+# TEST-MAP: STX-ST-11
+# TEST-MAP: TPQ-ST-07
+# TEST-MAP: TPO-ST-08
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids(
     "STX-ST-09",

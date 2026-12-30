@@ -73,6 +73,7 @@ def _format_toml_key_path(segments: Tuple[str, ...]) -> str:
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: CFG-IN-01
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-IN-01", "INV-CFG-01")
@@ -98,6 +99,7 @@ def _format_toml_key_path(segments: Tuple[str, ...]) -> str:
             "line: Some(2)",
         ),
     ],
+    ids=["unterminated_string", "malformed_section_header", "truncated_key_value"],
 )
 def test_cfg_in_01_corrupted_toml_syntax_fail_fast(
     tmp_path: Path,
@@ -121,6 +123,7 @@ def test_cfg_in_01_corrupted_toml_syntax_fail_fast(
     ), f"[{case_name}] expected {expected_kind!r} & {expected_line!r}, got: {res.stderr}"
 
 
+# TEST-MAP: CFG-IN-02
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-IN-02", "INV-CFG-01")
@@ -136,6 +139,17 @@ def test_cfg_in_01_corrupted_toml_syntax_fail_fast(
         (("rpc", "listen_address"), "listen_address"),
         (("rpc", "modules"), "modules"),
         (("tx_pool",), "tx_pool"),
+    ],
+    ids=[
+        "data_dir",
+        "chain",
+        "chain.spec",
+        "logger",
+        "network",
+        "rpc",
+        "rpc.listen_address",
+        "rpc.modules",
+        "tx_pool",
     ],
 )
 def test_cfg_in_02_missing_required_fields_fail_fast(
@@ -172,6 +186,7 @@ def _set_nested(data: Dict[str, Any], key_path: Tuple[str, ...], value: Any) -> 
     cursor[key_path[-1]] = value
 
 
+# TEST-MAP: CFG-IN-03
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-IN-03", "INV-CFG-01")
@@ -239,6 +254,18 @@ def _set_nested(data: Dict[str, Any], key_path: Tuple[str, ...], value: Any) -> 
             "unknown variant `UnknownMod`",
         ),
     ],
+    ids=[
+        "memory_tracker_negative",
+        "memory_tracker_string",
+        "db_cache_size_negative",
+        "rpc_threads_string",
+        "logger_emit_sentry_non_bool",
+        "network_reuse_port_non_bool",
+        "proxy_random_auth_non_bool",
+        "onion_port_u16_overflow",
+        "fee_estimator_invalid_enum",
+        "rpc_unknown_module",
+    ],
 )
 def test_cfg_in_03_type_mismatch_overflow_and_invalid_enum(
     cfg_node_factory: ConfigNodeFactory,
@@ -265,6 +292,7 @@ def test_cfg_in_03_type_mismatch_overflow_and_invalid_enum(
     ), f"[{case_name}] expected {expected_msg!r} & {expected_key!r}, got: {res.stderr}"
 
 
+# TEST-MAP: CFG-IN-04
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-IN-04", "INV-CFG-01")
@@ -331,6 +359,7 @@ def test_cfg_in_04_deny_unknown_fields_strict_vs_lenient_matrix(
     assert_h256(parsed_hashes["ckb_dev"]["spec_hash"], "lenient.spec_hash")
 
 
+# TEST-MAP: CFG-IN-05
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-IN-05", "INV-CFG-01", "INV-CFG-02")
@@ -358,6 +387,7 @@ def test_cfg_in_05_missing_ckb_toml_and_missing_chain_spec_fail_fast(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: CFG-CFG-01
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-CFG-08")
@@ -409,6 +439,7 @@ def test_cfg_cfg_01_data_dir_tmp_dir_relative_absolute_and_dash_c(
     assert node_abs.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-CFG-02
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-CFG-02", "INV-CFG-02")
@@ -448,6 +479,7 @@ def test_cfg_cfg_02_custom_db_path_relative_and_absolute(
         assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-CFG-11
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-CFG-11", "INV-CFG-01")
@@ -473,6 +505,7 @@ def test_cfg_cfg_11_legacy_store_cellbase_cache_size_compat(
     assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-CFG-12
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-CFG-12", "INV-CFG-01")
@@ -514,6 +547,7 @@ def test_cfg_cfg_12_legacy_tx_pool_five_keys_compat(
     assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-CFG-13
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-CFG-13", "INV-CFG-01")
@@ -547,13 +581,18 @@ def test_cfg_cfg_13_legacy_notify_alert_keys_and_timeout_floor(
     assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-CFG-14
+# TEST-MAP: CES-OUT-22
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
-@pytest.mark.atomic_ids("CFG-CFG-14", "INV-CFG-01")
+@pytest.mark.atomic_ids("CFG-CFG-14", "CES-OUT-22", "INV-CFG-01")
 def test_cfg_cfg_14_legacy_alert_signature_and_indexer_sections_compat(
     cfg_node_factory: ConfigNodeFactory,
 ) -> None:
-    """Legacy `[alert_signature]` and `[indexer]` sections with arbitrary keys boot cleanly."""
+    """1. 写入旧版警报、签名与索引器配置。
+    2. 启动并出块，核对链尖与空警报。
+    """
+    # 1. 写入旧版警报、签名与索引器配置。
     node = cfg_node_factory.init_node(name="legacy_sections")
     cfg = _load_toml_dict(node.ckb_toml)
     cfg["alert_signature"] = {
@@ -566,9 +605,11 @@ def test_cfg_cfg_14_legacy_alert_signature_and_indexer_sections_compat(
     }
     _write_toml_dict(node.ckb_toml, cfg)
 
+    # 2. 启动并出块，核对链尖与空警报。
     node.start()
     node.mine_blocks(1)
     assert int(rpc_call(node.client, "get_tip_block_number"), 16) == 1
+    assert rpc_call(node.client, "get_blockchain_info")["alerts"] == []
     assert node.stop_graceful() == 0
 
 
@@ -578,6 +619,7 @@ def test_cfg_cfg_14_legacy_alert_signature_and_indexer_sections_compat(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: CFG-SC-01
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-SC-01", "INV-CFG-02", "INV-CFG-03")
@@ -612,6 +654,7 @@ def test_cfg_sc_01_db_cache_size_zero_and_small_value_persistence(
         assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-CFG-03
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-CFG-07")
@@ -721,6 +764,8 @@ def _assert_metrics_disabled_and_fail_fast(
     assert 'Invalid identifier "bad name!"' in probe_name.output.replace('\\"', '"')
 
 
+# TEST-MAP: CFG-OUT-10
+# TEST-MAP: CFG-CFG-04
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-OUT-10", "CFG-CFG-04", "INV-CFG-01", "INV-CFG-03")
@@ -800,6 +845,7 @@ def test_cfg_out_10_and_cfg_04_metrics_prometheus_live_and_fail_fast(
     _assert_metrics_disabled_and_fail_fast(cfg_node_factory, metrics_port)
 
 
+# TEST-MAP: CFG-CFG-05
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-CFG-05", "INV-CFG-03")
@@ -829,6 +875,7 @@ def test_cfg_cfg_05_memory_tracker_interval_disabled_and_enabled(
         assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-CFG-06
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-CFG-06", "INV-CFG-01", "INV-CFG-03")
@@ -896,6 +943,7 @@ def test_cfg_cfg_06_sentry_dsn_org_fields_and_logger_breadcrumbs(
             ), f"[{label}] unexpected sentry replay log: {rep.combined}"
 
 
+# TEST-MAP: CFG-CFG-07
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-CFG-07", "INV-CFG-03")
@@ -1017,6 +1065,8 @@ def _assert_rpc_address_failures(node: ManagedConfigNode) -> None:
         blocker.close()
 
 
+# TEST-MAP: CFG-SC-02
+# TEST-MAP: CFG-CFG-08
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-CFG-07")
@@ -1073,6 +1123,7 @@ def test_cfg_sc_02_and_cfg_08_rpc_threads_and_listen_address_boundaries(
     _assert_rpc_address_failures(node_t2)
 
 
+# TEST-MAP: CFG-CFG-09
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-CFG-09", "INV-CFG-03")
@@ -1112,6 +1163,7 @@ def test_cfg_cfg_09_fee_estimator_algorithms_and_none_mode(
         assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-CFG-10
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-CFG-10", "INV-CFG-01", "INV-CFG-03")
@@ -1202,6 +1254,7 @@ def _verify_custom_persisted_data_case(
     assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-ST-10
 @pytest.mark.domain_config
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CFG-ST-10", "INV-CFG-02", "INV-CFG-06")

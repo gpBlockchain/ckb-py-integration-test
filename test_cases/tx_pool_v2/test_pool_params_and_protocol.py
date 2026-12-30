@@ -51,6 +51,7 @@ from framework.helper.tx_pool_builder import (
     mine_tx_to_state,
     private_key_to_lock_arg,
     proposal_short_id,
+    serialized_size_in_block,
     sign_secp256k1_tx,
     wait_tx_pool_synced,
     wait_until,
@@ -374,6 +375,7 @@ def fixture_params_env(
 # ===========================================================================
 
 
+# TEST-MAP: GT-IN-01
 @pytest.mark.atomic_ids("GT-IN-01")
 @pytest.mark.parametrize(
     "case_id,raw_body",
@@ -382,6 +384,7 @@ def fixture_params_env(
         ("empty_body", ""),
         ("invalid_utf8", b"\x80\x81\xfe\xff"),
     ],
+    ids=["truncated_json", "empty_body", "invalid_utf8"],
 )
 def test_gt_in_01_malformed_json_and_utf8(
     params_env: ParamsEnv, case_id: str, raw_body: Any
@@ -392,6 +395,7 @@ def test_gt_in_01_malformed_json_and_utf8(
     assert_jsonrpc_error(http_resp.json(), -32700, "Parse error")
 
 
+# TEST-MAP: GT-IN-02
 @pytest.mark.atomic_ids("GT-IN-02")
 @pytest.mark.parametrize(
     "case_id,bad_params",
@@ -408,6 +412,7 @@ def test_gt_in_02_scalar_params_rejected(
     assert case_id
 
 
+# TEST-MAP: GT-IN-03
 @pytest.mark.atomic_ids("GT-IN-03")
 @pytest.mark.parametrize("case_id,params", [("empty_list", []), ("omit_params", UNSET)])
 def test_gt_in_03_missing_tx_hash(
@@ -419,6 +424,7 @@ def test_gt_in_03_missing_tx_hash(
     assert case_id
 
 
+# TEST-MAP: GT-IN-04
 @pytest.mark.atomic_ids("GT-IN-04")
 def test_gt_in_04_params_map_rejected(params_env: ParamsEnv) -> None:
     """GT-IN-04: JSON-RPC named object `Params::Map` returns -32602."""
@@ -430,6 +436,7 @@ def test_gt_in_04_params_map_rejected(params_env: ParamsEnv) -> None:
     )
 
 
+# TEST-MAP: GT-IN-05
 @pytest.mark.atomic_ids("GT-IN-05")
 @pytest.mark.known_ckb_bug("FIND-12")
 def test_gt_in_05_extra_4th_positional_arg_ignored(params_env: ParamsEnv) -> None:
@@ -444,6 +451,7 @@ def test_gt_in_05_extra_4th_positional_arg_ignored(params_env: ParamsEnv) -> Non
     assert result["transaction"]["hash"] == params_env.committed_tx_hash
 
 
+# TEST-MAP: GT-IN-06
 @pytest.mark.atomic_ids("GT-IN-06")
 def test_gt_in_06_valid_lowercase_tx_hash(params_env: ParamsEnv) -> None:
     """GT-IN-06: Standard lowercase H256 returns matching transaction."""
@@ -457,6 +465,7 @@ def test_gt_in_06_valid_lowercase_tx_hash(params_env: ParamsEnv) -> None:
     assert result["transaction"]["hash"] == params_env.committed_tx_hash
 
 
+# TEST-MAP: GT-IN-07
 @pytest.mark.atomic_ids("GT-IN-07")
 def test_gt_in_07_uppercase_and_mixed_case_tx_hash(params_env: ParamsEnv) -> None:
     """GT-IN-07: Uppercase and mixed-case H256 match same tx, normalized lowercase."""
@@ -475,6 +484,7 @@ def test_gt_in_07_uppercase_and_mixed_case_tx_hash(params_env: ParamsEnv) -> Non
         assert result["transaction"]["hash"] == lower_hash
 
 
+# TEST-MAP: GT-IN-08
 @pytest.mark.atomic_ids("GT-IN-08")
 def test_gt_in_08_all_zero_hash_lower_bound(params_env: ParamsEnv) -> None:
     """GT-IN-08: All-zero H256 succeeds and returns unknown status with null fields."""
@@ -486,6 +496,7 @@ def test_gt_in_08_all_zero_hash_lower_bound(params_env: ParamsEnv) -> None:
     assert result["transaction"] is None
 
 
+# TEST-MAP: GT-IN-09
 @pytest.mark.atomic_ids("GT-IN-09")
 @pytest.mark.parametrize(
     "case_id,bad_hash",
@@ -495,6 +506,7 @@ def test_gt_in_08_all_zero_hash_lower_bound(params_env: ParamsEnv) -> None:
         ("only_0x", "0x"),
         ("empty_str", ""),
     ],
+    ids=["no_0x_prefix", "upper_0X_prefix", "only_0x", "empty_str"],
 )
 def test_gt_in_09_tx_hash_format_errors(
     params_env: ParamsEnv, case_id: str, bad_hash: str
@@ -505,6 +517,7 @@ def test_gt_in_09_tx_hash_format_errors(
     assert case_id
 
 
+# TEST-MAP: GT-IN-10
 @pytest.mark.atomic_ids("GT-IN-10")
 @pytest.mark.parametrize(
     "case_id,bad_hash",
@@ -514,6 +527,7 @@ def test_gt_in_09_tx_hash_format_errors(
         ("len_65", "0x" + "a" * 65),
         ("len_66", "0x" + "a" * 66),
     ],
+    ids=["len_62", "len_63", "len_65", "len_66"],
 )
 def test_gt_in_10_tx_hash_length_boundaries(
     params_env: ParamsEnv, case_id: str, bad_hash: str
@@ -524,6 +538,7 @@ def test_gt_in_10_tx_hash_length_boundaries(
     assert case_id
 
 
+# TEST-MAP: GT-IN-11
 @pytest.mark.atomic_ids("GT-IN-11")
 @pytest.mark.parametrize(
     "case_id,bad_hash",
@@ -533,6 +548,7 @@ def test_gt_in_10_tx_hash_length_boundaries(
         ("inner_minus", "0x" + "-" + "a" * 63),
         ("non_ascii", "0x" + "\u4e2d" + "a" * 63),
     ],
+    ids=["trailing_g", "inner_space", "inner_minus", "non_ascii"],
 )
 def test_gt_in_11_tx_hash_invalid_chars(
     params_env: ParamsEnv, case_id: str, bad_hash: str
@@ -544,6 +560,7 @@ def test_gt_in_11_tx_hash_invalid_chars(
     assert case_id
 
 
+# TEST-MAP: GT-IN-12
 @pytest.mark.atomic_ids("GT-IN-12")
 @pytest.mark.parametrize(
     "case_id,bad_val",
@@ -558,6 +575,7 @@ def test_gt_in_12_tx_hash_wrong_json_types(
     assert case_id
 
 
+# TEST-MAP: GT-IN-13
 @pytest.mark.atomic_ids("GT-IN-13")
 def test_gt_in_13_verbosity_default_equivalence(params_env: ParamsEnv) -> None:
     """GT-IN-13: Omitted `verbosity` and explicit `null` equal `verbosity="0x2"`."""
@@ -572,6 +590,7 @@ def test_gt_in_13_verbosity_default_equivalence(params_env: ParamsEnv) -> None:
         assert res == explicit
 
 
+# TEST-MAP: GT-IN-14
 @pytest.mark.atomic_ids("GT-IN-14")
 def test_gt_in_14_verbosity_valid_enum_two_args(params_env: ParamsEnv) -> None:
     """GT-IN-14: Valid 2-arg `verbosity` 0x0/0x1/0x2 dispatch properly with default oc=False."""
@@ -597,6 +616,7 @@ def test_gt_in_14_verbosity_valid_enum_two_args(params_env: ParamsEnv) -> None:
     assert isinstance(res_v2["transaction"], dict) and res_v2["fee"] is not None
 
 
+# TEST-MAP: GT-IN-15
 @pytest.mark.atomic_ids("GT-IN-15")
 @pytest.mark.parametrize("bad_ver", ["0x3", "0xa", "0xA", "0xffffffff"])
 def test_gt_in_15_verbosity_out_of_range(params_env: ParamsEnv, bad_ver: str) -> None:
@@ -607,6 +627,7 @@ def test_gt_in_15_verbosity_out_of_range(params_env: ParamsEnv, bad_ver: str) ->
     assert_jsonrpc_error(resp, -32602, "invalid verbosity level")
 
 
+# TEST-MAP: GT-IN-16
 @pytest.mark.atomic_ids("GT-IN-16")
 @pytest.mark.parametrize("overflow_ver", ["0x100000000", "0xffffffffffffffff"])
 def test_gt_in_16_verbosity_u32_overflow(
@@ -619,6 +640,7 @@ def test_gt_in_16_verbosity_u32_overflow(
     assert_jsonrpc_error(resp, -32602, "number too large to fit in target type")
 
 
+# TEST-MAP: GT-IN-17
 @pytest.mark.atomic_ids("GT-IN-17")
 @pytest.mark.parametrize("leading_zero", ["0x00", "0x01", "0x02"])
 def test_gt_in_17_verbosity_leading_zeros(
@@ -631,6 +653,7 @@ def test_gt_in_17_verbosity_leading_zeros(
     assert_jsonrpc_error(resp, -32602, "with redundant leading zeros")
 
 
+# TEST-MAP: GT-IN-18
 @pytest.mark.atomic_ids("GT-IN-18")
 @pytest.mark.parametrize("bad_prefix", ["0", "2", "0x", "", "0X2", "-0x1"])
 def test_gt_in_18_verbosity_missing_prefix(
@@ -643,6 +666,7 @@ def test_gt_in_18_verbosity_missing_prefix(
     assert_jsonrpc_error(resp, -32602, "without `0x` prefix")
 
 
+# TEST-MAP: GT-IN-19
 @pytest.mark.atomic_ids("GT-IN-19")
 @pytest.mark.parametrize("bad_digit", ["0x-1", "0xg", "0x 1"])
 def test_gt_in_19_verbosity_invalid_digits(
@@ -655,6 +679,7 @@ def test_gt_in_19_verbosity_invalid_digits(
     assert_jsonrpc_error(resp, -32602, "invalid digit found in string")
 
 
+# TEST-MAP: GT-IN-20
 @pytest.mark.atomic_ids("GT-IN-20")
 @pytest.mark.known_ckb_bug("FIND-12")
 @pytest.mark.parametrize("plus_val", RUST_PLUS_SIGN_UINT_CASES)
@@ -673,6 +698,7 @@ def test_gt_in_20_verbosity_rust_plus_sign(
     assert plus_resp["transaction"] is None
 
 
+# TEST-MAP: GT-IN-21
 @pytest.mark.atomic_ids("GT-IN-21")
 @pytest.mark.parametrize("bad_type", [0, 2, -1, True, {}, []])
 def test_gt_in_21_verbosity_wrong_json_types(
@@ -685,6 +711,7 @@ def test_gt_in_21_verbosity_wrong_json_types(
     assert_jsonrpc_error(resp, -32602, "invalid type")
 
 
+# TEST-MAP: GT-IN-22
 @pytest.mark.atomic_ids("GT-IN-22")
 def test_gt_in_22_only_committed_valid_values(params_env: ParamsEnv) -> None:
     """GT-IN-22: `only_committed` omitted/null/False are equivalent; True filters pool."""
@@ -715,6 +742,7 @@ def test_gt_in_22_only_committed_valid_values(params_env: ParamsEnv) -> None:
     assert oc_committed["tx_status"]["status"] == "committed"
 
 
+# TEST-MAP: GT-IN-23
 @pytest.mark.atomic_ids("GT-IN-23")
 @pytest.mark.parametrize("case_id,bad_bool", INVALID_BOOL_CASES)
 def test_gt_in_23_only_committed_wrong_types(
@@ -728,6 +756,7 @@ def test_gt_in_23_only_committed_wrong_types(
     assert case_id
 
 
+# TEST-MAP: GT-IN-24
 @pytest.mark.atomic_ids("GT-IN-24")
 def test_gt_in_24_multi_param_validation_order(params_env: ParamsEnv) -> None:
     """GT-IN-24: Positional left-to-right parsing & verbosity checked before only_committed."""
@@ -740,6 +769,7 @@ def test_gt_in_24_multi_param_validation_order(params_env: ParamsEnv) -> None:
     assert_jsonrpc_error(resp_b, -32602, "invalid verbosity level")
 
 
+# TEST-MAP: GT-IN-25
 @pytest.mark.atomic_ids("GT-IN-25")
 @pytest.mark.parametrize("ff_hash", [ALL_FF_LOWER, ALL_FF_UPPER])
 def test_gt_in_25_all_ff_upper_bound_hash(params_env: ParamsEnv, ff_hash: str) -> None:
@@ -752,6 +782,7 @@ def test_gt_in_25_all_ff_upper_bound_hash(params_env: ParamsEnv, ff_hash: str) -
     assert result["transaction"] is None
 
 
+# TEST-MAP: GT-IN-26
 @pytest.mark.atomic_ids("GT-IN-26")
 @pytest.mark.parametrize(
     "case_id,bad_hash,expected_fragment",
@@ -772,6 +803,7 @@ def test_gt_in_26_tx_hash_whitespace_and_10kb_dos(
     assert case_id
 
 
+# TEST-MAP: GT-ST-10
 @pytest.mark.atomic_ids("GT-ST-10")
 def test_gt_st_10_batch_mixed_requests(params_env: ParamsEnv) -> None:
     """GT-ST-10: Mixed JSON-RPC Batch returns matching IDs with independent results/errors."""
@@ -817,6 +849,7 @@ def test_gt_st_10_batch_mixed_requests(params_env: ParamsEnv) -> None:
     assert_jsonrpc_error(by_id[104], -32602, "invalid verbosity level")
 
 
+# TEST-MAP: GT-CFG-02
 @pytest.mark.atomic_ids("GT-CFG-02")
 def test_gt_cfg_02_not_affected_by_deprecated_rpc_disabled(
     params_env: ParamsEnv,
@@ -833,6 +866,7 @@ def test_gt_cfg_02_not_affected_by_deprecated_rpc_disabled(
 # ===========================================================================
 
 
+# TEST-MAP: STX-IN-01
 @pytest.mark.atomic_ids("STX-IN-01")
 def test_stx_in_01_protocol_framing_and_http_get_405(params_env: ParamsEnv) -> None:
     """STX-IN-01: Malformed JSON/UTF-8 -> -32700; scalar params -> -32600; GET -> 405."""
@@ -852,6 +886,7 @@ def test_stx_in_01_protocol_framing_and_http_get_405(params_env: ParamsEnv) -> N
     assert get_resp.status_code == 405
 
 
+# TEST-MAP: STX-IN-02
 @pytest.mark.atomic_ids("STX-IN-02")
 @pytest.mark.parametrize("params", [[], UNSET])
 def test_stx_in_02_missing_required_tx(params_env: ParamsEnv, params: Any) -> None:
@@ -860,6 +895,7 @@ def test_stx_in_02_missing_required_tx(params_env: ParamsEnv, params: Any) -> No
     assert_jsonrpc_error(resp, -32602, "Missing required parameter `tx`")
 
 
+# TEST-MAP: STX-IN-03
 @pytest.mark.atomic_ids("STX-IN-03")
 def test_stx_in_03_params_map_rejected(params_env: ParamsEnv) -> None:
     """STX-IN-03: Named object `Params::Map` returns -32602."""
@@ -872,6 +908,7 @@ def test_stx_in_03_params_map_rejected(params_env: ParamsEnv) -> None:
     )
 
 
+# TEST-MAP: STX-IN-04
 @pytest.mark.atomic_ids("STX-IN-04")
 @pytest.mark.known_ckb_bug("FIND-12")
 def test_stx_in_04_extra_3rd_positional_arg_ignored(params_env: ParamsEnv) -> None:
@@ -889,6 +926,7 @@ def test_stx_in_04_extra_3rd_positional_arg_ignored(params_env: ParamsEnv) -> No
         params_env.remove_if_present(expected_hash)
 
 
+# TEST-MAP: STX-IN-05
 @pytest.mark.atomic_ids("STX-IN-05")
 def test_stx_in_05_tx_structure_missing_and_deny_unknown_fields(
     params_env: ParamsEnv,
@@ -922,6 +960,7 @@ def test_stx_in_05_tx_structure_missing_and_deny_unknown_fields(
         assert_jsonrpc_error(resp, -32602, "unknown field")
 
 
+# TEST-MAP: STX-IN-06
 @pytest.mark.atomic_ids("STX-IN-06")
 @pytest.mark.parametrize("bad_version", ["0x1", "0xffffffff"])
 def test_stx_in_06_nonzero_tx_version_not_recorded(
@@ -936,6 +975,7 @@ def test_stx_in_06_nonzero_tx_version_not_recorded(
     _assert_not_in_recent_reject(params_env.client, tx_hash)
 
 
+# TEST-MAP: STX-IN-07
 @pytest.mark.atomic_ids("STX-IN-07")
 @pytest.mark.known_ckb_bug("FIND-12")
 def test_stx_in_07_tx_version_uint32_boundaries_and_plus_zero(
@@ -961,6 +1001,7 @@ def test_stx_in_07_tx_version_uint32_boundaries_and_plus_zero(
         params_env.remove_if_present(expected_hash)
 
 
+# TEST-MAP: STX-IN-08
 @pytest.mark.atomic_ids("STX-IN-08")
 def test_stx_in_08_cell_deps_empty_code_dep_group_and_invalid_enum(
     params_env: ParamsEnv,
@@ -1008,6 +1049,7 @@ def test_stx_in_08_cell_deps_empty_code_dep_group_and_invalid_enum(
         assert_jsonrpc_error(resp, -32602)
 
 
+# TEST-MAP: STX-IN-09
 @pytest.mark.atomic_ids("STX-IN-09")
 def test_stx_in_09_cell_deps_duplicate_vs_distinct_dep_type(
     params_env: ParamsEnv,
@@ -1036,6 +1078,7 @@ def test_stx_in_09_cell_deps_duplicate_vs_distinct_dep_type(
     _assert_in_recent_reject(params_env.client, mixed_hash, "Resolve")
 
 
+# TEST-MAP: STX-IN-12
 @pytest.mark.atomic_ids("STX-IN-12")
 def test_stx_in_12_header_deps_valid_invalid_and_duplicate(
     params_env: ParamsEnv,
@@ -1081,6 +1124,7 @@ def test_stx_in_12_header_deps_valid_invalid_and_duplicate(
     _assert_not_in_recent_reject(params_env.client, dup_hash)
 
 
+# TEST-MAP: STX-IN-14
 @pytest.mark.atomic_ids("STX-IN-14")
 def test_stx_in_14_empty_inputs_rejected_unrecorded(params_env: ParamsEnv) -> None:
     """STX-IN-14: Empty `inputs: []` fails non-contextual verify (-302), not recorded."""
@@ -1092,6 +1136,7 @@ def test_stx_in_14_empty_inputs_rejected_unrecorded(params_env: ParamsEnv) -> No
     _assert_not_in_recent_reject(params_env.client, tx_hash)
 
 
+# TEST-MAP: STX-IN-15
 @pytest.mark.atomic_ids("STX-IN-15")
 def test_stx_in_15_cellbase_like_null_outpoint_fork(params_env: ParamsEnv) -> None:
     """STX-IN-15: Null outpoint forks by `witnesses.len() == 1` (-1108 unrecorded vs -301/-302)."""
@@ -1141,6 +1186,7 @@ def test_stx_in_15_cellbase_like_null_outpoint_fork(params_env: ParamsEnv) -> No
     _assert_in_recent_reject(params_env.client, no_wit_hash, "Resolve")
 
 
+# TEST-MAP: STX-IN-19
 @pytest.mark.atomic_ids("STX-IN-19")
 def test_stx_in_19_inputs_nested_deserialization_boundaries(
     params_env: ParamsEnv,
@@ -1160,6 +1206,7 @@ def test_stx_in_19_inputs_nested_deserialization_boundaries(
         assert_jsonrpc_error(resp, -32602)
 
 
+# TEST-MAP: STX-IN-20
 @pytest.mark.atomic_ids("STX-IN-20")
 def test_stx_in_20_outputs_and_outputs_data_mismatch(params_env: ParamsEnv) -> None:
     """STX-IN-20: Empty outputs or outputs/outputs_data length mismatch -> -302 unrecorded."""
@@ -1220,6 +1267,7 @@ def _assert_extended_hash_type_asymmetry(
     _assert_in_recent_reject(params_env.client, calc_tx_hash(tx_type), "Verification")
 
 
+# TEST-MAP: STX-IN-22
 @pytest.mark.atomic_ids("STX-IN-22")
 @pytest.mark.known_ckb_bug("FIND-12")
 def test_stx_in_22_script_hash_type_enabled_extended_and_invalid(
@@ -1263,6 +1311,7 @@ def test_stx_in_22_script_hash_type_enabled_extended_and_invalid(
         assert_jsonrpc_error(resp, -32602)
 
 
+# TEST-MAP: STX-IN-23
 @pytest.mark.atomic_ids("STX-IN-23")
 def test_stx_in_23_outputs_script_bytes_and_optional_type(
     params_env: ParamsEnv,
@@ -1316,6 +1365,7 @@ def test_stx_in_23_outputs_script_bytes_and_optional_type(
         params_env.remove_if_present(expected_hash)
 
 
+# TEST-MAP: STX-IN-26
 @pytest.mark.atomic_ids("STX-IN-26")
 def test_stx_in_26_outputs_validator_default_and_passthrough(
     params_env: ParamsEnv,
@@ -1547,6 +1597,7 @@ def _build_well_known_invalid_txs(
     return built
 
 
+# TEST-MAP: STX-IN-27
 @pytest.mark.atomic_ids("STX-IN-27")
 def test_stx_in_27_well_known_scripts_only_valid_paths(params_env: ParamsEnv) -> None:
     """STX-IN-27: All built-in well-known lock/type outputs pass `well_known_scripts_only`."""
@@ -1563,6 +1614,7 @@ def test_stx_in_27_well_known_scripts_only_valid_paths(params_env: ParamsEnv) ->
             params_env.remove_if_present(tx_hash)
 
 
+# TEST-MAP: STX-IN-28
 @pytest.mark.atomic_ids("STX-IN-28")
 def test_stx_in_28_well_known_scripts_only_rejection_paths(
     params_env: ParamsEnv,
@@ -1579,6 +1631,7 @@ def test_stx_in_28_well_known_scripts_only_rejection_paths(
         _assert_not_in_recent_reject(params_env.client, calc_tx_hash(tx_dict))
 
 
+# TEST-MAP: STX-IN-29
 @pytest.mark.atomic_ids("STX-IN-29")
 def test_stx_in_29_outputs_validator_invalid_enum_and_types(
     params_env: ParamsEnv,
@@ -1596,16 +1649,21 @@ def test_stx_in_29_outputs_validator_invalid_enum_and_types(
         assert_jsonrpc_error(resp, -32602, "outputs_validator")
 
 
+# TEST-MAP: STX-IN-30
 @pytest.mark.atomic_ids("STX-IN-30")
 def test_stx_in_30_cross_stage_validation_priority(params_env: ParamsEnv) -> None:
-    """STX-IN-30: Pipeline short-circuit priority (serde > -1102 > non-contextual > -1107)."""
-    # (b) Bad tx + bad outputs_validator -> left-to-right serde reports `tx` first
+    """1. 给两个参数同时传错值，核对首先报告交易参数错误。
+    2. 组合自定义锁和错误版本，核对输出校验优先。
+    3. 分别叠加空输入和超限 cellbase，核对版本检查优先。
+    4. 只破坏池中交易的签名，验证重复检查早于验签。
+    """
+    # 1. 给两个参数同时传错值，核对首先报告交易参数错误。
     resp_b = params_env.client.call_full(
         "send_transaction", ["bad_tx", "bad_validator"]
     )
     assert_jsonrpc_error(resp_b, -32602, "`tx`")
 
-    # (c) Custom lock + well_known_scripts_only + version="0x1" -> -1102 before -302
+    # 2. 组合自定义锁和错误版本，核对输出校验优先。
     custom_out = OutputSpec(
         capacity=params_env.utxo(10).capacity - 5_000,
         lock={"code_hash": CUSTOM_CODE_HASH, "hash_type": "data", "args": "0x"},
@@ -1617,12 +1675,26 @@ def test_stx_in_30_cross_stage_validation_priority(params_env: ParamsEnv) -> Non
     )
     assert_jsonrpc_error(resp_c, -1102, "NotWellKnownLockScript")
 
-    # (d) version="0x1" + empty inputs -> VersionVerifier runs before EmptyVerifier
+    # 3. 分别叠加空输入和超限 cellbase，核对版本检查优先。
     tx_d = {**deepcopy(tx_c), "inputs": []}
     resp_d = params_env.client.call_full("send_transaction", [tx_d, "passthrough"])
     assert_jsonrpc_error(resp_d, -302, "MismatchedVersion")
 
-    # (e) Already-in-pool tx resubmitted with tampered witness -> -1107 before verify_rtx
+    # A cellbase has one null input; it cannot simultaneously have inputs=[].
+    cellbase = deepcopy(params_env.client.get_block_by_number("0x1")["transactions"][0])
+    cellbase.pop("hash")
+    cellbase["version"] = "0x1"
+    cellbase["witnesses"] = ["0x"]
+    padding = 512_001 - serialized_size_in_block(cellbase)
+    cellbase["witnesses"] = ["0x" + "00" * padding]
+    assert serialized_size_in_block(cellbase) == 512_001
+    assert_jsonrpc_error(
+        params_env.client.call_full("send_transaction", [cellbase, "passthrough"]),
+        -302,
+        "MismatchedVersion",
+    )
+
+    # 4. 只破坏池中交易的签名，验证重复检查早于验签。
     params_env.ensure_pending_tx()
     dup_bad_sig = deepcopy(params_env.pending_tx)
     dup_bad_sig["witnesses"] = ["0x00"]
@@ -1632,21 +1704,82 @@ def test_stx_in_30_cross_stage_validation_priority(params_env: ParamsEnv) -> Non
     assert_jsonrpc_error(resp_e, -1107, "already exists")
 
 
-@pytest.mark.atomic_ids("STX-OUT-04")
+# TEST-MAP: STX-IN-30
+@pytest.mark.atomic_ids("STX-IN-30")
+def test_stx_in_30_duplicate_precedes_low_fee(params_env: ParamsEnv) -> None:
+    """1. 扩大尾部见证并重签，确认哈希不变、单独预检因费率不足失败。
+    2. 原交易入池后再提交大见证版本，验证查重早于费率检查。
+    """
+    # 1. 不改变原始交易或绝对手续费；增大序列化体积降低单位费率。
+    client = params_env.client
+    original = params_env.build_valid_tx(slot=10, fee=5_000)
+    padded = sign_secp256k1_tx(
+        {**original, "witnesses": [*original["witnesses"], "0x" + "ab" * 6_000]},
+        [params_env.utxo(10)],
+        ACCOUNT_PRIVATE_1,
+    )
+    tx_hash = calc_tx_hash(original)
+    assert calc_tx_hash(padded) == tx_hash
+    assert_jsonrpc_error(
+        client.call_full("test_tx_pool_accept", [padded, "passthrough"]),
+        -1104,
+        "LowFeeRate",
+    )
+    assert client.get_transaction(tx_hash)["tx_status"]["status"] == "unknown"
+
+    # 2. 只改变池中是否已有该哈希，验证错误从低费率变为重复，原交易不被替换。
+    assert client.send_transaction(original, "passthrough") == tx_hash
+    try:
+        assert_jsonrpc_error(
+            client.call_full("send_transaction", [padded, "passthrough"]),
+            -1107,
+            "already exists",
+        )
+        assert (
+            client.get_transaction(tx_hash)["transaction"]["witnesses"]
+            == original["witnesses"]
+        )
+    finally:
+        assert client.remove_transaction(tx_hash) is True
+    assert_jsonrpc_error(
+        client.call_full("send_transaction", [padded, "passthrough"]),
+        -1104,
+        "LowFeeRate",
+    )
+
+
+# TEST-MAP: STX-OUT-04
+# TEST-MAP: STX-OUT-17
+@pytest.mark.atomic_ids("STX-OUT-04", "STX-OUT-17")
 def test_stx_out_04_outputs_validator_error_contract_and_no_side_effect(
     params_env: ParamsEnv,
 ) -> None:
-    """STX-OUT-04: -1102 response schema, unrecorded in recent_reject, pool counters unchanged."""
+    """1. 构造非标准锁并预检，确认输出校验失败且不写拒绝库。
+    2. 实发同一交易，对比错误详情并检查池计数没有变化。
+    """
+    # 1. 构造非标准锁并预检，确认输出校验失败且不写拒绝库。
     before_info = params_env.client.tx_pool_info()
     custom_out = OutputSpec(
         capacity=params_env.utxo(10).capacity - 5_000,
         lock={"code_hash": CUSTOM_CODE_HASH, "hash_type": "data", "args": "0x01"},
     )
     tx_dict = params_env.build_valid_tx(slot=10, outputs=[custom_out])
+
+    preflight = assert_jsonrpc_error(
+        params_env.client.call_full(
+            "test_tx_pool_accept", [tx_dict, "well_known_scripts_only"]
+        ),
+        -1102,
+        "NotWellKnownLockScript",
+    )
+    _assert_not_in_recent_reject(params_env.client, calc_tx_hash(tx_dict))
+
+    # 2. 实发同一交易，对比错误详情并检查池计数没有变化。
     resp = params_env.client.call_full(
         "send_transaction", [tx_dict, "well_known_scripts_only"]
     )
     err = assert_jsonrpc_error(resp, -1102, "PoolRejectedTransactionByOutputsValidator")
+    assert preflight["data"] == err["data"]
     assert "well_known_scripts_only" in err["message"]
     assert "output index: 0" in str(err.get("data", ""))
     assert "NotWellKnownLockScript" in str(err.get("data", ""))
@@ -1656,6 +1789,7 @@ def test_stx_out_04_outputs_validator_error_contract_and_no_side_effect(
     assert after_info["total_tx_size"] == before_info["total_tx_size"]
 
 
+# TEST-MAP: STX-OUT-15
 @pytest.mark.atomic_ids("STX-OUT-15")
 def test_stx_out_15_error_structure_and_no_stack_backtrace(
     params_env: ParamsEnv,
@@ -1693,6 +1827,7 @@ def test_stx_out_15_error_structure_and_no_stack_backtrace(
         assert "Stack backtrace:" not in err["data"]
 
 
+# TEST-MAP: STX-CFG-02
 @pytest.mark.atomic_ids("STX-CFG-02")
 def test_stx_cfg_02_not_affected_by_deprecated_rpc_disabled(
     params_env: ParamsEnv,
@@ -1714,6 +1849,7 @@ def test_stx_cfg_02_not_affected_by_deprecated_rpc_disabled(
 # ===========================================================================
 
 
+# TEST-MAP: TPQ-IN-01
 @pytest.mark.atomic_ids("TPQ-IN-01")
 @pytest.mark.parametrize(
     "raw_body",
@@ -1723,6 +1859,7 @@ def test_stx_cfg_02_not_affected_by_deprecated_rpc_disabled(
         '{"jsonrpc":"2.0","id":1,"method":"get_pool_tx_detail_info",',
         b"\x80\x81\xfe\xff",
     ],
+    ids=["tx_pool_info", "get_raw_tx_pool", "get_pool_tx_detail_info", "non_utf8"],
 )
 def test_tpq_in_01_malformed_json_and_utf8(
     params_env: ParamsEnv, raw_body: Any
@@ -1733,6 +1870,7 @@ def test_tpq_in_01_malformed_json_and_utf8(
     assert_jsonrpc_error(http_resp.json(), -32700, "Parse error")
 
 
+# TEST-MAP: TPQ-IN-02
 @pytest.mark.atomic_ids("TPQ-IN-02")
 @pytest.mark.parametrize(
     "method", ["tx_pool_info", "get_raw_tx_pool", "get_pool_tx_detail_info"]
@@ -1747,6 +1885,7 @@ def test_tpq_in_02_scalar_params_rejected(
     assert_jsonrpc_error(resp, -32600, "Invalid request")
 
 
+# TEST-MAP: TPQ-IN-03
 @pytest.mark.atomic_ids("TPQ-IN-03")
 def test_tpq_in_03_get_raw_tx_pool_default_forms(params_env: ParamsEnv) -> None:
     """TPQ-IN-03: Omitted, `null`, `[]`, and `[null]` all return identical 2-key Ids."""
@@ -1763,6 +1902,7 @@ def test_tpq_in_03_get_raw_tx_pool_default_forms(params_env: ParamsEnv) -> None:
         assert got == baseline
 
 
+# TEST-MAP: TPQ-IN-04
 @pytest.mark.atomic_ids("TPQ-IN-04")
 def test_tpq_in_04_get_raw_tx_pool_valid_booleans(params_env: ParamsEnv) -> None:
     """TPQ-IN-04: `[False]` returns 2-key Ids; `[True]` returns 3-key Verbose entries."""
@@ -1778,6 +1918,7 @@ def test_tpq_in_04_get_raw_tx_pool_valid_booleans(params_env: ParamsEnv) -> None
     assert pending_h in verbose["pending"]
 
 
+# TEST-MAP: TPQ-IN-05
 @pytest.mark.atomic_ids("TPQ-IN-05")
 @pytest.mark.parametrize("case_id,bad_bool", INVALID_BOOL_CASES)
 def test_tpq_in_05_get_raw_tx_pool_wrong_types(
@@ -1789,6 +1930,7 @@ def test_tpq_in_05_get_raw_tx_pool_wrong_types(
     assert case_id
 
 
+# TEST-MAP: TPQ-IN-06
 @pytest.mark.atomic_ids("TPQ-IN-06")
 @pytest.mark.parametrize("map_params", [{"verbose": True}, {}])
 def test_tpq_in_06_get_raw_tx_pool_params_map(
@@ -1801,6 +1943,7 @@ def test_tpq_in_06_get_raw_tx_pool_params_map(
     )
 
 
+# TEST-MAP: TPQ-IN-07
 @pytest.mark.atomic_ids("TPQ-IN-07")
 @pytest.mark.known_ckb_bug("FIND-12")
 def test_tpq_in_07_get_raw_tx_pool_extra_positional_args(
@@ -1822,6 +1965,7 @@ def test_tpq_in_07_get_raw_tx_pool_extra_positional_args(
     assert_raw_tx_pool_schema(v_null, verbose=False)
 
 
+# TEST-MAP: TPQ-IN-08
 @pytest.mark.atomic_ids("TPQ-IN-08")
 @pytest.mark.parametrize("params", [UNSET, None, []])
 def test_tpq_in_08_tx_pool_info_valid_zero_arg_forms(
@@ -1832,6 +1976,7 @@ def test_tpq_in_08_tx_pool_info_valid_zero_arg_forms(
     assert_tx_pool_info_schema(info)
 
 
+# TEST-MAP: TPQ-IN-09
 @pytest.mark.atomic_ids("TPQ-IN-09")
 @pytest.mark.parametrize("bad_arr", [[None], [False], [0], ["extra"], [1, 2]])
 def test_tpq_in_09_tx_pool_info_rejects_extra_args(
@@ -1845,6 +1990,7 @@ def test_tpq_in_09_tx_pool_info_rejects_extra_args(
     assert err.get("data"), f"Expected non-empty error.data: {err}"
 
 
+# TEST-MAP: TPQ-IN-10
 @pytest.mark.atomic_ids("TPQ-IN-10")
 @pytest.mark.parametrize("bad_map", [{}, {"verbose": True}])
 def test_tpq_in_10_tx_pool_info_rejects_params_map(
@@ -1857,6 +2003,7 @@ def test_tpq_in_10_tx_pool_info_rejects_params_map(
     )
 
 
+# TEST-MAP: TPQ-IN-11
 @pytest.mark.atomic_ids("TPQ-IN-11")
 def test_tpq_in_11_detail_info_missing_required_param(params_env: ParamsEnv) -> None:
     """TPQ-IN-11: Omitted / `null` vs `[]` fail tuple-of-size-1 parse with -32602."""
@@ -1867,6 +2014,7 @@ def test_tpq_in_11_detail_info_missing_required_param(params_env: ParamsEnv) -> 
     assert_jsonrpc_error(resp_empty, -32602, "invalid length 0")
 
 
+# TEST-MAP: TPQ-IN-12
 @pytest.mark.atomic_ids("TPQ-IN-12")
 def test_tpq_in_12_detail_info_params_map_rejected(params_env: ParamsEnv) -> None:
     """TPQ-IN-12: `Params::Map` rejected by `get_pool_tx_detail_info` (-32602)."""
@@ -1876,6 +2024,7 @@ def test_tpq_in_12_detail_info_params_map_rejected(params_env: ParamsEnv) -> Non
         assert_jsonrpc_error(resp, -32602, "invalid type: map")
 
 
+# TEST-MAP: TPQ-IN-13
 @pytest.mark.atomic_ids("TPQ-IN-13")
 @pytest.mark.known_ckb_bug("FIND-12")
 @pytest.mark.parametrize("extra_arg", ["extra", None])
@@ -1890,6 +2039,7 @@ def test_tpq_in_13_detail_info_strictly_rejects_extra_arg(
     assert_jsonrpc_error(resp, -32602, "invalid length 2")
 
 
+# TEST-MAP: TPQ-IN-14
 @pytest.mark.atomic_ids("TPQ-IN-14")
 def test_tpq_in_14_detail_info_valid_lowercase_hash(params_env: ParamsEnv) -> None:
     """TPQ-IN-14: Lowercase in-pool `tx_hash` returns non-unknown PoolTxDetailInfo."""
@@ -1901,6 +2051,7 @@ def test_tpq_in_14_detail_info_valid_lowercase_hash(params_env: ParamsEnv) -> No
     assert detail["entry_status"] == "pending"
 
 
+# TEST-MAP: TPQ-IN-15
 @pytest.mark.atomic_ids("TPQ-IN-15")
 def test_tpq_in_15_detail_info_uppercase_and_mixed_case(params_env: ParamsEnv) -> None:
     """TPQ-IN-15: Uppercase and mixed-case H256 return identical PoolTxDetailInfo."""
@@ -1920,6 +2071,7 @@ def test_tpq_in_15_detail_info_uppercase_and_mixed_case(params_env: ParamsEnv) -
         assert got == baseline
 
 
+# TEST-MAP: TPQ-IN-16
 @pytest.mark.atomic_ids("TPQ-IN-16")
 def test_tpq_in_16_detail_info_all_zero_lower_bound(params_env: ParamsEnv) -> None:
     """TPQ-IN-16: All-zero H256 returns all-zero `unknown` PoolTxDetailInfo."""
@@ -1929,6 +2081,7 @@ def test_tpq_in_16_detail_info_all_zero_lower_bound(params_env: ParamsEnv) -> No
     _assert_unknown_detail_all_zero(detail)
 
 
+# TEST-MAP: TPQ-IN-17
 @pytest.mark.atomic_ids("TPQ-IN-17")
 @pytest.mark.parametrize("ff_hash", [ALL_FF_LOWER, ALL_FF_UPPER])
 def test_tpq_in_17_detail_info_all_ff_upper_bound(
@@ -1941,6 +2094,7 @@ def test_tpq_in_17_detail_info_all_ff_upper_bound(
     _assert_unknown_detail_all_zero(detail)
 
 
+# TEST-MAP: TPQ-IN-18
 @pytest.mark.atomic_ids("TPQ-IN-18")
 @pytest.mark.parametrize("bad_hash", ["a" * 64, "0X" + "a" * 64, "0x", ""])
 def test_tpq_in_18_detail_info_format_errors(
@@ -1951,9 +2105,12 @@ def test_tpq_in_18_detail_info_format_errors(
     assert_jsonrpc_error(resp, -32602, "invalid format")
 
 
+# TEST-MAP: TPQ-IN-19
 @pytest.mark.atomic_ids("TPQ-IN-19")
 @pytest.mark.parametrize(
-    "bad_hash", ["0x" + "a" * 62, "0x" + "a" * 63, "0x" + "a" * 65, "0x" + "a" * 66]
+    "bad_hash",
+    ["0x" + "a" * 62, "0x" + "a" * 63, "0x" + "a" * 65, "0x" + "a" * 66],
+    ids=["len_62", "len_63", "len_65", "len_66"],
 )
 def test_tpq_in_19_detail_info_length_boundaries(
     params_env: ParamsEnv, bad_hash: str
@@ -1963,6 +2120,7 @@ def test_tpq_in_19_detail_info_length_boundaries(
     assert_jsonrpc_error(resp, -32602, "invalid length")
 
 
+# TEST-MAP: TPQ-IN-20
 @pytest.mark.atomic_ids("TPQ-IN-20")
 @pytest.mark.parametrize(
     "bad_hash",
@@ -1972,6 +2130,7 @@ def test_tpq_in_19_detail_info_length_boundaries(
         "0x" + "-" + "a" * 63,
         "0x" + "\u4e2d" + "a" * 63,
     ],
+    ids=["trailing_g", "mid_space", "leading_dash", "non_ascii"],
 )
 def test_tpq_in_20_detail_info_invalid_chars(
     params_env: ParamsEnv, bad_hash: str
@@ -1981,6 +2140,7 @@ def test_tpq_in_20_detail_info_invalid_chars(
     assert_jsonrpc_error(resp, -32602)
 
 
+# TEST-MAP: TPQ-IN-21
 @pytest.mark.atomic_ids("TPQ-IN-21")
 @pytest.mark.parametrize("bad_val", [None, 0, True, {}, []])
 def test_tpq_in_21_detail_info_wrong_types(params_env: ParamsEnv, bad_val: Any) -> None:
@@ -1989,6 +2149,7 @@ def test_tpq_in_21_detail_info_wrong_types(params_env: ParamsEnv, bad_val: Any) 
     assert_jsonrpc_error(resp, -32602, "invalid type")
 
 
+# TEST-MAP: TPQ-IN-22
 @pytest.mark.atomic_ids("TPQ-IN-22")
 @pytest.mark.parametrize(
     "bad_hash,expected_frag",
@@ -2008,6 +2169,7 @@ def test_tpq_in_22_detail_info_whitespace_and_10kb_dos(
     assert_jsonrpc_error(resp, -32602, expected_frag)
 
 
+# TEST-MAP: TPQ-ST-05
 @pytest.mark.atomic_ids("TPQ-ST-05")
 def test_tpq_st_05_batch_mixed_query_requests(params_env: ParamsEnv) -> None:
     """TPQ-ST-05: Mixed Batch across all 3 pool query RPCs returns independent results/errors."""
@@ -2045,6 +2207,7 @@ def test_tpq_st_05_batch_mixed_query_requests(params_env: ParamsEnv) -> None:
     assert_jsonrpc_error(by_id[207], -32602)
 
 
+# TEST-MAP: TPQ-CFG-02
 @pytest.mark.atomic_ids("TPQ-CFG-02")
 def test_tpq_cfg_02_not_affected_by_deprecated_rpc_disabled(
     params_env: ParamsEnv,
@@ -2070,9 +2233,10 @@ def test_tpq_cfg_02_not_affected_by_deprecated_rpc_disabled(
 # ===========================================================================
 
 
+# TEST-MAP: TPO-IN-01
 @pytest.mark.atomic_ids("TPO-IN-01")
 def test_tpo_in_01_protocol_framing_and_http_get_405(params_env: ParamsEnv) -> None:
-    """TPO-IN-01: Malformed JSON / non-UTF-8 / scalar params -> -32700; HTTP GET -> 405."""
+    """TPO-IN-01: Malformed JSON/UTF-8 -> -32700; scalar params -> -32600; GET -> 405."""
     for raw_body in (
         '{"jsonrpc":"2.0","id":1,"method":"test_tx_pool_accept",',
         '{"jsonrpc":"2.0","id":1,"method":"estimate_cycles",',
@@ -2102,6 +2266,7 @@ def test_tpo_in_01_protocol_framing_and_http_get_405(params_env: ParamsEnv) -> N
     assert params_env.client.call_raw(None, method="GET").status_code == 405
 
 
+# TEST-MAP: TPO-IN-02
 @pytest.mark.atomic_ids("TPO-IN-02")
 def test_tpo_in_02_missing_required_param_and_params_map(
     params_env: ParamsEnv,
@@ -2136,6 +2301,7 @@ def test_tpo_in_02_missing_required_param_and_params_map(
         )
 
 
+# TEST-MAP: TPO-IN-03
 @pytest.mark.atomic_ids("TPO-IN-03")
 @pytest.mark.known_ckb_bug("FIND-12")
 def test_tpo_in_03_extra_positional_arg_asymmetry(params_env: ParamsEnv) -> None:
@@ -2188,6 +2354,7 @@ def test_tpo_in_03_extra_positional_arg_asymmetry(params_env: ParamsEnv) -> None
     )
 
 
+# TEST-MAP: TPO-IN-04
 @pytest.mark.atomic_ids("TPO-IN-04")
 def test_tpo_in_04_zero_arg_clear_and_ready_boundaries(params_env: ParamsEnv) -> None:
     """TPO-IN-04: `clear_tx_pool` & `tx_pool_ready` accept []/None/omitted, reject others."""
@@ -2217,6 +2384,7 @@ def test_tpo_in_04_zero_arg_clear_and_ready_boundaries(params_env: ParamsEnv) ->
         params_env.ensure_pending_tx()
 
 
+# TEST-MAP: TPO-IN-05
 @pytest.mark.atomic_ids("TPO-IN-05")
 def test_tpo_in_05_transaction_deny_unknown_fields(params_env: ParamsEnv) -> None:
     """TPO-IN-05: `Transaction` with `hash` or nested unknown fields returns -32602."""
@@ -2245,6 +2413,7 @@ def test_tpo_in_05_transaction_deny_unknown_fields(params_env: ParamsEnv) -> Non
             )
 
 
+# TEST-MAP: TPO-IN-06
 @pytest.mark.atomic_ids("TPO-IN-06")
 def test_tpo_in_06_transaction_missing_fields_and_wrong_types(
     params_env: ParamsEnv,
@@ -2268,6 +2437,7 @@ def test_tpo_in_06_transaction_missing_fields_and_wrong_types(
             )
 
 
+# TEST-MAP: TPO-IN-07
 @pytest.mark.atomic_ids("TPO-IN-07")
 def test_tpo_in_07_transaction_nested_common_type_boundaries(
     params_env: ParamsEnv,
@@ -2308,6 +2478,7 @@ def test_tpo_in_07_transaction_nested_common_type_boundaries(
             assert_jsonrpc_error(params_env.client.call_full(method, [mutated]), -32602)
 
 
+# TEST-MAP: TPO-IN-08
 @pytest.mark.atomic_ids("TPO-IN-08")
 def test_tpo_in_08_semantic_malformed_tx_three_method_divergence(
     params_env: ParamsEnv,
@@ -2394,6 +2565,7 @@ def test_tpo_in_08_semantic_malformed_tx_three_method_divergence(
     assert_wire_hex_uint(est_v1["cycles"], "estimate_cycles.cycles")
 
 
+# TEST-MAP: TPO-IN-09
 @pytest.mark.atomic_ids("TPO-IN-09")
 def test_tpo_in_09_outputs_validator_default_and_passthrough(
     params_env: ParamsEnv,
@@ -2422,6 +2594,7 @@ def test_tpo_in_09_outputs_validator_default_and_passthrough(
             params_env.wait_and_remove(tx_hash)
 
 
+# TEST-MAP: TPO-IN-10
 @pytest.mark.atomic_ids("TPO-IN-10")
 def test_tpo_in_10_well_known_scripts_only_matrix(params_env: ParamsEnv) -> None:
     """TPO-IN-10: `well_known_scripts_only` valid & invalid matrices on accept & test-send."""
@@ -2457,6 +2630,7 @@ def test_tpo_in_10_well_known_scripts_only_matrix(params_env: ParamsEnv) -> None
             assert label
 
 
+# TEST-MAP: TPO-IN-11
 @pytest.mark.atomic_ids("TPO-IN-11")
 def test_tpo_in_11_outputs_validator_invalid_enum_and_types(
     params_env: ParamsEnv,
@@ -2475,6 +2649,7 @@ def test_tpo_in_11_outputs_validator_invalid_enum_and_types(
             assert_jsonrpc_error(resp, -32602, "outputs_validator")
 
 
+# TEST-MAP: TPO-IN-12
 @pytest.mark.atomic_ids("TPO-IN-12")
 def test_tpo_in_12_fee_rate_target_defaults_and_alias_equivalence(
     params_env: ParamsEnv,
@@ -2490,6 +2665,7 @@ def test_tpo_in_12_fee_rate_target_defaults_and_alias_equivalence(
             assert got == expected
 
 
+# TEST-MAP: TPO-IN-13
 @pytest.mark.atomic_ids("TPO-IN-13")
 def test_tpo_in_13_fee_rate_target_lower_bound_and_even_to_odd(
     params_env: ParamsEnv,
@@ -2515,6 +2691,7 @@ def test_tpo_in_13_fee_rate_target_lower_bound_and_even_to_odd(
         assert assert_fee_rate_statistics_consistent(params_env.client, target=target)
 
 
+# TEST-MAP: TPO-IN-14
 @pytest.mark.atomic_ids("TPO-IN-14")
 def test_tpo_in_14_fee_rate_target_upper_bound_and_101_clamp(
     params_env: ParamsEnv,
@@ -2544,6 +2721,7 @@ def test_tpo_in_14_fee_rate_target_upper_bound_and_101_clamp(
     assert assert_fee_rate_statistics_consistent(params_env.client, target=101)
 
 
+# TEST-MAP: TPO-IN-15
 @pytest.mark.atomic_ids("TPO-IN-15")
 def test_tpo_in_15_fee_rate_target_u64_overflow(params_env: ParamsEnv) -> None:
     """TPO-IN-15: `target = u64::MAX + 1` returns -32602 overflow on both aliases."""
@@ -2552,6 +2730,7 @@ def test_tpo_in_15_fee_rate_target_u64_overflow(params_env: ParamsEnv) -> None:
         assert_jsonrpc_error(resp, -32602, "number too large to fit in target type")
 
 
+# TEST-MAP: TPO-IN-16
 @pytest.mark.atomic_ids("TPO-IN-16")
 def test_tpo_in_16_fee_rate_target_invalid_uint64_encoding(
     params_env: ParamsEnv,
@@ -2564,6 +2743,7 @@ def test_tpo_in_16_fee_rate_target_invalid_uint64_encoding(
             assert_jsonrpc_error(resp, -32602)
 
 
+# TEST-MAP: TPO-IN-17
 @pytest.mark.atomic_ids("TPO-IN-17")
 @pytest.mark.known_ckb_bug("FIND-12")
 def test_tpo_in_17_fee_rate_target_rust_plus_sign(params_env: ParamsEnv) -> None:
@@ -2577,6 +2757,7 @@ def test_tpo_in_17_fee_rate_target_rust_plus_sign(params_env: ParamsEnv) -> None
         ) == assert_jsonrpc_result(params_env.client.call_full(method, ["0x15"]))
 
 
+# TEST-MAP: TPO-IN-18
 @pytest.mark.atomic_ids("TPO-IN-18")
 def test_tpo_in_18_remove_transaction_valid_case_and_extremes(
     params_env: ParamsEnv,
@@ -2628,6 +2809,7 @@ def test_tpo_in_18_remove_transaction_valid_case_and_extremes(
         )
 
 
+# TEST-MAP: TPO-IN-19
 @pytest.mark.atomic_ids("TPO-IN-19")
 @pytest.mark.parametrize(
     "bad_hash",
@@ -2641,6 +2823,16 @@ def test_tpo_in_18_remove_transaction_valid_case_and_extremes(
         "0x" + "a" * 65,
         "0x" + "a" * 66,
     ],
+    ids=[
+        "missing_prefix",
+        "upper_prefix",
+        "prefix_only",
+        "empty",
+        "len_62",
+        "len_63",
+        "len_65",
+        "len_66",
+    ],
 )
 def test_tpo_in_19_remove_transaction_prefix_and_length_errors(
     params_env: ParamsEnv, bad_hash: str
@@ -2650,6 +2842,7 @@ def test_tpo_in_19_remove_transaction_prefix_and_length_errors(
     assert_jsonrpc_error(resp, -32602)
 
 
+# TEST-MAP: TPO-IN-20
 @pytest.mark.atomic_ids("TPO-IN-20")
 @pytest.mark.parametrize(
     "case_id,bad_val",
@@ -2693,10 +2886,13 @@ def test_tpo_in_20_remove_transaction_chars_types_whitespace_dos(
     assert case_id
 
 
+# TEST-MAP: TPO-IN-21
 @pytest.mark.atomic_ids("TPO-IN-21")
 def test_tpo_in_21_pipeline_validation_priority(params_env: ParamsEnv) -> None:
-    """TPO-IN-21: Pipeline order (-1102 > non-contextual -1110/-302 > pool -1107)."""
-    # (b) 512_001B oversize + non-well-known lock + well_known_scripts_only -> -1102 first
+    """1. 分别组合低费率或超限大小与非标准锁，先验证输出校验，再放行到大小检查。
+    2. 破坏池中交易的见证，核对重复检查优先。
+    """
+    # 1. 分别组合低费率或超限大小与非标准锁，先验证输出校验，再放行到大小检查。
     custom_out = OutputSpec(
         capacity=params_env.utxo(18).capacity - 600_000,
         lock={"code_hash": CUSTOM_CODE_HASH, "hash_type": "data", "args": "0x"},
@@ -2713,7 +2909,19 @@ def test_tpo_in_21_pipeline_validation_priority(params_env: ParamsEnv) -> None:
         target_size_in_block=TX_SIZE_LIMIT + 1,
         pad_via="outputs_data",
     )
+    low_fee = params_env.build_valid_tx(
+        slot=18,
+        fee=1,
+        outputs=[
+            OutputSpec(capacity=params_env.utxo(18).capacity - 1, lock=custom_out.lock)
+        ],
+    )
     for method in VALIDATOR_METHODS:
+        assert_jsonrpc_error(
+            params_env.client.call_full(method, [low_fee, "well_known_scripts_only"]),
+            -1102,
+            "NotWellKnownLockScript",
+        )
         assert_jsonrpc_error(
             params_env.client.call_full(
                 method, [oversize_tx, "well_known_scripts_only"]
@@ -2728,7 +2936,13 @@ def test_tpo_in_21_pipeline_validation_priority(params_env: ParamsEnv) -> None:
             "512000",
         )
 
-    # (d) Already-in-pool tx with bad witness -> -1107 Duplicated before verify_rtx (-302)
+    assert_jsonrpc_error(
+        params_env.client.call_full("test_tx_pool_accept", [low_fee, "passthrough"]),
+        -1104,
+        "LowFeeRate",
+    )
+
+    # 2. 破坏池中交易的见证，核对重复检查优先。
     params_env.ensure_pending_tx()
     dup_bad_sig = deepcopy(params_env.pending_tx)
     dup_bad_sig["witnesses"] = ["0x00"]
@@ -2741,6 +2955,7 @@ def test_tpo_in_21_pipeline_validation_priority(params_env: ParamsEnv) -> None:
     )
 
 
+# TEST-MAP: TPO-IN-22
 @pytest.mark.atomic_ids("TPO-IN-22")
 def test_tpo_in_22_multi_arg_deserialization_order(params_env: ParamsEnv) -> None:
     """TPO-IN-22: Left-to-right arg parse (`tx` before `validator`, serde before fee)."""
@@ -2758,6 +2973,7 @@ def test_tpo_in_22_multi_arg_deserialization_order(params_env: ParamsEnv) -> Non
         )
 
 
+# TEST-MAP: TPO-ST-09
 @pytest.mark.atomic_ids("TPO-ST-09")
 def test_tpo_st_09_batch_mixed_ops_and_estimation(params_env: ParamsEnv) -> None:
     """TPO-ST-09: Mixed Batch across TPO methods returns matching IDs & independent errors."""
@@ -2810,6 +3026,7 @@ def test_tpo_st_09_batch_mixed_ops_and_estimation(params_env: ParamsEnv) -> None
     assert_jsonrpc_error(by_id[307], -32602, "with redundant leading zeros")
 
 
+# TEST-MAP: TPO-CFG-04
 @pytest.mark.atomic_ids("TPO-CFG-04")
 @pytest.mark.known_ckb_bug("FIND-11")
 def test_tpo_cfg_04_deprecated_statics_not_disabled(params_env: ParamsEnv) -> None:

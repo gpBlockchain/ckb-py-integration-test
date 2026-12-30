@@ -541,6 +541,7 @@ def _assert_block_filter_odd_even_views(
     assert even_cap["block_number"] == tip["block_number"]
 
 
+# TEST-MAP: IDX-CFG-07
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-07")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -590,6 +591,7 @@ def test_block_filter_valid_rhai_both_backends(
     )
 
 
+# TEST-MAP: IDX-CFG-07
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-07")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -697,6 +699,7 @@ def _seed_mixed_filter_source_tx(
     return contract, tracked_lock, src_tx, src_hash
 
 
+# TEST-MAP: IDX-CFG-08
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-08")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -796,6 +799,7 @@ def _create_and_spend_typeless_cell(
     return target_lock, create_hash, spend_hash
 
 
+# TEST-MAP: IDX-CFG-08
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-08")
 @pytest.mark.known_ckb_bug("FIND-IDX-13")
@@ -915,6 +919,7 @@ def _configure_init_tip_toml(
     Path(node.ckb_toml_path).write_text(toml.dumps(config), encoding="utf-8")
 
 
+# TEST-MAP: IDX-CFG-09
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-09")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -1008,6 +1013,7 @@ def test_init_tip_hash_fresh_jump_and_existing_higher_tip_ignored(
     assert_indexer_tip_synced(rpc, int(new_tip["number"], 16), new_tip["hash"])
 
 
+# TEST-MAP: IDX-CFG-09
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-CFG-09")
 @pytest.mark.parametrize(
@@ -1057,6 +1063,7 @@ def _resolve_custom_store_pair(tmp_path: Path, path_mode: str) -> Tuple[str, str
     return str(abs_root / "rocks_store"), str(abs_root / "rocks_secondary")
 
 
+# TEST-MAP: IDX-CFG-10
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-CFG-10")
 @pytest.mark.parametrize("path_mode", ["relative", "absolute"])
@@ -1115,6 +1122,7 @@ def test_custom_store_and_secondary_path_isolation_and_restart(
     )
 
 
+# TEST-MAP: IDX-CFG-11
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-CFG-11")
 def test_rocksdb_background_jobs_and_keep_log_file_num(
@@ -1173,6 +1181,7 @@ def _assert_invalid_db_types_rejected() -> None:
         ), f"Expected invalid db_type error for {bad_type!r}, got:\n{output[-800:]}"
 
 
+# TEST-MAP: IDX-CFG-12
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-CFG-12")
 def test_rich_indexer_sqlite_custom_nested_path_and_invalid_db_type(
@@ -1228,6 +1237,7 @@ def test_rich_indexer_sqlite_custom_nested_path_and_invalid_db_type(
     _assert_invalid_db_types_rejected()
 
 
+# TEST-MAP: IDX-CFG-13
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-CFG-13")
 @pytest.mark.known_ckb_bug("FIND-IDX-13")
@@ -1381,6 +1391,7 @@ def _run_live_postgres_parity_and_like_escape(pg_cfg: _PgLiveConfig) -> None:
         _drop_pg_database_best_effort(pg_cfg, db_name)
 
 
+# TEST-MAP: IDX-CFG-13
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-CFG-13")
 def test_rich_indexer_postgres_config_matrix_and_optional_live() -> None:
@@ -1451,6 +1462,7 @@ def test_rich_indexer_postgres_config_matrix_and_optional_live() -> None:
         _run_live_postgres_parity_and_like_escape(pg_cfg)
 
 
+# TEST-MAP: IDX-CFG-14
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-CFG-14")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -1502,6 +1514,7 @@ def test_legacy_indexer_section_ignored_in_favor_of_indexer_v2(backend: str) -> 
         )
 
 
+# TEST-MAP: IDX-CFG-16
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-CFG-16")
 @pytest.mark.known_ckb_bug("FIND-IDX-13")

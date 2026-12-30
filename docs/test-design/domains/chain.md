@@ -519,8 +519,8 @@ flowchart LR
 - `decisions.tsv` 结构校验通过（6 列 TAB 分隔、23 行数据、无空时间戳）；
 - 扫描设计文档 16 份、测试文件 174 份；
 - 域 1 原子点定义与覆盖精确闭合：**`300 / 300 (100.0%)`**，全 5 域累计覆盖闭合：**`871 / 871 (100.0%)`**，**`0 errors`**、**`0 warnings`**、**`0` 悬空不变量引用**；
-- 6 个可执行文件与第 4.2 节蓝图保持 100% 唯一主归属双射：`test_chain_params_and_protocol.py`（101）+ `test_chain_lifecycle_and_reconcile.py`（82）+ `test_chain_reorg_and_truncate.py`（34）+ `test_chain_scale_and_limits.py`（24）+ `test_chain_config_and_spec_matrix.py`（41）+ `test_chain_destructive_and_sentinels.py`（18）= **300**，且三级分层与第 4.4 节完全一致（L0 179 点、L1 增量 92 点累计 271 点、L2 增量 29 点累计 300 点）；
-- **辅助用例反标豁免说明**：`test_chain_lifecycle_and_reconcile.py::test_l0_aux_eaglesong_pow_and_into_view_sentinel` 属于 `CMM-IN-12` / `CMM-IN-17`（`FIND-CH-08`）的 Eaglesong 独立辅助验证（区分有效 nonce vs 无效 nonce 实证 `into_view()` 三根覆写）；主归属已唯一标注于 `test_l0_phase1_into_view_epoch_boundary_and_econ_delay` 与 `test_l0_phase2_submit_block_consensus_rejections`，故该辅助用例不重复加挂 `@pytest.mark.atomic_ids` 以保持 300 点 1:1 双射。
+- 历史 F.2 主归属分组（仅用于按点去重统计，不代表全部用例）：`test_chain_params_and_protocol.py`（101）+ `test_chain_lifecycle_and_reconcile.py`（82）+ `test_chain_reorg_and_truncate.py`（34）+ `test_chain_scale_and_limits.py`（24）+ `test_chain_config_and_spec_matrix.py`（41）+ `test_chain_destructive_and_sentinels.py`（18）= **300**，且三级分层与第 4.4 节完全一致（L0 179 点、L1 增量 92 点累计 271 点、L2 增量 29 点累计 300 点）；
+- **辅助分支也要反标**：`test_chain_lifecycle_and_reconcile.py::test_l0_aux_eaglesong_pow_and_into_view_sentinel` 独立验证 `CMM-IN-12(a)` 的无效 nonce 和 `CMM-IN-17(b)` 的三根覆写与 PoW 组合。Dummy 链主场景不能代表 Eaglesong，按 ID 去重统计而非删去第二条边。详见[原子点定义行](../rpc/chain_miner_and_mutators.md)。
 
 ### 6.2 分级真节点实跑与全仓回归验收基线
 

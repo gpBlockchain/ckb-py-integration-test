@@ -390,6 +390,7 @@ def _verify_short_page_terminates(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-OUT-21
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("IDX-OUT-21")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -464,6 +465,7 @@ def test_idx_out_21_multi_page_traversal_asc_desc_and_limits(
         )
 
 
+# TEST-MAP: IDX-OUT-22
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("IDX-OUT-22")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -577,6 +579,7 @@ def _assert_find_idx_02_case(
     )
 
 
+# TEST-MAP: IDX-OUT-23
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("IDX-OUT-23")
 @pytest.mark.known_ckb_bug("FIND-IDX-02")
@@ -615,6 +618,7 @@ def test_idx_out_23_rocksdb_grouped_filtered_empty_returns_non_empty_cursor(
     assert never_seen_resp["objects"] == [] and never_seen_resp["last_cursor"] == "0x"
 
 
+# TEST-MAP: IDX-OUT-24
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("IDX-OUT-24")
 @pytest.mark.known_ckb_bug("FIND-IDX-06")
@@ -733,6 +737,7 @@ def _assert_find_idx_04_rich_loop(
         )
 
 
+# TEST-MAP: IDX-OUT-25
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("IDX-OUT-25")
 @pytest.mark.known_ckb_bug("FIND-IDX-04")
@@ -839,6 +844,7 @@ def _assert_find_idx_10_page2_divergence(
     assert p3_rich["objects"] == []
 
 
+# TEST-MAP: IDX-ST-05
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-05")
 @pytest.mark.known_ckb_bug("FIND-IDX-10")
@@ -1193,6 +1199,7 @@ def _run_concurrent_rw_workers(
     return writer_errors
 
 
+# TEST-MAP: IDX-ST-12
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-12")
 def test_idx_st_12_concurrent_read_write_snapshot_isolation(

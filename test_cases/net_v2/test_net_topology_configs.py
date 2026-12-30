@@ -379,6 +379,7 @@ def fixture_satellites(
 # ===========================================================================
 
 
+# TEST-MAP: NET-CFG-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-CFG-03")
 def test_net_cfg_03_inbound_quota_limits(
@@ -471,6 +472,7 @@ def test_net_cfg_03_inbound_quota_limits(
     )
 
 
+# TEST-MAP: NET-OUT-30
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-NET-08")
 @pytest.mark.atomic_ids("NET-OUT-30")
@@ -500,6 +502,7 @@ def test_net_out_30_block_relay_only_reports_is_outbound_false(
     _verify_block_relay_three_outbound(node_a, satellites, max_peers=10)
 
 
+# TEST-MAP: NET-CFG-04
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-NET-08")
 @pytest.mark.atomic_ids("NET-CFG-04")
@@ -554,6 +557,7 @@ def test_net_cfg_04_disable_block_relay_only_connection_contrast(
     _verify_block_relay_three_outbound(br_node, satellites, max_peers=10)
 
 
+# TEST-MAP: NET-CFG-05
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-CFG-05")
 def test_net_cfg_05_whitelist_only_and_quota_exemption(
@@ -640,6 +644,7 @@ def test_net_cfg_05_whitelist_only_and_quota_exemption(
     )
 
 
+# TEST-MAP: NET-ST-09
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-NET-04")
 @pytest.mark.atomic_ids("NET-ST-09")
@@ -718,6 +723,7 @@ def test_net_st_09_set_ban_disconnects_whitelist_but_allows_reconnect(
 # ===========================================================================
 
 
+# TEST-MAP: NET-CFG-08
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-CFG-08")
 def test_net_cfg_08_bootnodes_and_outbound_reconnect_interval(
@@ -805,6 +811,7 @@ def test_net_cfg_08_bootnodes_and_outbound_reconnect_interval(
     assert all(p["node_id"] != no_id for p in target_w.client.get_peers())
 
 
+# TEST-MAP: NET-CFG-09
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-CFG-09")
 def test_net_cfg_09_ping_interval_and_timeout_auto_rtt(
@@ -857,6 +864,7 @@ def test_net_cfg_09_ping_interval_and_timeout_auto_rtt(
     assert b_peers[0]["last_ping_duration"] is None
 
 
+# TEST-MAP: NET-CFG-10
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-CFG-10")
 def test_net_cfg_10_discovery_local_address_and_announce_interval(
@@ -915,6 +923,7 @@ def test_net_cfg_10_discovery_local_address_and_announce_interval(
     assert all(af_id not in addr for addr in _load_addr_manager_addrs(node_cf))
 
 
+# TEST-MAP: NET-CFG-12
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-CFG-12")
 def test_net_cfg_12_bootnode_mode_inbound_eviction(

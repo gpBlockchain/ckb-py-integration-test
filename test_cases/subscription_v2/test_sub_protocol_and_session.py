@@ -207,6 +207,7 @@ def fixture_sub_dev_ctx(sub_golden_node: SubNodeHandle) -> DevGenesisContext:
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-IN-01
 @pytest.mark.atomic_ids("SUB-IN-01")
 def test_sub_in_01_malformed_json_non_utf8_and_ws_non_text_frames(
     sub_golden_node: SubNodeHandle,
@@ -248,6 +249,7 @@ def test_sub_in_01_malformed_json_non_utf8_and_ws_non_text_frames(
         assert assert_jsonrpc_result(tcp_ok.call_full("ping", [])) == "pong"
 
 
+# TEST-MAP: SUB-IN-02
 @pytest.mark.atomic_ids("SUB-IN-02")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_02_jsonrpc2_protocol_field_boundaries(
@@ -302,6 +304,7 @@ def test_sub_in_02_jsonrpc2_protocol_field_boundaries(
             assert client.unsubscribe(sub_id) is True
 
 
+# TEST-MAP: SUB-IN-03
 @pytest.mark.atomic_ids("SUB-IN-03")
 def test_sub_in_03_three_port_wrong_protocol_and_ping_route(
     sub_golden_node: SubNodeHandle,
@@ -344,6 +347,7 @@ def test_sub_in_03_three_port_wrong_protocol_and_ping_route(
             assert_jsonrpc_error(resp, -32700)
 
 
+# TEST-MAP: SUB-IN-04
 @pytest.mark.atomic_ids("SUB-IN-04")
 @pytest.mark.known_ckb_bug("FIND-SUB-02")
 @pytest.mark.parametrize("endpoint", HTTP_ENDPOINTS)
@@ -355,6 +359,13 @@ def test_sub_in_03_three_port_wrong_protocol_and_ping_route(
         ("invalid_topic_name", ["invalid_topic"]),
         ("empty_params", []),
         ("non_string_param", [123]),
+    ],
+    ids=[
+        "valid_header_topic",
+        "valid_log_topic",
+        "invalid_topic_name",
+        "empty_params",
+        "non_string_param",
     ],
 )
 def test_sub_in_04_http_post_subscribe_short_circuits_method_not_found(
@@ -375,6 +386,7 @@ def test_sub_in_04_http_post_subscribe_short_circuits_method_not_found(
     assert case_id  # Keeps parametrized case identifier visible in failure context.
 
 
+# TEST-MAP: SUB-IN-05
 @pytest.mark.atomic_ids("SUB-IN-05")
 @pytest.mark.known_ckb_bug("FIND-SUB-02")
 @pytest.mark.parametrize("transport", TRANSPORTS)
@@ -407,6 +419,7 @@ def test_sub_in_05_http_post_unsubscribe_asymmetric_truth(
         assert live_client.unsubscribe(sub_id_live) is True
 
 
+# TEST-MAP: SUB-IN-06
 @pytest.mark.atomic_ids("SUB-IN-06")
 def test_sub_in_06_ws_tcp_regular_rpc_multiplexing_and_batch(
     sub_golden_node: SubNodeHandle,
@@ -462,6 +475,7 @@ def test_sub_in_06_ws_tcp_regular_rpc_multiplexing_and_batch(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-IN-07
 @pytest.mark.atomic_ids("SUB-IN-07")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_07_subscribe_all_six_valid_topics(
@@ -476,6 +490,7 @@ def test_sub_in_07_subscribe_all_six_valid_topics(
             assert client.unsubscribe(sub_id) is True
 
 
+# TEST-MAP: SUB-IN-08
 @pytest.mark.atomic_ids("SUB-IN-08")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_08_subscribe_missing_and_empty_params(
@@ -487,6 +502,7 @@ def test_sub_in_08_subscribe_missing_and_empty_params(
         assert_jsonrpc_error(client.call_full("subscribe", []), -32602)
 
 
+# TEST-MAP: SUB-IN-09
 @pytest.mark.atomic_ids("SUB-IN-09")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 @pytest.mark.parametrize(
@@ -505,6 +521,7 @@ def test_sub_in_09_subscribe_extra_positional_params(
         assert_jsonrpc_error(client.call_full("subscribe", params), -32602)
 
 
+# TEST-MAP: SUB-IN-10
 @pytest.mark.atomic_ids("SUB-IN-10")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 @pytest.mark.parametrize(
@@ -523,6 +540,7 @@ def test_sub_in_10_subscribe_params_map_rejected(
         assert_jsonrpc_error(client.call_full("subscribe", params), -32602)
 
 
+# TEST-MAP: SUB-IN-11
 @pytest.mark.atomic_ids("SUB-IN-11")
 @pytest.mark.known_ckb_bug("FIND-SUB-06")
 @pytest.mark.parametrize("transport", TRANSPORTS)
@@ -552,6 +570,7 @@ def test_sub_in_11_subscribe_doc_typo_logs_and_case_variants(
         assert "new_tip_header" in combined and "log" in combined
 
 
+# TEST-MAP: SUB-IN-12
 @pytest.mark.atomic_ids("SUB-IN-12")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_12_subscribe_unknown_empty_hyphen_and_whitespace(
@@ -582,6 +601,7 @@ def test_sub_in_12_subscribe_unknown_empty_hyphen_and_whitespace(
             assert_jsonrpc_error(client.call_full("subscribe", [bad_topic]), -32602)
 
 
+# TEST-MAP: SUB-IN-13
 @pytest.mark.atomic_ids("SUB-IN-13")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 @pytest.mark.parametrize("bad_value", [None, 0, 1, True, False, [], {}])
@@ -600,6 +620,7 @@ def test_sub_in_13_subscribe_non_string_json_types(
         )
 
 
+# TEST-MAP: SUB-IN-14
 @pytest.mark.atomic_ids("SUB-IN-14")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_14_subscribe_oversized_topic_dos_resilience(
@@ -613,6 +634,7 @@ def test_sub_in_14_subscribe_oversized_topic_dos_resilience(
         assert client.unsubscribe(sub_id) is True
 
 
+# TEST-MAP: SUB-IN-15
 @pytest.mark.atomic_ids("SUB-IN-15")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_15_subscribe_control_nul_and_unicode_chars(
@@ -625,6 +647,7 @@ def test_sub_in_15_subscribe_control_nul_and_unicode_chars(
         assert assert_jsonrpc_result(client.call_full("ping", [])) == "pong"
 
 
+# TEST-MAP: SUB-IN-16
 @pytest.mark.atomic_ids("SUB-IN-16")
 @pytest.mark.known_ckb_bug("FIND-SUB-02")
 def test_sub_in_16_subscribe_cross_layer_precedence_sentinel(
@@ -662,6 +685,7 @@ def test_sub_in_16_subscribe_cross_layer_precedence_sentinel(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-IN-17
 @pytest.mark.atomic_ids("SUB-IN-17")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_17_unsubscribe_valid_string_shape_boundaries(
@@ -683,6 +707,7 @@ def test_sub_in_17_unsubscribe_valid_string_shape_boundaries(
             assert client.unsubscribe(missing_id) is False
 
 
+# TEST-MAP: SUB-IN-18
 @pytest.mark.atomic_ids("SUB-IN-18")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_18_unsubscribe_missing_and_empty_params(
@@ -694,6 +719,7 @@ def test_sub_in_18_unsubscribe_missing_and_empty_params(
         assert_jsonrpc_error(client.call_full("unsubscribe", []), -32602)
 
 
+# TEST-MAP: SUB-IN-19
 @pytest.mark.atomic_ids("SUB-IN-19")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_19_unsubscribe_extra_positional_params(
@@ -708,6 +734,7 @@ def test_sub_in_19_unsubscribe_extra_positional_params(
         assert client.unsubscribe(sub_id) is True
 
 
+# TEST-MAP: SUB-IN-20
 @pytest.mark.atomic_ids("SUB-IN-20")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_20_unsubscribe_params_map_rejected(
@@ -721,6 +748,7 @@ def test_sub_in_20_unsubscribe_params_map_rejected(
         assert client.unsubscribe(sub_id) is True
 
 
+# TEST-MAP: SUB-IN-21
 @pytest.mark.atomic_ids("SUB-IN-21")
 @pytest.mark.known_ckb_bug("FIND-SUB-06")
 @pytest.mark.parametrize("transport", TRANSPORTS)
@@ -743,6 +771,7 @@ def test_sub_in_21_unsubscribe_non_string_types_and_numeric_zero_regression(
         assert client.unsubscribe(sub_id) is True
 
 
+# TEST-MAP: SUB-IN-22
 @pytest.mark.atomic_ids("SUB-IN-22")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_22_unsubscribe_oversized_id_dos_resilience(
@@ -756,6 +785,7 @@ def test_sub_in_22_unsubscribe_oversized_id_dos_resilience(
         assert client.unsubscribe(sub_id) is True
 
 
+# TEST-MAP: SUB-IN-23
 @pytest.mark.atomic_ids("SUB-IN-23")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_in_23_unsubscribe_active_id_case_and_whitespace_variants(
@@ -778,6 +808,7 @@ def test_sub_in_23_unsubscribe_active_id_case_and_whitespace_variants(
         assert client.unsubscribe(sub_id) is True
 
 
+# TEST-MAP: SUB-IN-24
 @pytest.mark.atomic_ids("SUB-IN-24")
 @pytest.mark.known_ckb_bug("FIND-SUB-02")
 def test_sub_in_24_unsubscribe_cross_layer_precedence_sentinel(
@@ -818,6 +849,7 @@ def test_sub_in_24_unsubscribe_cross_layer_precedence_sentinel(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-OUT-01
 @pytest.mark.atomic_ids("SUB-OUT-01")
 @pytest.mark.known_ckb_bug("FIND-SUB-06")
 def test_sub_out_01_subscription_id_format_length_and_uniqueness(
@@ -845,6 +877,7 @@ def test_sub_out_01_subscription_id_format_length_and_uniqueness(
             assert tcp_client.unsubscribe(sub_id) is True
 
 
+# TEST-MAP: SUB-OUT-02
 @pytest.mark.atomic_ids("SUB-OUT-02")
 @pytest.mark.known_ckb_bug("FIND-SUB-06")
 @pytest.mark.parametrize("transport", TRANSPORTS)
@@ -898,6 +931,7 @@ def test_sub_out_02_push_envelope_schema_and_double_json_contract(
         assert_log_entry_schema(decode_push_frame(log_frame, log_sub).payload)
 
 
+# TEST-MAP: SUB-OUT-03
 @pytest.mark.atomic_ids("SUB-OUT-03")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_out_03_unsubscribe_return_value_and_side_effect_loop(
@@ -964,6 +998,7 @@ def _assert_pushes_match_topic_schemas(
     return counts
 
 
+# TEST-MAP: SUB-ST-01
 @pytest.mark.atomic_ids("SUB-ST-01")
 @pytest.mark.parametrize(
     ("transport", "account_slot"),
@@ -1079,6 +1114,7 @@ def test_sub_st_01_single_connection_six_topics_routing(
         assert post_counts["log"] >= 1
 
 
+# TEST-MAP: SUB-ST-02
 @pytest.mark.atomic_ids("SUB-ST-02")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_st_02_same_connection_duplicate_topic_independent_unsubscribe(
@@ -1132,6 +1168,7 @@ def test_sub_st_02_same_connection_duplicate_topic_independent_unsubscribe(
         client.expect_no_push(timeout=0.15, sub_id=sub_id_2)
 
 
+# TEST-MAP: SUB-ST-03
 @pytest.mark.atomic_ids("SUB-ST-03")
 @pytest.mark.parametrize(
     ("owner_transport", "other_transport"),
@@ -1153,6 +1190,7 @@ def test_sub_st_03_cross_connection_session_isolation(
         assert owner.unsubscribe(sub_id_a) is True
 
 
+# TEST-MAP: SUB-ST-04
 @pytest.mark.atomic_ids("SUB-ST-04")
 @pytest.mark.parametrize(
     ("transport", "close_mode"),
@@ -1207,6 +1245,7 @@ def test_sub_st_04_normal_and_abrupt_disconnect_auto_cleanup(
         assert "panicked at" not in new_log_text
 
 
+# TEST-MAP: SUB-ST-06
 @pytest.mark.atomic_ids("SUB-ST-06")
 @pytest.mark.parametrize("transport", TRANSPORTS)
 def test_sub_st_06_biased_response_priority_and_pipeline_interleaving(

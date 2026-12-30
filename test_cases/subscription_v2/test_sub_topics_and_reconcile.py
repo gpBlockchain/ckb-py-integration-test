@@ -464,6 +464,9 @@ def fixture_sub_env(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-OUT-04
+# TEST-MAP: SUB-OUT-05
+# TEST-MAP: SUB-OUT-09
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-OUT-04", "SUB-OUT-05", "SUB-OUT-09")
 def test_header_and_block_1to1_schema_and_http_reconcile(sub_env: SubTopicEnv) -> None:
@@ -537,6 +540,8 @@ def _assert_empty_block_without_extension(
     wait_tx_pool_synced(client)
 
 
+# TEST-MAP: SUB-OUT-07
+# TEST-MAP: SUB-OUT-08
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-OUT-07", "SUB-OUT-08")
 def test_new_tip_block_empty_and_nonempty_with_extension_reconcile(
@@ -613,6 +618,8 @@ def _assert_header_block_push(
     assert_header_block_pair(hdr, blk)
 
 
+# TEST-MAP: SUB-OUT-06
+# TEST-MAP: SUB-OUT-10
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-OUT-06", "SUB-OUT-10")
 def test_header_and_block_silent_boundaries_and_process_without_verify(
@@ -728,6 +735,10 @@ def _propose_tx_past_closest(client: Any, tx_hash: str) -> None:
     mine_empty_blocks(client, closest)
 
 
+# TEST-MAP: SUB-OUT-11
+# TEST-MAP: SUB-OUT-12
+# TEST-MAP: SUB-OUT-14
+# TEST-MAP: SUB-OUT-15
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-OUT-11", "SUB-OUT-12", "SUB-OUT-14", "SUB-OUT-15")
 def test_new_and_proposed_transaction_oracle_dual_paths_and_window_expiry(
@@ -921,6 +932,7 @@ def _verify_orphan_entry_silence_and_wakeup(
         assert peer_client.tx_pool_info()["orphan"] == "0x0"
 
 
+# TEST-MAP: SUB-OUT-13
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-OUT-13")
 def test_new_transaction_triggers_silent_boundaries_and_orphan_wakeup(
@@ -1086,6 +1098,8 @@ def _trigger_six_silent_reject_counterexamples(
     _clear_pool_and_wait(client)
 
 
+# TEST-MAP: SUB-OUT-16
+# TEST-MAP: SUB-OUT-18
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-OUT-16", "SUB-OUT-18")
 def test_rejected_transaction_silent_counterexamples_and_rbf_reconcile(
@@ -1187,6 +1201,7 @@ def _assert_rbf_window_counts_and_parity(
     assert_ws_tcp_parity(ws_new, tcp_new, topic="new_transaction")
 
 
+# TEST-MAP: SUB-ST-07
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-ST-07")
 def test_rbf_descendant_chain_eviction_and_full_view_reconcile(
@@ -1260,6 +1275,8 @@ def test_rbf_descendant_chain_eviction_and_full_view_reconcile(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-OUT-19
+# TEST-MAP: SUB-OUT-20
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-OUT-19", "SUB-OUT-20")
 def test_log_topic_schema_no_ansi_and_verify_block_reconcile(
@@ -1300,6 +1317,7 @@ def _mine_and_assert_log_suppressed(
     )
 
 
+# TEST-MAP: SUB-OUT-21
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-OUT-21")
 def test_log_topic_hot_update_main_logger_filtering(sub_env: SubTopicEnv) -> None:
@@ -1399,6 +1417,7 @@ def _verify_extra_logger_removed(
     ), f"Removed extra logger still wrote {after_needle!r}"
 
 
+# TEST-MAP: SUB-OUT-22
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-OUT-22")
 def test_log_topic_extra_logger_isolation_and_output_independence(
@@ -1557,6 +1576,7 @@ def _assert_six_topic_window_parity(
     assert_ws_tcp_parity(ws_logs, tcp_logs, topic="log")
 
 
+# TEST-MAP: SUB-ST-05
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("SUB-ST-05")
 def test_ws_and_tcp_full_six_topic_synchronized_parity(sub_env: SubTopicEnv) -> None:
@@ -1887,6 +1907,7 @@ def _run_expiry_reason(handle: SubNodeHandle) -> None:
         _assert_rejected_type(pair, asserter, tx_exp.tx_hash, "Expiry")
 
 
+# TEST-MAP: SUB-OUT-17
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-OUT-17")
 def test_rejected_transaction_all_five_callback_reasons(
@@ -2038,6 +2059,7 @@ def _verify_restarted_sub_node(
         assert hdr["hash"] == blk2
 
 
+# TEST-MAP: SUB-ST-10
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-ST-10")
 def test_graceful_sigterm_shutdown_and_restart_non_persistence() -> None:
@@ -2208,6 +2230,7 @@ def _assert_consecutive_stream_integrity(
     )
 
 
+# TEST-MAP: SUB-ST-13
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-ST-13")
 def test_high_concurrency_read_write_and_dynamic_churn_race(

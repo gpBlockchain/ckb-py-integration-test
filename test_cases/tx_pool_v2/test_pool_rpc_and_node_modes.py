@@ -16,6 +16,7 @@ Zero bare `time.sleep` calls; all synchronization uses `wait_until` or socket de
 """
 
 from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field
 import json
 import os
@@ -651,6 +652,7 @@ def _stage_rejected_tx_hash(env: MultiModeEnv) -> str:
     return low_hash
 
 
+# TEST-MAP: GT-ST-11
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("GT-ST-11")
 def test_http_ws_tcp_parity_get_transaction(rpc_multimode_env: MultiModeEnv) -> None:
@@ -701,6 +703,7 @@ def test_http_ws_tcp_parity_get_transaction(rpc_multimode_env: MultiModeEnv) -> 
     _clear_pool_and_wait(client)
 
 
+# TEST-MAP: TPQ-ST-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("TPQ-ST-06")
 def test_http_ws_tcp_parity_tx_pool_queries(rpc_multimode_env: MultiModeEnv) -> None:
@@ -837,6 +840,7 @@ def _assert_rbf_rejection_event(
     assert rej_event[1]["type"] == "RBFRejected"
 
 
+# TEST-MAP: STX-ST-13
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("STX-ST-13")
 def test_http_ws_tcp_parity_send_transaction_and_subscriptions(
@@ -909,17 +913,21 @@ def _submit_async_and_wait_pending(
     return tx_hash
 
 
+# TEST-MAP: TPO-ST-10
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("TPO-ST-10")
 @pytest.mark.known_ckb_bug("FIND-11")
 def test_http_ws_tcp_parity_tx_pool_ops_and_dry_run_smoke(
     rpc_multimode_env: MultiModeEnv,
 ) -> None:
-    """TPO-ST-10 + Pow::Dummy IntegrationTest / `tx_pool_ready` / `dry_run_transaction` smoke.
+    """1. 构造正常、低费率与缺失输入的交易，在三种传输上核对正常响应。
+    2. 加入非标准输出，逐个比对三种传输的错误码和异步入池结果。
+    3. 将旧接口返回的执行开销与估算值对账。
 
     Also locks `FIND-11`: `dry_run_transaction` lacks a `deprecated.` prefix and stays
     enabled when `rpc.enable_deprecated_rpc = false`.
     """
+    # 1. 构造正常、低费率与缺失输入的交易，在三种传输上核对正常响应。
     client = rpc_multimode_env.running.client
     _clear_pool_and_wait(client)
 
@@ -960,11 +968,15 @@ def test_http_ws_tcp_parity_tx_pool_ops_and_dry_run_smoke(
             )
         assert assert_jsonrpc_result(client.call_full("tx_pool_ready", [])) is True
 
+        # 2. 加入非标准输出，逐个比对三种传输的错误码和异步入池结果。
+        custom_tx = deepcopy(valid_tx)
+        custom_tx["outputs"][0]["lock"]["code_hash"] = _UNKNOWN_H256
         for method, params, code in (
             ("tx_pool_ready", [1], -32602),
             ("clear_tx_pool", [1], -32602),
             ("remove_transaction", ["bad_h256"], -32602),
             ("test_tx_pool_accept", [low_tx, "passthrough"], -1104),
+            ("test_tx_pool_accept", [custom_tx, "well_known_scripts_only"], -1102),
             ("test_tx_pool_accept", [unknown_inp_tx, "passthrough"], -301),
             ("estimate_cycles", [unknown_inp_tx], -301),
             ("get_fee_rate_statistics", ["bad_uint"], -32602),
@@ -985,6 +997,8 @@ def test_http_ws_tcp_parity_tx_pool_ops_and_dry_run_smoke(
         assert client.tx_pool_info()["pending"] == "0x0"
 
         # `dry_run_transaction` smoke (FIND-11: enabled despite enable_deprecated_rpc=false)
+
+        # 3. 将旧接口返回的执行开销与估算值对账。
         est_cycles = assert_jsonrpc_result(
             client.call_full("estimate_cycles", [valid_tx])
         )["cycles"]
@@ -1014,6 +1028,9 @@ def _send_batch_and_check_limit(
     return ok_body
 
 
+# TEST-MAP: GT-CFG-03
+# TEST-MAP: TPQ-CFG-03
+# TEST-MAP: TPO-CFG-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("GT-CFG-03", "TPQ-CFG-03", "TPO-CFG-06")
 def test_rpc_batch_limit_across_queries_and_ops(
@@ -1123,6 +1140,7 @@ def _assert_small_body_limit_ignored(request: pytest.FixtureRequest) -> None:
         assert assert_jsonrpc_result(http_resp.json()) == calc_tx_hash(sized_tx)
 
 
+# TEST-MAP: STX-CFG-05
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("STX-CFG-05")
 @pytest.mark.known_ckb_bug("FIND-03")
@@ -1249,6 +1267,8 @@ def _assert_well_known_exact_accepted(
     )
 
 
+# TEST-MAP: STX-CFG-03
+# TEST-MAP: TPO-CFG-05
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("STX-CFG-03", "TPO-CFG-05")
 @pytest.mark.known_ckb_bug("FIND-01")
@@ -1343,6 +1363,7 @@ def test_extra_well_known_scripts_and_prefix_bug_sentinel(
         )
 
 
+# TEST-MAP: STX-CFG-04
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("STX-CFG-04")
 @pytest.mark.known_ckb_bug("FIND-11")
@@ -1405,6 +1426,8 @@ def _assert_disabled_module_calls(
         assert "rpc.modules" in err["message"]
 
 
+# TEST-MAP: GT-CFG-01
+# TEST-MAP: TPO-CFG-02
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("GT-CFG-01", "TPO-CFG-02")
 def test_disable_chain_module_returns_minus_4(request: pytest.FixtureRequest) -> None:
@@ -1449,8 +1472,15 @@ def test_disable_chain_module_returns_minus_4(request: pytest.FixtureRequest) ->
         )
 
 
+# TEST-MAP: STX-CFG-01
+# TEST-MAP: TPQ-CFG-01
+# TEST-MAP: TPO-CFG-01
+# TEST-MAP: STX-IN-30
+# TEST-MAP: TPO-IN-21
 @pytest.mark.l1_core
-@pytest.mark.atomic_ids("STX-CFG-01", "TPQ-CFG-01", "TPO-CFG-01")
+@pytest.mark.atomic_ids(
+    "STX-CFG-01", "TPQ-CFG-01", "TPO-CFG-01", "STX-IN-30", "TPO-IN-21"
+)
 def test_disable_pool_module_returns_minus_4(request: pytest.FixtureRequest) -> None:
     """STX-CFG-01, TPQ-CFG-01, TPO-CFG-01: removing `Pool` disables all Pool RPCs (-4)."""
     modules_without_pool = [m for m in _DEFAULT_RPC_MODULES if m != "Pool"]
@@ -1511,8 +1541,10 @@ def test_disable_pool_module_returns_minus_4(request: pytest.FixtureRequest) -> 
         assert est_res["cycles"] == "0x0"
 
 
+# TEST-MAP: TPO-CFG-03
+# TEST-MAP: TPO-IN-21
 @pytest.mark.l1_core
-@pytest.mark.atomic_ids("TPO-CFG-03")
+@pytest.mark.atomic_ids("TPO-CFG-03", "TPO-IN-21")
 def test_disable_integration_test_and_non_dummy_pow_panic(
     request: pytest.FixtureRequest,
 ) -> None:
@@ -1663,6 +1695,9 @@ def fixture_non_mining_pair_env(
         )
 
 
+# TEST-MAP: GT-CFG-12
+# TEST-MAP: TPQ-CFG-08
+# TEST-MAP: TPO-CFG-10
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("GT-CFG-12", "TPQ-CFG-08", "TPO-CFG-10")
 def test_non_mining_node_skips_proposed_and_clear_pool_succeeds(
@@ -1754,6 +1789,7 @@ def test_non_mining_node_skips_proposed_and_clear_pool_succeeds(
     _clear_pool_and_wait(cli_a)
 
 
+# TEST-MAP: TPO-CFG-10
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("TPO-CFG-10")
 @pytest.mark.known_ckb_bug("FIND-02")
@@ -1848,6 +1884,7 @@ def _capture_committed_pair(
     return normal, cellbase
 
 
+# TEST-MAP: GT-CFG-13
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("GT-CFG-13")
 def test_freezer_enabled_get_transaction_consistency(
@@ -1905,6 +1942,10 @@ def test_freezer_enabled_get_transaction_consistency(
         )
 
 
+# TEST-MAP: GT-CFG-02
+# TEST-MAP: STX-CFG-02
+# TEST-MAP: TPQ-CFG-02
+# TEST-MAP: TPO-CFG-04
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("GT-CFG-02", "STX-CFG-02", "TPQ-CFG-02", "TPO-CFG-04")
 def test_deprecated_rpc_enabled_counterpart_parity(
@@ -2043,11 +2084,17 @@ def _submit_high_fee_estimator_tx(
     return high_fee_hash, entry
 
 
+# TEST-MAP: CFG-CFG-09
+@pytest.mark.atomic_ids("CFG-CFG-09")
 @pytest.mark.l0_smoke
 def test_l0_estimate_fee_rate_high_fee_bounds_stability_and_priorities(
     request: pytest.FixtureRequest,
 ) -> None:
-    """Verify `estimate_fee_rate` under high-fee pool load, all priority modes, and read-only."""
+    """1. 在高费率待处理交易下分别验证各优先级和回退开关。
+    2. 重复估算，核对结果稳定且链尖、待处理项和验证队列未变。
+    3. 交易上链后再检查估算与池状态。
+    """
+    # 1. 在高费率待处理交易下分别验证各优先级和回退开关。
     spec = CustomNodeSpec(
         name="pool_v2_fee_estimator_behavior",
         premine_blocks=15,
@@ -2081,6 +2128,7 @@ def test_l0_estimate_fee_rate_high_fee_bounds_stability_and_priorities(
             for mode in _FEE_ESTIMATOR_MODES
         ]
         assert rates_with_fb == sorted(rates_with_fb)
+        _assert_bounded_fee_rate(client, ["medium_priority"], "default_fallback")
         _assert_bounded_fee_rate(client, [], "default_omitted")
         _assert_bounded_fee_rate(client, [None, None], "default_nulls")
         assert_jsonrpc_error(
@@ -2089,6 +2137,8 @@ def test_l0_estimate_fee_rate_high_fee_bounds_stability_and_priorities(
         )
 
         # Repeated-call determinism and strict non-mutation of tip and pending tx.
+
+        # 2. 重复估算，核对结果稳定且链尖、待处理项和验证队列未变。
         repeated = [
             assert_wire_hex_uint(
                 client.estimate_fee_rate("high_priority", False),
@@ -2104,6 +2154,8 @@ def test_l0_estimate_fee_rate_high_fee_bounds_stability_and_priorities(
         assert_pool_snapshot_consistent(client)
 
         # Commit the high-fee tx and verify estimator stays healthy post-commit.
+
+        # 3. 交易上链后再检查估算与池状态。
         committed = mine_tx_to_state(client, high_fee_hash, "committed")
         assert committed["tx_status"]["status"] == "committed"
         pool_post_commit = client.get_raw_tx_pool(True)

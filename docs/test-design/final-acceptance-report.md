@@ -1,5 +1,7 @@
 # CKB Black-Box V2 集成测试体系最终验收报告（Phase Final `F.2`）
 
+> **历史口径**：以下是 F.2 当时的记录。919/919 仅指 ID 集合交集，不证明辅助用例、每个参数分支或断言覆盖。当前对应关系以 [RPC 卡片的用例列及收集门禁](verify-ckb-py.md#case-links) 为准。
+
 > **验收分支**：`gpBlockchain/ckb-py-integration-test` → `rewrite/blackbox-v2`
 > **实测 CKB 版本**：`ckb 0.210.0 (2488774-dirty 2026-11-05)`
 > **实测环境**：Python 3.12.7 / pytest 7.4.3 / Black 26.5.1 / Pylint 2.17.4

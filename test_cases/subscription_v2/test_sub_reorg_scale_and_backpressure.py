@@ -554,6 +554,7 @@ def _raw_tcp_rpc_call(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-SC-01
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-SC-01")
 @pytest.mark.parametrize("pad_via", ["outputs_data", "witnesses"])
@@ -631,6 +632,7 @@ def test_sub_sc_01_tx_512kb_boundary_ws_and_tcp_reconciled(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-SC-02
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-SC-02")
 def test_sub_sc_02_tx_512001b_rejected_sync_silent_on_ws_and_tcp(
@@ -707,6 +709,7 @@ def test_sub_sc_02_tx_512001b_rejected_sync_silent_on_ws_and_tcp(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-SC-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-SC-03")
 def test_sub_sc_03_single_large_tx_full_block_under_2mib_ws_tcp_parity(
@@ -884,6 +887,7 @@ def _assert_oversize_597001b_block_silent(
     _assert_window_only_sentinel_block(pair, starts, sentinel_hash)
 
 
+# TEST-MAP: SUB-SC-04
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-SUB-03")
 @pytest.mark.atomic_ids("SUB-SC-04")
@@ -936,6 +940,7 @@ def test_sub_sc_04_multi_tx_597kb_block_tcp_2mib_wire_overflow_and_597001b_rejec
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-SC-05
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-SC-05")
 def test_sub_sc_05_inbound_2mib_frame_limit_tcp_and_http_413(
@@ -1053,6 +1058,7 @@ def _assert_slow_tcp_lagged_and_healthy(
     assert assert_jsonrpc_result(ping_resp) == "pong"
 
 
+# TEST-MAP: SUB-SC-06
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-SUB-09")
 @pytest.mark.atomic_ids("SUB-SC-06")
@@ -1308,6 +1314,7 @@ def _teardown_and_verify_fanout_recovery(
     _clear_tx_pool(sub_golden_node.client)
 
 
+# TEST-MAP: SUB-SC-07
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("SUB-SC-07")
 def test_sub_sc_07_60_connections_6_topic_fanout_and_cleanup(
@@ -1374,6 +1381,7 @@ def _assert_reorg_chain_replaced(
         assert client.get_block(rolled_back_a) is None
 
 
+# TEST-MAP: SUB-ST-08
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-SUB-05")
 @pytest.mark.atomic_ids("SUB-ST-08")
@@ -1554,6 +1562,7 @@ def _flush_reorg_tx_streams(
     )
 
 
+# TEST-MAP: SUB-ST-09
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-SUB-05")
 @pytest.mark.atomic_ids("SUB-ST-09")

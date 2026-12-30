@@ -1268,6 +1268,22 @@ def _assert_genesis_headers_and_template(
     )
 
 
+# TEST-MAP: CES-OUT-01
+# TEST-MAP: CES-OUT-02
+# TEST-MAP: CES-OUT-07
+# TEST-MAP: CES-OUT-08
+# TEST-MAP: CES-OUT-12
+# TEST-MAP: CES-OUT-13
+# TEST-MAP: CES-OUT-18
+# TEST-MAP: CES-OUT-19
+# TEST-MAP: CES-OUT-20
+# TEST-MAP: CES-OUT-22
+# TEST-MAP: CES-OUT-23
+# TEST-MAP: CES-OUT-24
+# TEST-MAP: CBH-OUT-08
+# TEST-MAP: CBH-OUT-09
+# TEST-MAP: CMM-OUT-01
+# TEST-MAP: CPD-OUT-17
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-CH-12", "FIND-CH-13")
 @pytest.mark.atomic_ids(
@@ -1286,9 +1302,11 @@ def _assert_genesis_headers_and_template(
     "CBH-OUT-08",
     "CBH-OUT-09",
     "CMM-OUT-01",
+    "CPD-OUT-17",
 )
 def test_l0_phase0_genesis_anchor_and_consensus(lifecycle_env: LifecycleEnv) -> None:
-    """Verify Height 0 genesis anchor across Chain, Stats, and Miner RPCs.
+    """1. 在高度 0 读取链快照，对照创世区块与共识，确认没有经济状态。
+    2. 核对初始同步、空警报、部署信息和创世头字段。
 
     Locks upstream behaviors:
     - `FIND-CH-12` (`blockchain.mol:84-87`): `Header` v=0 is a fixed 208B struct
@@ -1296,6 +1314,7 @@ def test_l0_phase0_genesis_anchor_and_consensus(lifecycle_env: LifecycleEnv) -> 
     - `FIND-CH-13` (`rpc/src/module/stats.rs:111-115`): at Height 0,
       `tip.epoch == "0x0"` while `blockchain_info.epoch == hex(length << 40)`.
     """
+    # 1. 在高度 0 读取链快照，对照创世区块与共识，确认没有经济状态。
     client = lifecycle_env.client
     snap0 = lifecycle_env.state_snaps["h0"]
     lifecycle_env.asserter.assert_all(snap0, ChainReconcileOptions(sample_heights=(0,)))
@@ -1316,8 +1335,10 @@ def test_l0_phase0_genesis_anchor_and_consensus(lifecycle_env: LifecycleEnv) -> 
         client.get_block_by_number("0x0", "0x2", False), lifecycle_env.genesis_hash
     )
     _assert_genesis_consensus_values(cons, genesis_blk)
+    assert client.get_block_economic_state(lifecycle_env.genesis_hash) is None
     assert snap0.tip_median_time == int(genesis_blk["header"]["timestamp"], 16) == 0
 
+    # 2. 核对初始同步、空警报、部署信息和创世头字段。
     info = assert_blockchain_info_schema(snap0.blockchain_info)
     assert set(info.keys()) == BLOCKCHAIN_INFO_KEYS
     assert info["chain"] == cons["id"] and snap0.tip_header["epoch"] == "0x0"
@@ -1502,6 +1523,22 @@ def _assert_genesis_and_empty_h1_cycles(
     assert decode_gcs_filter(flt_h1["data"]) == (0, [])
 
 
+# TEST-MAP: CBH-OUT-01
+# TEST-MAP: CBH-OUT-02
+# TEST-MAP: CBH-OUT-03
+# TEST-MAP: CBH-OUT-04
+# TEST-MAP: CBH-OUT-05
+# TEST-MAP: CBH-OUT-07
+# TEST-MAP: CBH-OUT-10
+# TEST-MAP: CBH-OUT-11
+# TEST-MAP: CBH-OUT-17
+# TEST-MAP: CBH-OUT-18
+# TEST-MAP: CBH-OUT-19
+# TEST-MAP: CPD-OUT-01
+# TEST-MAP: CPD-OUT-02
+# TEST-MAP: CPD-OUT-03
+# TEST-MAP: CPD-OUT-04
+# TEST-MAP: CES-OUT-24
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-CH-09", "FIND-CH-12")
 @pytest.mark.atomic_ids(
@@ -1520,11 +1557,13 @@ def _assert_genesis_and_empty_h1_cycles(
     "CPD-OUT-02",
     "CPD-OUT-03",
     "CPD-OUT-04",
+    "CES-OUT-24",
 )
 def test_l0_phase1_blocks_cycles_filter_and_live_cell_pool(
     lifecycle_env: LifecycleEnv,
 ) -> None:
-    """Verify Block/Header/Filter views & LiveCell confirmed/pool states (`H=0..7`).
+    """1. 从创世块挖到高度 1，核对部署哈希与纪元。
+    2. 拆分输入并推进至高度 7，核对块、过滤器和池中与已确认的活细胞。
 
     Locks upstream behaviors:
     - `FIND-CH-09` (`tx-pool/src/pool_cell.rs:19-27`): in-pool `Pending`/`Gap`/
@@ -1532,14 +1571,18 @@ def test_l0_phase1_blocks_cycles_filter_and_live_cell_pool(
     - `FIND-CH-12` (`block_filter.rs:50-61`): `BlockFilter.hash` hashes
       `parent_hash || blake2b_256(data)`.
     """
+    # 1. 从创世块挖到高度 1，核对部署哈希与纪元。
     client = lifecycle_env.client
     assert lifecycle_env.phase == 0, "Phase 1 must run before advancing past H=0"
 
     blk1_num, h1_hash = lifecycle_env.mine_linear()
     assert blk1_num == 1
     lifecycle_env.state_snaps["h1"] = lifecycle_env.asserter.capture()
+    deployments = lifecycle_env.state_snaps["h1"].deployments_info
+    assert deployments["hash"] == h1_hash and deployments["epoch"] == "0x0"
     _assert_genesis_and_empty_h1_cycles(client, lifecycle_env.genesis_hash, h1_hash)
 
+    # 2. 拆分输入并推进至高度 7，核对块、过滤器和池中与已确认的活细胞。
     split_tx, split_n = lifecycle_env.build_split_tx()
     split_h = client.send_transaction(split_tx, "passthrough")
     lifecycle_env.split_tx = split_tx
@@ -1757,6 +1800,16 @@ def _assert_merkle_proof_matrix(env: LifecycleEnv) -> None:
     _assert_inverted_pair_and_offline_cbmt(env, blk7)
 
 
+# TEST-MAP: CPD-OUT-05
+# TEST-MAP: CPD-OUT-06
+# TEST-MAP: CPD-OUT-08
+# TEST-MAP: CPD-OUT-09
+# TEST-MAP: CPD-OUT-10
+# TEST-MAP: CPD-OUT-11
+# TEST-MAP: CPD-OUT-12
+# TEST-MAP: CPD-OUT-13
+# TEST-MAP: CPD-OUT-14
+# TEST-MAP: CPD-OUT-16
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-CH-10")
 @pytest.mark.atomic_ids(
@@ -1922,6 +1975,16 @@ def _assert_econ_delay_h11_to_h12(env: LifecycleEnv) -> None:
     assert len(mature_tpl["cellbase"]["data"]["outputs"]) == 1
 
 
+# TEST-MAP: CMM-IN-17
+# TEST-MAP: CMM-OUT-05
+# TEST-MAP: CMM-OUT-07
+# TEST-MAP: CMM-OUT-09
+# TEST-MAP: CES-OUT-03
+# TEST-MAP: CPD-OUT-17
+# TEST-MAP: CPD-OUT-18
+# TEST-MAP: CES-OUT-24
+# TEST-MAP: CES-OUT-19
+# TEST-MAP: CMM-OUT-01
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-CH-08")
 @pytest.mark.atomic_ids(
@@ -1932,11 +1995,15 @@ def _assert_econ_delay_h11_to_h12(env: LifecycleEnv) -> None:
     "CES-OUT-03",
     "CPD-OUT-17",
     "CPD-OUT-18",
+    "CES-OUT-24",
+    "CES-OUT-19",
+    "CMM-OUT-01",
 )
 def test_l0_phase1_into_view_epoch_boundary_and_econ_delay(
     lifecycle_env: LifecycleEnv,
 ) -> None:
-    """Verify `into_view()` sentinel, CandidateUncles, Epoch 0->1 & econ delay.
+    """1. 构造候选叔块和空根区块，验证提交时按区块内容重算三根。
+    2. 跨越高度 9 和 10，核对链尖部署哈希、纪元切换与经济状态延迟。
 
     Locks upstream behavior:
     - `FIND-CH-08` (`rpc/src/module/miner.rs:260-262`, `extension.rs:33-64`):
@@ -1944,6 +2011,7 @@ def test_l0_phase1_into_view_epoch_boundary_and_econ_delay(
       overwrites `transactions_root`/`proposals_hash`/`extra_hash` before
       verification; under Dummy PoW a zero-root block commits with a new hash.
     """
+    # 1. 构造候选叔块和空根区块，验证提交时按区块内容重算三根。
     lifecycle_env.ensure_phase1()
     assert lifecycle_env.phase == 1, "Must run at tip=7 before crossing Epoch 0->1"
     client = lifecycle_env.client
@@ -1968,6 +2036,7 @@ def test_l0_phase1_into_view_epoch_boundary_and_econ_delay(
     )
     client.submit_block("0x0", lifecycle_env.epoch0_uncle_block)
 
+    # 2. 跨越高度 9 和 10，核对链尖部署哈希、纪元切换与经济状态延迟。
     blk9_num, _ = lifecycle_env.mine_linear()
     assert blk9_num == 9
     snap9 = lifecycle_env.asserter.capture()
@@ -1980,6 +2049,7 @@ def test_l0_phase1_into_view_epoch_boundary_and_econ_delay(
         10,
     )
     assert snap9.deployments_info["epoch"] == "0x0"
+    assert snap9.deployments_info["hash"] == snap9.tip_header["hash"]
     assert client.get_block_template()["uncles"] == []
 
     blk10_num, _ = lifecycle_env.mine_linear()
@@ -2104,6 +2174,11 @@ def _assert_proposed_window_tx_and_doublespend_rejections(
     )
 
 
+# TEST-MAP: CMM-IN-12
+# TEST-MAP: CMM-IN-13
+# TEST-MAP: CMM-IN-14
+# TEST-MAP: CMM-IN-15
+# TEST-MAP: CMM-IN-16
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids(
     "CMM-IN-12",
@@ -2419,6 +2494,12 @@ def _assert_two_phase_commit_lifecycle(env: LifecycleEnv) -> None:
     _wait_template_empty(client)
 
 
+# TEST-MAP: CMM-OUT-02
+# TEST-MAP: CMM-OUT-03
+# TEST-MAP: CMM-OUT-04
+# TEST-MAP: CMM-OUT-15
+# TEST-MAP: CMM-OUT-16
+# TEST-MAP: CMM-ST-08
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-02")
 @pytest.mark.atomic_ids(
@@ -2595,6 +2676,12 @@ def _commit_and_assert_dao_phase1(env: LifecycleEnv) -> None:
     )
 
 
+# TEST-MAP: CPD-OUT-19
+# TEST-MAP: CPD-OUT-20
+# TEST-MAP: CPD-OUT-21
+# TEST-MAP: CPD-OUT-22
+# TEST-MAP: CPD-OUT-23
+# TEST-MAP: CPD-OUT-25
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-CH-14")
 @pytest.mark.atomic_ids(
@@ -2654,6 +2741,14 @@ def _assert_median_window_oracle(client: RPCClient, ts_map: Dict[int, int]) -> N
         )
 
 
+# TEST-MAP: CES-OUT-04
+# TEST-MAP: CES-OUT-06
+# TEST-MAP: CES-OUT-14
+# TEST-MAP: CES-OUT-15
+# TEST-MAP: CBH-OUT-12
+# TEST-MAP: CBH-OUT-13
+# TEST-MAP: CES-ST-08
+# TEST-MAP: CPD-OUT-17
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-CH-14")
 @pytest.mark.atomic_ids(
@@ -2664,16 +2759,19 @@ def _assert_median_window_oracle(client: RPCClient, ts_map: Dict[int, int]) -> N
     "CBH-OUT-12",
     "CBH-OUT-13",
     "CES-ST-08",
+    "CPD-OUT-17",
 )
 def test_l0_phase3_median_window_epochs_and_reconciler(
     lifecycle_env: LifecycleEnv,
 ) -> None:
-    """Verify <37 & >=37 median sliding window, Epoch 0..3+ continuity & reconcile.
+    """1. 推进至高度 39，按区块时间序列重算中位数。
+    2. 核对各纪元与历史快照，确认创世块仍无经济状态。
 
     Locks upstream behavior:
     - `FIND-CH-14` (`traits/src/header_provider.rs:47-49`): even-length median
       windows pick `T[k >> 1]` (strict upper middle, never the average).
     """
+    # 1. 推进至高度 39，按区块时间序列重算中位数。
     lifecycle_env.ensure_phase2_epoch1_and_delay()
     client = lifecycle_env.client
     asserter = lifecycle_env.asserter
@@ -2682,8 +2780,10 @@ def test_l0_phase3_median_window_epochs_and_reconciler(
 
     _assert_median_window_oracle(client, lifecycle_env.timestamps)
 
+    # 2. 核对各纪元与历史快照，确认创世块仍无经济状态。
     cur_num = int(assert_epoch_view_schema(client.get_current_epoch())["number"], 16)
     assert cur_num >= 3
+    assert client.get_block_economic_state(lifecycle_env.genesis_hash) is None
     gen_tgt = client.get_header(lifecycle_env.genesis_hash, "0x1")["compact_target"]
     for ep_i in range(0, cur_num + 1):
         ep_v = assert_epoch_view_schema(client.get_epoch_by_number(hex(ep_i)))
@@ -2861,6 +2961,10 @@ def _assert_dao_phase2_and_dao_field_interest(env: LifecycleEnv) -> None:
     )
 
 
+# TEST-MAP: CMM-OUT-12
+# TEST-MAP: CMM-OUT-13
+# TEST-MAP: CMM-OUT-14
+# TEST-MAP: CPD-OUT-24
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids(
     "CMM-OUT-12",
@@ -2986,6 +3090,9 @@ def _assert_aux_post_restart_checks(r_client: RPCClient, gen_hash: str) -> None:
     _assert_aux_single_node_reorg(r_client, nv_hash, nv_num)
 
 
+# TEST-MAP: CES-OUT-16
+# TEST-MAP: CES-OUT-21
+# TEST-MAP: CBH-ST-11
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-CH-13")
 @pytest.mark.atomic_ids(
@@ -3124,12 +3231,16 @@ def _assert_eaglesong_tampered_roots_into_view(client: RPCClient, prop_id: str) 
     _assert_into_view_rewrote_only_three_roots(accepted_blk, accepted_hash, onchain_blk)
 
 
+# TEST-MAP: CMM-IN-12
+# TEST-MAP: CMM-IN-17
+@pytest.mark.atomic_ids("CMM-IN-12", "CMM-IN-17")
 @pytest.mark.l0_smoke
 @pytest.mark.known_ckb_bug("FIND-CH-08")
 def test_l0_aux_eaglesong_pow_and_into_view_sentinel(
     chain_custom_node_factory: Callable[..., CkbNode],
 ) -> None:
-    """Verify Eaglesong `Pow(InvalidNonce)` (`CMM-IN-12(a)`) & `into_view()` (`CMM-IN-17(b)`).
+    """1. 在独立 Eaglesong 链上用正确三根与错误 nonce 验证拒收。
+    2. 改写三根，分别验证无效 nonce 被拒、有效 nonce 按重算的头上链。
 
     Locks upstream behavior:
     - `FIND-CH-08` (`rpc/src/module/miner.rs:260-262`): even with all 3 roots
@@ -3137,6 +3248,7 @@ def test_l0_aux_eaglesong_pow_and_into_view_sentinel(
       rejecting invalid nonces with `-3 Pow` and accepting valid nonces on-chain
       with the 3 recomputed roots.
     """
+    # 1. CMM-IN-12(a)：正确三根，锁定 Pow(InvalidNonce)。
     node = chain_custom_node_factory(
         CustomNodeSpec(
             name="chain_v2_eaglesong",
@@ -3163,6 +3275,8 @@ def test_l0_aux_eaglesong_pow_and_into_view_sentinel(
     client = node.getClient()
     prop_id = "0x112233445566778899aa"
     _assert_eaglesong_clean_pow_reject(client, prop_id)
+
+    # 2. CMM-IN-17(b)：头根覆写与 nonce 判定分别对账。
     _assert_eaglesong_tampered_roots_into_view(client, prop_id)
 
 
@@ -3208,6 +3322,7 @@ def _submit_and_verify_ws_tip(
         ws_conn.close()
 
 
+# TEST-MAP: CMM-OUT-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CMM-OUT-06")
 def test_l1_submit_block_broadcast_and_side_effects(
@@ -3290,12 +3405,19 @@ def _assert_concurrent_generate_block(node_a: CkbNode) -> None:
     )
 
 
+# TEST-MAP: CMM-OUT-10
+# TEST-MAP: CMM-OUT-11
+# TEST-MAP: CES-OUT-22
 @pytest.mark.l1_core
-@pytest.mark.atomic_ids("CMM-OUT-10", "CMM-OUT-11")
+@pytest.mark.atomic_ids("CMM-OUT-10", "CMM-OUT-11", "CES-OUT-22")
 def test_l1_generate_block_broadcast_and_concurrent_dedup(
     chain_dual_nodes: Callable[..., Tuple[CkbNode, CkbNode]],
 ) -> None:
-    """Verify `generate_block` tx packing/RelayV3 sync & 8-thread concurrent dedup."""
+    """1. 互联双节点，拆分输入并同步已确认的交易。
+    2. 出块跨过提案窗口，核对交易状态、对端链尖和两端空警报。
+    3. 并发请求出块，检查去重效果。
+    """
+    # 1. 互联双节点，拆分输入并同步已确认的交易。
     node_a, node_b = chain_dual_nodes(
         CustomNodeSpec(
             name="chain_v2_l1_gen",
@@ -3329,6 +3451,7 @@ def test_l1_generate_block_broadcast_and_concurrent_dedup(
     _generate_blocks_synced(client_a, 1)
     _wait_node_synced(client_a, client_b)
 
+    # 2. 出块跨过提案窗口，核对交易状态、对端链尖和两端空警报。
     tx1_h = client_a.send_transaction(
         _make_simple_tx(make_output_cell_input(split_tx, 0), 5_000, secp_dep),
         "passthrough",
@@ -3356,11 +3479,15 @@ def test_l1_generate_block_broadcast_and_concurrent_dedup(
     assert client_a.get_pool_tx_detail_info(tx2_h)["entry_status"] == "gap"
     ChainAsserter(client_a).assert_inv_chain_02_cycles_and_dao(blk_h)
     _wait_node_synced(client_a, client_b)
+    assert client_a.get_blockchain_info()["alerts"] == []
+    assert client_b.get_blockchain_info()["alerts"] == []
     assert client_b.get_tip_header("0x1")["hash"] == blk_h
 
+    # 3. 并发请求出块，检查去重效果。
     _assert_concurrent_generate_block(node_a)
 
 
+# TEST-MAP: CMM-ST-07
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CMM-ST-07")
 def test_l1_generate_epochs_timestamp_drift_peer_sync(

@@ -629,6 +629,7 @@ class TestConfigGroupARbfDisabled:
         assert tx_ds.tx_hash in raw_verbose["conflicted"]
         assert_pool_snapshot_consistent(client)
 
+    # TEST-MAP: GT-CFG-04
     @pytest.mark.l1_core
     @pytest.mark.atomic_ids("GT-CFG-04")
     def test_rbf_disabled_equal_and_less_than_min_fee_rate(
@@ -640,6 +641,9 @@ class TestConfigGroupARbfDisabled:
         self._verify_rbf_disabled_get_tx(rbf_disabled_env, eq_params)
         self._verify_rbf_disabled_get_tx(rbf_disabled_env, lt_params)
 
+    # TEST-MAP: TPQ-CFG-04
+    # TEST-MAP: STX-CFG-07
+    # TEST-MAP: TPO-CFG-07
     @pytest.mark.l2_full
     @pytest.mark.atomic_ids("TPQ-CFG-04", "STX-CFG-07", "TPO-CFG-07")
     def test_rbf_disabled_info_echo_conflicted_and_preflight_divergence(
@@ -667,6 +671,7 @@ class TestConfigGroupARbfDisabled:
 class TestConfigGroupAVerifyCyclesAndQueue:
     """`min_fee_rate=0`, `max_tx_verify_cycles`, `max_tx_verify_workers=1`, VerifyQueue."""
 
+    # TEST-MAP: GT-CFG-11
     @pytest.mark.l1_core
     @pytest.mark.atomic_ids("GT-CFG-11")
     def test_async_exceeded_maximum_cycles_rejected(
@@ -697,6 +702,8 @@ class TestConfigGroupAVerifyCyclesAndQueue:
             tx_over.tx_hash, expect_recorded=True, expect_type="Verification"
         )
 
+    # TEST-MAP: STX-CFG-06
+    # TEST-MAP: TPO-CFG-09
     @pytest.mark.l2_full
     @pytest.mark.atomic_ids("STX-CFG-06", "TPO-CFG-09")
     def test_zero_fee_rate_and_single_worker_local_cycles_bypass(
@@ -771,13 +778,19 @@ class TestConfigGroupAVerifyCyclesAndQueue:
             ]
             == "unknown"
         )
-        vq_before_rem = int(client.tx_pool_info()["verify_queue_size"], 16)
+        before = client.tx_pool_info()
+        vq_before_rem = int(before["verify_queue_size"], 16)
         assert vq_before_rem >= 2
         assert (
             assert_jsonrpc_result(client.call_full("remove_transaction", [queued_hash]))
             is True
         )
-        assert 1 <= int(client.tx_pool_info()["verify_queue_size"], 16) < vq_before_rem
+        # A verifier can admit another queued transaction between the two samples.
+        after = client.tx_pool_info()
+        remaining = int(after["verify_queue_size"], 16)
+        admitted = int(after["pending"], 16) - int(before["pending"], 16)
+        assert 1 <= remaining < vq_before_rem
+        assert remaining + admitted == vq_before_rem - 1
         assert (
             assert_jsonrpc_result(client.call_full("remove_transaction", [queued_hash]))
             is False
@@ -787,12 +800,53 @@ class TestConfigGroupAVerifyCyclesAndQueue:
             == "unknown"
         )
 
+    @staticmethod
+    def _assert_queued_duplicate_priority(client: Any, bundle: TxBundle) -> None:
+        """Size rejection precedes duplicate detection for identical raw hashes."""
+        queued = bundle.tx_dict
+        probe = {**queued, "witnesses": ["0x"]}
+        pad = 512_001 - serialized_size_in_block(probe)
+        oversized = {**probe, "witnesses": ["0x" + "ab" * pad]}
+        assert serialized_size_in_block(oversized) == 512_001
+        assert calc_tx_hash(oversized) == bundle.tx_hash
+        for method in ("test_tx_pool_accept", "send_test_transaction"):
+            assert_jsonrpc_error(
+                client.call_full(method, [oversized, "passthrough"]), -1110
+            )
+        for method in ("test_tx_pool_accept", "send_transaction"):
+            assert_jsonrpc_error(
+                client.call_full(method, [queued, "passthrough"]), -1107
+            )
+            assert (
+                client.get_transaction(bundle.tx_hash)["tx_status"]["status"]
+                == "unknown"
+            )
+
+    # TEST-MAP: TPQ-OUT-15
+    # TEST-MAP: TPQ-CFG-09
+    # TEST-MAP: TPO-OUT-18
+    # TEST-MAP: TPO-OUT-21
+    # TEST-MAP: TPO-IN-21
+    # TEST-MAP: STX-OUT-08
+    # TEST-MAP: TPO-OUT-04
     @pytest.mark.l2_full
-    @pytest.mark.atomic_ids("TPQ-OUT-15", "TPQ-CFG-09", "TPO-OUT-18", "TPO-OUT-21")
+    @pytest.mark.atomic_ids(
+        "TPO-OUT-04",
+        "TPQ-OUT-15",
+        "TPQ-CFG-09",
+        "TPO-OUT-18",
+        "TPO-OUT-21",
+        "TPO-IN-21",
+        "STX-OUT-08",
+    )
     def test_verify_queue_size_observation_and_clear(
         self, verify_cycles_env: ConfigNodeSession
     ) -> None:
-        """TPQ-OUT-15/CFG-09 & TPO-OUT-18/21: non-empty verify_queue clear & remove."""
+        """1. 先放入普通交易，再批量发送高开销交易并确认验证队列积压。
+        2. 对同哈希的超限与原始交易分别验证大小和查重错误，再清池并移除队列项。
+        3. 清空验证队列并等待屏障交易，核对最终状态。
+        """
+        # 1. 先放入普通交易，再批量发送高开销交易并确认验证队列积压。
         client = verify_cycles_env.client
         client.clear_tx_pool()
         client.clear_tx_verify_queue()
@@ -842,11 +896,17 @@ class TestConfigGroupAVerifyCyclesAndQueue:
             <= len(burst_txs) + 1
         )
 
+        # TPO-IN-21 / STX-OUT-08：在移除前验证队列中的同哈希交易。
+
+        # 2. 对同哈希的超限与原始交易分别验证大小和查重错误，再清池并移除队列项。
+        self._assert_queued_duplicate_priority(client, burst_txs[-2])
+
         queued_hash, tail_hash = burst_txs[-2].tx_hash, burst_txs[-1].tx_hash
         self._verify_clear_and_remove_verify_queue(
             client, tx_in_pool.tx_hash, queued_hash, tail_hash
         )
 
+        # 3. 清空验证队列并等待屏障交易，核对最终状态。
         assert (
             assert_jsonrpc_result(client.call_full("clear_tx_verify_queue", [])) is None
         )
@@ -892,6 +952,7 @@ class TestConfigGroupAVerifyCyclesAndQueue:
 class TestConfigGroupBHighFeeAndRbf:
     """Custom high `min_fee_rate=5_000` and `min_rbf_rate=8_000` boundaries."""
 
+    # TEST-MAP: GT-CFG-06
     @pytest.mark.l1_core
     @pytest.mark.atomic_ids("GT-CFG-06")
     def test_high_min_fee_rate_low_fee_rejected_recorded(
@@ -915,6 +976,7 @@ class TestConfigGroupBHighFeeAndRbf:
             tx_low.tx_hash, expect_recorded=True, expect_type="LowFeeRate"
         )
 
+    # TEST-MAP: GT-CFG-05
     @pytest.mark.l1_core
     @pytest.mark.atomic_ids("GT-CFG-05")
     def test_high_min_rbf_rate_exact_formula_and_replacement(
@@ -983,6 +1045,10 @@ class TestConfigGroupBHighFeeAndRbf:
             ),
         )
 
+    # TEST-MAP: STX-CFG-06
+    # TEST-MAP: STX-CFG-07
+    # TEST-MAP: TPQ-CFG-05
+    # TEST-MAP: TPO-CFG-07
     @pytest.mark.l2_full
     @pytest.mark.atomic_ids("STX-CFG-06", "STX-CFG-07", "TPQ-CFG-05", "TPO-CFG-07")
     def test_high_fee_and_rbf_queries_preflight_async_and_estimate(
@@ -1232,6 +1298,15 @@ class TestConfigGroupCFullPoolShrinkAndExpiry:
             == "proposed"
         )
 
+    # TEST-MAP: GT-CFG-07
+    # TEST-MAP: STX-OUT-07
+    # TEST-MAP: STX-SC-06
+    # TEST-MAP: STX-CFG-08
+    # TEST-MAP: TPQ-CFG-06
+    # TEST-MAP: TPQ-ST-08
+    # TEST-MAP: TPO-OUT-06
+    # TEST-MAP: TPO-CFG-08
+    # TEST-MAP: STX-OUT-17
     @pytest.mark.l2_full
     @pytest.mark.atomic_ids(
         "GT-CFG-07",
@@ -1242,6 +1317,7 @@ class TestConfigGroupCFullPoolShrinkAndExpiry:
         "TPQ-ST-08",
         "TPO-OUT-06",
         "TPO-CFG-08",
+        "STX-OUT-17",
     )
     def test_full_pool_eviction_priority_and_preflight_divergence(
         self, full_pool_and_expiry_env: ConfigNodeSession
@@ -1290,6 +1366,10 @@ class TestConfigGroupCFullPoolShrinkAndExpiry:
         assert client.remove_transaction(tx_gap.tx_hash) is True
         self._verify_gap_and_proposed_eviction(env, tx_prop)
 
+    # TEST-MAP: GT-CFG-08
+    # TEST-MAP: GT-CFG-10
+    # TEST-MAP: TPQ-CFG-07
+    # TEST-MAP: TPQ-ST-08
     @pytest.mark.l2_full
     @pytest.mark.atomic_ids("GT-CFG-08", "GT-CFG-10", "TPQ-CFG-07", "TPQ-ST-08")
     def test_custom_recent_reject_restart_and_expiry_hours_zero(
@@ -1365,6 +1445,7 @@ class TestConfigGroupCFullPoolShrinkAndExpiry:
         assert not post_snap.raw_ids["pending"]
         assert not post_snap.raw_ids["proposed"]
 
+    # TEST-MAP: GT-CFG-09
     @pytest.mark.l2_full
     @pytest.mark.atomic_ids("GT-CFG-09")
     def test_recent_reject_five_shard_shrink(
@@ -1443,6 +1524,8 @@ class TestConfigGroupCFullPoolShrinkAndExpiry:
 class TestConfigGroupDRecentRejectDegradation:
     """`recent_reject = ""` adjust trap, regular-file degradation, sync cycles bypass."""
 
+    # TEST-MAP: GT-CFG-10
+    # TEST-MAP: STX-CFG-10
     @pytest.mark.l2_full
     @pytest.mark.atomic_ids("GT-CFG-10", "STX-CFG-10")
     def test_recent_reject_empty_string_trap_and_sync_cycles_bypass(
@@ -1478,6 +1561,8 @@ class TestConfigGroupDRecentRejectDegradation:
         default_rr = Path(env.node.ckb_dir) / "data" / "tx_pool" / "recent_reject"
         assert default_rr.is_dir(), f"Default recent_reject dir missing: {default_rr}"
 
+    # TEST-MAP: GT-CFG-10
+    # TEST-MAP: STX-CFG-10
     @pytest.mark.l2_full
     @pytest.mark.atomic_ids("GT-CFG-10", "STX-CFG-10")
     def test_recent_reject_regular_file_degradation(

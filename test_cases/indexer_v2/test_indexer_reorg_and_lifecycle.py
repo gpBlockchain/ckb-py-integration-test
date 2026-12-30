@@ -1104,6 +1104,8 @@ def _sigkill_under_active_mining(node: CkbNode) -> None:
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-OUT-02
+# TEST-MAP: IDX-OUT-32
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-OUT-02", "IDX-OUT-32")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -1202,6 +1204,7 @@ def _commit_tx_synced_per_block(
     return tx_hash, int(status["block_number"], 16), int(status["tx_index"], 16)
 
 
+# TEST-MAP: IDX-ST-01
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-01")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -1278,6 +1281,7 @@ def test_sync_catchup_and_realtime_watch_new_block(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-ST-02
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-02")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -1380,6 +1384,7 @@ def test_dual_node_controlled_reorg_full_rollback_and_shared_type(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-ST-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-03")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -1441,6 +1446,7 @@ def test_filtered_blocks_single_consecutive_and_mixed_rollback(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-ST-04
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-IDX-09")
 @pytest.mark.atomic_ids("IDX-ST-04")
@@ -1594,6 +1600,7 @@ def _assert_stale_cursors_canonical(
             assert entry["tx_hash"] != setup.old_tx_hash
 
 
+# TEST-MAP: IDX-ST-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-06")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -1653,6 +1660,7 @@ def test_mid_pagination_reorg_old_cursor_returns_only_canonical_cells(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-ST-07
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-07")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -1713,6 +1721,7 @@ def test_graceful_sigterm_restart_preserves_reorg_state_and_incremental_sync(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-ST-08
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-ST-08")
 @pytest.mark.parametrize("backend", _BACKENDS)
@@ -1763,6 +1772,7 @@ def test_sigkill_crash_recovery_consistency(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: IDX-ST-09
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-ST-09")
 @pytest.mark.parametrize("backend", _BACKENDS)

@@ -83,6 +83,7 @@ V2_LINT_TARGETS=(
   "framework/helper/tx_pool_builder.py"
   "framework/helper/indexer_builder.py"
   "scripts/check_test_design_matrix.py"
+  "scripts/check_atomic_cases.py"
 )
 
 LEGACY_DECOUPLED_FILES=(
@@ -194,6 +195,7 @@ run_pylint() {
 
 cmd_matrix() {
   run_timed "matrix" run_python scripts/check_test_design_matrix.py --strict --require-full-coverage || return $?
+  run_timed "atomic cases" run_python -m pytest -o addopts= --collect-only -qq -p scripts.check_atomic_cases "${V2_DOMAINS[@]}" || return $?
 }
 
 cmd_lint() {

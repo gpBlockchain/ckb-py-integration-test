@@ -1049,6 +1049,7 @@ def _assert_econ_state_for_full_block(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: CBH-SC-01
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CBH-SC-01")
 def test_empty_blocks_scale_lower_bound(scale_env: ChainScaleEnv) -> None:
@@ -1159,6 +1160,9 @@ def _verify_512kb_witness_in_multi_tx_block(scale_env: ChainScaleEnv) -> None:
     )
 
 
+# TEST-MAP: CBH-SC-02
+# TEST-MAP: CPD-SC-02
+# TEST-MAP: CPD-SC-03
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-CH-09")
 @pytest.mark.atomic_ids("CBH-SC-02", "CPD-SC-02", "CPD-SC-03")
@@ -1209,6 +1213,7 @@ def test_512kb_and_550kb_witness_and_data_live_cells_and_proofs(
     )
 
 
+# TEST-MAP: CBH-SC-05
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CBH-SC-05")
 def test_550kb_side_chain_fork_block(scale_env: ChainScaleEnv) -> None:
@@ -1292,6 +1297,7 @@ def _verify_isolated_no_verify_597001(
     assert bwc["cycles"] is None
 
 
+# TEST-MAP: CMM-SC-01
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CMM-SC-01")
 def test_597000_vs_597001_block_bytes_boundary(
@@ -1534,6 +1540,9 @@ def _verify_1500_1501_block_and_uncle_proposals(scale_env: ChainScaleEnv) -> Non
     )
 
 
+# TEST-MAP: CPD-SC-04
+# TEST-MAP: CBH-SC-04
+# TEST-MAP: CMM-SC-04
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-CH-11")
 @pytest.mark.atomic_ids("CPD-SC-04", "CBH-SC-04", "CMM-SC-04")
@@ -1650,6 +1659,11 @@ def _verify_ces_sc01_zero_pollution(scale_env: ChainScaleEnv) -> None:
     )
 
 
+# TEST-MAP: CBH-SC-03
+# TEST-MAP: CPD-SC-01
+# TEST-MAP: CPD-SC-05
+# TEST-MAP: CES-SC-01
+# TEST-MAP: CMM-SC-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CBH-SC-03", "CPD-SC-01", "CPD-SC-05", "CES-SC-01", "CMM-SC-03")
 def test_near_thousand_tx_full_block_merkle_economic_and_ces_alignment(
@@ -1782,6 +1796,7 @@ def _verify_rfc0044_extension_boundaries(client: RPCClient) -> None:
         assert client.get_block(blk_h, "0x2", False)["extension"] == ext_val
 
 
+# TEST-MAP: CMM-SC-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CMM-SC-06")
 def test_cellbase_witness_args_and_extension_boundaries(
@@ -1942,6 +1957,10 @@ def _verify_cmm_sc07_full_block_transports(scale_env: ChainScaleEnv) -> None:
     _assert_oversized_http_and_tcp_rejected(client, tcp_port, cmm_over, "CMM-SC-07")
 
 
+# TEST-MAP: CBH-SC-06
+# TEST-MAP: CPD-SC-06
+# TEST-MAP: CES-SC-04
+# TEST-MAP: CMM-SC-07
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CBH-SC-06", "CPD-SC-06", "CES-SC-04", "CMM-SC-07")
 def test_2mib_request_limit_vs_5mib_response_asymmetry(
@@ -1996,6 +2015,7 @@ def _verify_550kb_reorg_readd(
         ), f"Expected in-pool after reorg: {status}"
 
 
+# TEST-MAP: CMM-SC-02
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CMM-SC-02")
 def test_550kb_gap_txs_reorg_readd_to_pool(
@@ -2054,6 +2074,7 @@ def test_550kb_gap_txs_reorg_readd_to_pool(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: CES-SC-02
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CES-SC-02")
 def test_high_epoch_64_halvings_depth(
@@ -2113,6 +2134,7 @@ def test_high_epoch_64_halvings_depth(
     assert int(econ["issuance"]["primary"], 16) == 0
 
 
+# TEST-MAP: CES-SC-03
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CES-SC-03")
 def test_max_epoch_length_1800_and_37_block_median_window(
@@ -2292,6 +2314,7 @@ def _submit_3_heavy_cycle_txs(
     return heavy_txs, heavy_cycles
 
 
+# TEST-MAP: CMM-SC-05
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CMM-SC-05")
 def test_max_block_cycles_3_5b_template_and_submit_limit(
@@ -2398,6 +2421,7 @@ def _assert_post_truncate_tx_works(client: RPCClient) -> None:
     )
 
 
+# TEST-MAP: CMM-SC-08
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CMM-SC-08")
 def test_multi_epoch_generate_and_large_span_truncate(

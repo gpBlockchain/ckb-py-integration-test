@@ -535,6 +535,7 @@ def fixture_port_modes_env(request: pytest.FixtureRequest) -> Iterator[_PortMode
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-CFG-01
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-CFG-01")
 @pytest.mark.known_ckb_bug("FIND-SUB-01")
@@ -588,6 +589,7 @@ def test_sub_cfg_01_disabled_subscription_module_returns_32601(
             )
 
 
+# TEST-MAP: SUB-CFG-02
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-CFG-02")
 def test_sub_cfg_02_ws_listen_address_default_none_vs_enabled(
@@ -619,6 +621,7 @@ def test_sub_cfg_02_ws_listen_address_default_none_vs_enabled(
         _assert_subscribe_unsubscribe_basic(ws_only, ws_client)
 
 
+# TEST-MAP: SUB-CFG-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-CFG-03")
 def test_sub_cfg_03_tcp_listen_address_default_none_vs_enabled(
@@ -641,6 +644,7 @@ def test_sub_cfg_03_tcp_listen_address_default_none_vs_enabled(
         _assert_subscribe_unsubscribe_basic(tcp_only, tcp_client)
 
 
+# TEST-MAP: SUB-CFG-04
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-CFG-04")
 def test_sub_cfg_04_single_channel_and_dual_channel_all_six_topics(
@@ -666,6 +670,7 @@ def test_sub_cfg_04_single_channel_and_dual_channel_all_six_topics(
         _assert_all_six_topics_live(dual, tcp_client)
 
 
+# TEST-MAP: SUB-CFG-05
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-CFG-05")
 @pytest.mark.known_ckb_bug("FIND-SUB-04")
@@ -736,6 +741,7 @@ def test_sub_cfg_05_ws_tcp_port_conflict_silent_degradation(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-CFG-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-CFG-06")
 def test_sub_cfg_06_enable_deprecated_rpc_does_not_affect_subscription(
@@ -765,6 +771,8 @@ def test_sub_cfg_06_enable_deprecated_rpc_does_not_affect_subscription(
         _assert_subscribe_unsubscribe_basic(dep_node, tcp_client)
 
 
+# TEST-MAP: SUB-CFG-07
+# TEST-MAP: SUB-ST-12
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-CFG-07", "SUB-ST-12")
 @pytest.mark.known_ckb_bug("FIND-SUB-07")
@@ -827,6 +835,7 @@ def test_sub_cfg_07_and_st_12_rpc_batch_limit_vs_ws_tcp_bypass(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-CFG-08
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-CFG-08")
 def test_sub_cfg_08_notify_tx_timeout_bounds_and_tx_topics(
@@ -860,6 +869,7 @@ def test_sub_cfg_08_notify_tx_timeout_bounds_and_tx_topics(
         _assert_tx_lifecycle_pushes(node_5000, ws_client, tcp_client)
 
 
+# TEST-MAP: SUB-CFG-09
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-CFG-09")
 def test_sub_cfg_09_notify_block_script_and_script_timeout(
@@ -933,11 +943,16 @@ def test_sub_cfg_09_notify_block_script_and_script_timeout(
     )
 
 
+# TEST-MAP: TPQ-CFG-01
+@pytest.mark.atomic_ids("TPQ-CFG-01")
 @pytest.mark.l1_core
 def test_sub_rpc_client_generate_block_without_pool_module(
     sub_custom_node_factory: Callable[..., SubNodeHandle],
 ) -> None:
-    """Regression (Major 1): `_SubRpcClient.generate_block` succeeds when `Pool` is disabled."""
+    """1. 禁用交易池模块，保留出块所需模块。
+    2. 对合法和错误参数均验证模块禁用优先，确认仍可正常出块。
+    """
+    # 1. 禁用交易池模块，保留出块所需模块。
     no_pool_modules = tuple(mod for mod in DEFAULT_SUB_MODULES if mod != "Pool")
     node = sub_custom_node_factory(
         name="sub_no_pool_gen_block",
@@ -947,7 +962,13 @@ def test_sub_rpc_client_generate_block_without_pool_module(
         enable_tcp=False,
         wait_indexer=False,
     )
-    assert_jsonrpc_error(node.client.call_full("tx_pool_info", []), -4)
+
+    # 2. 对合法和错误参数均验证模块禁用优先，确认仍可正常出块。
+    for params in ([], [1]):
+        err = assert_jsonrpc_error(
+            node.client.call_full("tx_pool_info", params), -4, "module `Pool`"
+        )
+        assert "rpc.modules" in err["message"]
     blk_hash = node.client.generate_block()
     assert node.client.get_tip_header()["hash"] == blk_hash
 
@@ -957,6 +978,7 @@ def test_sub_rpc_client_generate_block_without_pool_module(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-CFG-10
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("SUB-CFG-10")
 def test_sub_cfg_10_logger_filter_and_ckb_log_env_precedence(
@@ -1007,6 +1029,7 @@ def test_sub_cfg_10_logger_filter_and_ckb_log_env_precedence(
             assert allowed, f"Log leaked past 'error,ckb_chain=info': {entry!r}"
 
 
+# TEST-MAP: SUB-CFG-11
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("SUB-CFG-11")
 def test_sub_cfg_11_logger_output_switches_and_static_extra_logger_isolation(
@@ -1067,6 +1090,7 @@ def test_sub_cfg_11_logger_output_switches_and_static_extra_logger_isolation(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: SUB-CFG-12
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("SUB-CFG-12")
 @pytest.mark.known_ckb_bug("FIND-SUB-08")
@@ -1165,6 +1189,7 @@ def test_sub_cfg_12_no_block_assembler_silences_proposed_transaction(
         _assert_non_mining_rbf_and_topics(node_b, ws_b, b_ws_subs, dev_ctx)
 
 
+# TEST-MAP: SUB-ST-11
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("SUB-ST-11")
 @pytest.mark.known_ckb_bug("FIND-SUB-07")

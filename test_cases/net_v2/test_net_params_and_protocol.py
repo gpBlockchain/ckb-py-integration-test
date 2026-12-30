@@ -159,6 +159,7 @@ def fixture_aux_peer_node(
 # ===========================================================================
 
 
+# TEST-MAP: NET-IN-01
 @pytest.mark.atomic_ids("NET-IN-01")
 @pytest.mark.parametrize("method", ALL_NET_METHODS)
 def test_net_in_01_protocol_framing_and_http_get(
@@ -183,6 +184,7 @@ def test_net_in_01_protocol_framing_and_http_get(
     ), f"{method}: expected HTTP 405 for GET, got {get_resp.status_code}"
 
 
+# TEST-MAP: NET-IN-02
 @pytest.mark.atomic_ids("NET-IN-02")
 @pytest.mark.parametrize("method", ZERO_PARAM_NET_METHODS)
 def test_net_in_02_zero_param_methods_valid_and_invalid(
@@ -205,6 +207,7 @@ def test_net_in_02_zero_param_methods_valid_and_invalid(
         assert_jsonrpc_error(resp, -32602, "No parameters were expected")
 
 
+# TEST-MAP: NET-IN-03
 @pytest.mark.atomic_ids("NET-IN-03")
 @pytest.mark.parametrize(
     "case_id,method,bad_params,expected_msg",
@@ -252,6 +255,22 @@ def test_net_in_02_zero_param_methods_valid_and_invalid(
             "Invalid params",
         ),
     ],
+    ids=[
+        "set_ban_empty",
+        "set_ban_omit",
+        "set_ban_missing_cmd",
+        "set_ban_map",
+        "active_empty",
+        "active_omit",
+        "active_map",
+        "add_node_empty",
+        "add_node_omit",
+        "add_node_missing_addr",
+        "add_node_map",
+        "remove_node_empty",
+        "remove_node_omit",
+        "remove_node_map",
+    ],
 )
 def test_net_in_03_missing_required_and_params_map(
     net_client: RPCClient,
@@ -266,6 +285,7 @@ def test_net_in_03_missing_required_and_params_map(
     assert case_id
 
 
+# TEST-MAP: NET-IN-04
 @pytest.mark.atomic_ids("NET-IN-04")
 def test_net_in_04_extra_positional_args_asymmetry(net_client: RPCClient) -> None:
     """NET-IN-04: set_ban ignores 6th+ positional args; other 3 methods reject extras."""
@@ -308,6 +328,7 @@ def test_net_in_04_extra_positional_args_asymmetry(net_client: RPCClient) -> Non
 # ===========================================================================
 
 
+# TEST-MAP: NET-IN-05
 @pytest.mark.atomic_ids("NET-IN-05")
 @pytest.mark.parametrize(
     "case_id,address,expected_stored",
@@ -319,6 +340,15 @@ def test_net_in_04_extra_positional_args_asymmetry(net_client: RPCClient) -> Non
         ("ipv4_nonzero_host_bits", "192.0.2.5/24", "192.0.2.0/24"),
         ("ipv4_loopback", "127.0.0.1", "127.0.0.1/32"),
         ("ipv4_wide_slash1", "0.0.0.0/1", "0.0.0.0/1"),
+    ],
+    ids=[
+        "ipv4_bare",
+        "ipv4_slash32",
+        "ipv4_slash24",
+        "ipv4_slash8",
+        "ipv4_nonzero_host_bits",
+        "ipv4_loopback",
+        "ipv4_wide_slash1",
     ],
 )
 def test_net_in_05_set_ban_valid_ipv4_and_cidr(
@@ -342,6 +372,7 @@ def test_net_in_05_set_ban_valid_ipv4_and_cidr(
     assert net_client.get_banned_addresses() == []
 
 
+# TEST-MAP: NET-IN-06
 @pytest.mark.atomic_ids("NET-IN-06")
 @pytest.mark.parametrize(
     "case_id,address,expected_stored",
@@ -356,6 +387,14 @@ def test_net_in_05_set_ban_valid_ipv4_and_cidr(
         ("ipv6_loopback", "::1", "::1/128"),
         ("ipv6_v4_mapped", "::ffff:192.0.2.1", "192.0.2.1/32"),
         ("ipv6_unspec_slash64", "::/64", "::/64"),
+    ],
+    ids=[
+        "ipv6_compressed_bare",
+        "ipv6_full_expanded",
+        "ipv6_slash32",
+        "ipv6_loopback",
+        "ipv6_v4_mapped",
+        "ipv6_unspec_slash64",
     ],
 )
 def test_net_in_06_set_ban_valid_ipv6_and_cidr(
@@ -379,6 +418,7 @@ def test_net_in_06_set_ban_valid_ipv6_and_cidr(
     assert net_client.get_banned_addresses() == []
 
 
+# TEST-MAP: NET-IN-07
 @pytest.mark.atomic_ids("NET-IN-07")
 @pytest.mark.parametrize(
     "case_id,bad_address,is_str",
@@ -399,6 +439,23 @@ def test_net_in_06_set_ban_valid_ipv6_and_cidr(
         ("wrong_type_dict", {}, False),
         ("wrong_type_list", [], False),
     ],
+    ids=[
+        "empty_str",
+        "ipv4_with_port",
+        "multiaddr",
+        "hostname_localhost",
+        "hostname_domain",
+        "octet_overflow",
+        "v4_mask_33",
+        "v6_mask_129",
+        "negative_mask",
+        "whitespace_padded",
+        "wrong_type_null",
+        "wrong_type_int",
+        "wrong_type_bool",
+        "wrong_type_dict",
+        "wrong_type_list",
+    ],
 )
 def test_net_in_07_set_ban_invalid_address(
     net_client: RPCClient, case_id: str, bad_address: Any, is_str: bool
@@ -418,6 +475,7 @@ def test_net_in_07_set_ban_invalid_address(
     assert net_client.get_banned_addresses() == before
 
 
+# TEST-MAP: NET-IN-08
 @pytest.mark.atomic_ids("NET-IN-08")
 @pytest.mark.known_ckb_bug("FIND-NET-02")
 def test_net_in_08_set_ban_command_enum_and_find_net_02(
@@ -467,6 +525,7 @@ def test_net_in_08_set_ban_command_enum_and_find_net_02(
     assert net_client.get_banned_addresses() == []
 
 
+# TEST-MAP: NET-IN-09
 @pytest.mark.atomic_ids("NET-IN-09")
 @pytest.mark.known_ckb_bug("FIND-NET-01")
 @pytest.mark.parametrize(
@@ -496,6 +555,7 @@ def test_net_in_09_set_ban_relative_default_24h_equivalence(
     assert_ban_double_add_formula(entry, created_at + DEFAULT_BAN_DURATION_MS)
 
 
+# TEST-MAP: NET-IN-10
 @pytest.mark.atomic_ids("NET-IN-10")
 @pytest.mark.known_ckb_bug("FIND-NET-01")
 def test_net_in_10_set_ban_relative_time_boundaries_and_overflow(
@@ -552,6 +612,7 @@ def test_net_in_10_set_ban_relative_time_boundaries_and_overflow(
     assert net_client.get_banned_addresses() == before
 
 
+# TEST-MAP: NET-IN-11
 @pytest.mark.atomic_ids("NET-IN-11")
 @pytest.mark.known_ckb_bug("FIND-NET-01", "FIND-NET-03")
 def test_net_in_11_set_ban_absolute_time_boundaries(net_client: RPCClient) -> None:
@@ -621,6 +682,7 @@ def test_net_in_11_set_ban_absolute_time_boundaries(net_client: RPCClient) -> No
     assert int(entry_max["ban_until"], 16) == U64_MAX
 
 
+# TEST-MAP: NET-IN-12
 @pytest.mark.atomic_ids("NET-IN-12")
 def test_net_in_12_set_ban_time_uint64_encoding_and_plus_sign(
     net_client: RPCClient,
@@ -652,6 +714,7 @@ def test_net_in_12_set_ban_time_uint64_encoding_and_plus_sign(
         assert int(entry["ban_until"], 16) == int(entry["created_at"], 16) + 1
 
 
+# TEST-MAP: NET-IN-13
 @pytest.mark.atomic_ids("NET-IN-13")
 def test_net_in_13_set_ban_absolute_option_bool_boundaries(
     net_client: RPCClient,
@@ -683,6 +746,7 @@ def test_net_in_13_set_ban_absolute_option_bool_boundaries(
         assert case_id
 
 
+# TEST-MAP: NET-IN-14
 @pytest.mark.atomic_ids("NET-IN-14")
 def test_net_in_14_set_ban_reason_and_delete_trailing_rules(
     net_client: RPCClient,
@@ -742,6 +806,7 @@ def test_net_in_14_set_ban_reason_and_delete_trailing_rules(
     assert "192.0.2.141/32" not in remaining_addrs
 
 
+# TEST-MAP: NET-IN-15
 @pytest.mark.atomic_ids("NET-IN-15")
 def test_net_in_15_set_ban_validation_priority_sentinel(
     net_client: RPCClient,
@@ -784,6 +849,7 @@ def test_net_in_15_set_ban_validation_priority_sentinel(
 # ===========================================================================
 
 
+# TEST-MAP: NET-IN-16
 @pytest.mark.atomic_ids("NET-IN-16")
 def test_net_in_16_set_network_active_bool_and_idempotence(
     net_client: RPCClient,
@@ -810,6 +876,7 @@ def test_net_in_16_set_network_active_bool_and_idempotence(
 # ===========================================================================
 
 
+# TEST-MAP: NET-IN-18
 @pytest.mark.atomic_ids("NET-IN-18")
 @pytest.mark.known_ckb_bug("FIND-NET-06")
 @pytest.mark.parametrize(
@@ -861,6 +928,7 @@ def test_net_in_18_add_node_embedded_p2p_ignores_param0(
         disconnect_pair(net_zero_block_node, aux_peer_node)
 
 
+# TEST-MAP: NET-IN-19
 @pytest.mark.atomic_ids("NET-IN-19")
 def test_net_in_19_add_node_invalid_multiaddr_and_quic_v1(
     net_client: RPCClient,
@@ -896,6 +964,7 @@ def test_net_in_19_add_node_invalid_multiaddr_and_quic_v1(
     assert_local_node_info(net_client.local_node_info())
 
 
+# TEST-MAP: NET-IN-20
 @pytest.mark.atomic_ids("NET-IN-20")
 @pytest.mark.parametrize(
     "case_id,bad_peer_id,is_str",
@@ -911,6 +980,18 @@ def test_net_in_19_add_node_invalid_multiaddr_and_quic_v1(
         ("wrong_type_dict", {}, False),
         ("wrong_type_list", [], False),
     ],
+    ids=[
+        "empty_str",
+        "illegal_base58_chars",
+        "truncated_short",
+        "contains_space",
+        "contains_slash",
+        "wrong_type_null",
+        "wrong_type_int",
+        "wrong_type_bool",
+        "wrong_type_dict",
+        "wrong_type_list",
+    ],
 )
 def test_net_in_20_add_node_invalid_peer_id_without_embedded_p2p(
     net_client: RPCClient, case_id: str, bad_peer_id: Any, is_str: bool
@@ -924,6 +1005,7 @@ def test_net_in_20_add_node_invalid_peer_id_without_embedded_p2p(
     assert case_id
 
 
+# TEST-MAP: NET-IN-21
 @pytest.mark.atomic_ids("NET-IN-21")
 @pytest.mark.known_ckb_bug("FIND-NET-06")
 def test_net_in_21_add_node_self_duplicate_wrong_id_and_unreachable(
@@ -995,6 +1077,7 @@ def test_net_in_21_add_node_self_duplicate_wrong_id_and_unreachable(
         disconnect_pair(net_zero_block_node, aux_peer_node)
 
 
+# TEST-MAP: NET-IN-22
 @pytest.mark.atomic_ids("NET-IN-22")
 def test_net_in_22_add_node_validation_priority_sentinel(
     net_client: RPCClient,
@@ -1014,6 +1097,7 @@ def test_net_in_22_add_node_validation_priority_sentinel(
     assert "Error adding peer ID" not in err_addr["message"]
 
 
+# TEST-MAP: NET-IN-23
 @pytest.mark.atomic_ids("NET-IN-23")
 def test_net_in_23_remove_node_connected_nonexistent_self_and_idempotent(
     net_zero_block_node: CkbNode,
@@ -1054,6 +1138,7 @@ def test_net_in_23_remove_node_connected_nonexistent_self_and_idempotent(
         disconnect_pair(net_zero_block_node, aux_peer_node)
 
 
+# TEST-MAP: NET-IN-24
 @pytest.mark.atomic_ids("NET-IN-24")
 @pytest.mark.parametrize(
     "case_id,bad_peer_id,is_str",
@@ -1074,6 +1159,19 @@ def test_net_in_23_remove_node_connected_nonexistent_self_and_idempotent(
         ("wrong_type_dict", {}, False),
         ("wrong_type_list", [], False),
     ],
+    ids=[
+        "empty_str",
+        "full_multiaddr",
+        "illegal_base58_chars",
+        "truncated_multihash",
+        "oversized_multihash",
+        "whitespace_padded",
+        "wrong_type_null",
+        "wrong_type_int",
+        "wrong_type_bool",
+        "wrong_type_dict",
+        "wrong_type_list",
+    ],
 )
 def test_net_in_24_remove_node_invalid_peer_id(
     net_client: RPCClient, case_id: str, bad_peer_id: Any, is_str: bool
@@ -1092,6 +1190,7 @@ def test_net_in_24_remove_node_invalid_peer_id(
 # ===========================================================================
 
 
+# TEST-MAP: NET-IN-25
 @pytest.mark.atomic_ids("NET-IN-25")
 def test_net_in_25_oversized_inputs_and_64kb_reason(net_client: RPCClient) -> None:
     """NET-IN-25: 10KB invalid inputs fail fast (-32602); 64KB reason roundtrips losslessly."""
@@ -1133,6 +1232,7 @@ def test_net_in_25_oversized_inputs_and_64kb_reason(net_client: RPCClient) -> No
     assert net_client.get_banned_addresses() == []
 
 
+# TEST-MAP: NET-ST-12
 @pytest.mark.atomic_ids("NET-ST-12")
 def test_net_st_12_mixed_valid_and_invalid_jsonrpc_batch(
     net_client: RPCClient,

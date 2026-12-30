@@ -428,6 +428,7 @@ def _wait_peer_sync_converged(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: NET-SC-01
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-SC-01")
 def test_net_sc_01_ban_list_1024_auto_expire_cleanup(
@@ -520,6 +521,7 @@ def test_net_sc_01_ban_list_1024_auto_expire_cleanup(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: NET-SC-02
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-SC-02")
 def test_net_sc_02_local_node_info_addresses_max_50_truncation(
@@ -637,6 +639,7 @@ def _wait_hub_neighbors_identified(
     return matched
 
 
+# TEST-MAP: NET-SC-03
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-SC-03")
 def test_net_sc_03_hub_and_six_neighbors_cidr_batch_disconnect(
@@ -733,6 +736,7 @@ def test_net_sc_03_hub_and_six_neighbors_cidr_batch_disconnect(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: NET-SC-04
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-SC-04")
 def test_net_sc_04_sync_state_512_block_time_analyzer_quantiles(
@@ -858,6 +862,7 @@ def _assert_oversized_batch_rejected_http_and_tcp(
     assert assert_jsonrpc_result(tcp_probe) == http_info
 
 
+# TEST-MAP: NET-SC-05
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-SC-05")
 def test_net_sc_05_large_64kb_ban_reason_and_2mib_rpc_limits(
@@ -963,6 +968,7 @@ def _assert_full_block_p2p_reconciled(
     return len(bytes.fromhex(src_raw_hex[2:]))
 
 
+# TEST-MAP: NET-SC-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-SC-06")
 def test_net_sc_06_full_597kb_block_p2p_sync_reconciliation(

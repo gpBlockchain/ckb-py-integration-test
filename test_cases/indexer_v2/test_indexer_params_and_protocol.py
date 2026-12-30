@@ -207,6 +207,7 @@ def fixture_disabled_indexer_rpc(
 # ===========================================================================
 
 
+# TEST-MAP: IDX-IN-01
 @pytest.mark.atomic_ids("IDX-IN-01")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_01_protocol_framing_and_http_get(
@@ -244,6 +245,7 @@ def test_idx_in_01_protocol_framing_and_http_get(
         )
 
 
+# TEST-MAP: IDX-IN-02
 @pytest.mark.atomic_ids("IDX-IN-02")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_02_get_indexer_tip_zero_param_contract(
@@ -278,6 +280,7 @@ def test_idx_in_02_get_indexer_tip_zero_param_contract(
         )
 
 
+# TEST-MAP: IDX-IN-03
 @pytest.mark.atomic_ids("IDX-IN-03")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_03_get_cells_capacity_strict_single_param(
@@ -310,6 +313,7 @@ def test_idx_in_03_get_cells_capacity_strict_single_param(
         )
 
 
+# TEST-MAP: IDX-IN-04
 @pytest.mark.atomic_ids("IDX-IN-04")
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("method", PAGINATED_METHODS)
@@ -357,6 +361,7 @@ def test_idx_in_04_paginated_macro_arity_and_extra_trailing_args(
 # ===========================================================================
 
 
+# TEST-MAP: IDX-IN-05
 @pytest.mark.atomic_ids("IDX-IN-05")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_05_search_key_top_level_and_unknown_keys(
@@ -388,6 +393,7 @@ def test_idx_in_05_search_key_top_level_and_unknown_keys(
         assert with_extra == baseline
 
 
+# TEST-MAP: IDX-IN-06
 @pytest.mark.atomic_ids("IDX-IN-06")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_06_script_struct_deny_unknown_fields(
@@ -420,6 +426,7 @@ def test_idx_in_06_script_struct_deny_unknown_fields(
         )
 
 
+# TEST-MAP: IDX-IN-07
 @pytest.mark.atomic_ids("IDX-IN-07")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_07_script_code_hash_h256_boundaries(
@@ -476,6 +483,7 @@ def test_idx_in_07_script_code_hash_h256_boundaries(
             assert_jsonrpc_error(_call_search_method(rpc, method, bad_key), -32602)
 
 
+# TEST-MAP: IDX-IN-08
 @pytest.mark.atomic_ids("IDX-IN-08")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_08_script_hash_type_variants_and_invalid(
@@ -514,6 +522,7 @@ def test_idx_in_08_script_hash_type_variants_and_invalid(
             assert_jsonrpc_error(_call_search_method(rpc, method, key), -32602)
 
 
+# TEST-MAP: IDX-IN-09
 @pytest.mark.atomic_ids("IDX-IN-09")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_09_script_args_jsonbytes_and_65535_limit(
@@ -581,6 +590,7 @@ def test_idx_in_09_script_args_jsonbytes_and_65535_limit(
             _assert_empty_search_result(res_65536, method, backend)
 
 
+# TEST-MAP: IDX-IN-10
 @pytest.mark.atomic_ids("IDX-IN-10")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_10_script_type_enum_boundaries(
@@ -621,6 +631,7 @@ def test_idx_in_10_script_type_enum_boundaries(
             assert_jsonrpc_error(_call_search_method(rpc, method, key), -32602)
 
 
+# TEST-MAP: IDX-IN-11
 @pytest.mark.atomic_ids("IDX-IN-11")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_11_script_search_mode_prefix_exact_and_invalid(
@@ -675,6 +686,7 @@ def test_idx_in_11_script_search_mode_prefix_exact_and_invalid(
             assert_jsonrpc_error(_call_search_method(rpc, method, key), -32602)
 
 
+# TEST-MAP: IDX-IN-12
 @pytest.mark.atomic_ids("IDX-IN-12")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_12_script_search_mode_partial_dual_backend_divergence(
@@ -704,6 +716,7 @@ def test_idx_in_12_script_search_mode_partial_dual_backend_divergence(
                 assert len(result["objects"]) >= 3
 
 
+# TEST-MAP: IDX-IN-13
 @pytest.mark.atomic_ids("IDX-IN-13")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_13_with_data_and_group_by_transaction_bool_boundaries(
@@ -759,6 +772,7 @@ def test_idx_in_13_with_data_and_group_by_transaction_bool_boundaries(
 # ===========================================================================
 
 
+# TEST-MAP: IDX-IN-14
 @pytest.mark.atomic_ids("IDX-IN-14")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_14_filter_container_and_unknown_subkeys(
@@ -826,6 +840,7 @@ def _assert_filter_script_65536_threshold(
             _assert_empty_search_result(res_empty, method, backend)
 
 
+# TEST-MAP: IDX-IN-15
 @pytest.mark.atomic_ids("IDX-IN-15")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_15_filter_script_deny_unknown_and_65536_threshold(
@@ -883,6 +898,7 @@ def test_idx_in_15_filter_script_deny_unknown_and_65536_threshold(
     _assert_filter_script_65536_threshold(rpc, backend, lock_script, dual_type)
 
 
+# TEST-MAP: IDX-IN-16
 @pytest.mark.atomic_ids("IDX-IN-16")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_16_filter_script_len_range_boundaries(
@@ -966,7 +982,9 @@ def test_idx_in_16_filter_script_len_range_boundaries(
     assert zero_cells["objects"] == []
 
 
-@pytest.mark.atomic_ids("IDX-IN-16")
+# TEST-MAP: IDX-IN-16
+# TEST-MAP: IDX-OUT-29
+@pytest.mark.atomic_ids("IDX-IN-16", "IDX-OUT-29")
 @pytest.mark.known_ckb_bug("FIND-IDX-07")
 def test_idx_in_16_find_idx_07_script_len_range_zero_zero_capacity_sentinel(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1025,6 +1043,7 @@ def _assert_output_data_special_bytes_ok(
             )
 
 
+# TEST-MAP: IDX-IN-17
 @pytest.mark.atomic_ids("IDX-IN-17")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_17_filter_output_data_and_mode_boundaries(
@@ -1077,6 +1096,7 @@ def test_idx_in_17_filter_output_data_and_mode_boundaries(
             assert got == baseline
 
 
+# TEST-MAP: IDX-IN-18
 @pytest.mark.atomic_ids("IDX-IN-18")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_18_filter_output_data_len_range_boundaries(
@@ -1163,6 +1183,7 @@ def test_idx_in_18_filter_output_data_len_range_boundaries(
         )
 
 
+# TEST-MAP: IDX-IN-19
 @pytest.mark.atomic_ids("IDX-IN-19")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_19_filter_output_capacity_range_boundaries(
@@ -1247,6 +1268,7 @@ def test_idx_in_19_filter_output_capacity_range_boundaries(
             assert res_wide["objects"]
 
 
+# TEST-MAP: IDX-IN-20
 @pytest.mark.atomic_ids("IDX-IN-20")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_20_filter_block_range_half_open_boundaries(
@@ -1331,6 +1353,7 @@ def test_idx_in_20_filter_block_range_half_open_boundaries(
             )
 
 
+# TEST-MAP: IDX-IN-21
 @pytest.mark.atomic_ids("IDX-IN-21")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_21_get_transactions_4_unsupported_filters_divergence(
@@ -1358,6 +1381,7 @@ def test_idx_in_21_get_transactions_4_unsupported_filters_divergence(
                 )
 
 
+# TEST-MAP: IDX-IN-22
 @pytest.mark.atomic_ids("IDX-IN-22")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_22_get_transactions_output_data_filter_mode_alone(
@@ -1386,6 +1410,7 @@ def test_idx_in_22_get_transactions_output_data_filter_mode_alone(
         assert got == baseline
 
 
+# TEST-MAP: IDX-IN-23
 @pytest.mark.atomic_ids("IDX-IN-23")
 def test_idx_in_23_rocksdb_business_validation_precedence(
     indexer_golden_pair: IndexerGoldenPair,
@@ -1433,6 +1458,7 @@ def test_idx_in_23_rocksdb_business_validation_precedence(
 # ===========================================================================
 
 
+# TEST-MAP: IDX-IN-24
 @pytest.mark.atomic_ids("IDX-IN-24")
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("method", PAGINATED_METHODS)
@@ -1458,6 +1484,7 @@ def test_idx_in_24_order_enum_boundaries(
         assert_jsonrpc_error(rpc.call_full(method, [key, bad_order, "0x10"]), -32602)
 
 
+# TEST-MAP: IDX-IN-25
 @pytest.mark.atomic_ids("IDX-IN-25")
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("method", PAGINATED_METHODS)
@@ -1499,6 +1526,7 @@ def test_idx_in_25_limit_uint32_and_zero_boundaries(
         assert_jsonrpc_error(rpc.call_full(method, [key, "asc", bad_limit]), -32602)
 
 
+# TEST-MAP: IDX-IN-27
 @pytest.mark.atomic_ids("IDX-IN-27")
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("method", PAGINATED_METHODS)
@@ -1525,6 +1553,7 @@ def test_idx_in_27_after_cursor_type_and_hex_boundaries(
         )
 
 
+# TEST-MAP: IDX-IN-28
 @pytest.mark.atomic_ids("IDX-IN-28")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_28_after_empty_hex_0x_dual_backend_divergence(
@@ -1565,6 +1594,7 @@ def test_idx_in_28_after_empty_hex_0x_dual_backend_divergence(
                 _assert_indexer_error(resp)
 
 
+# TEST-MAP: IDX-IN-29
 @pytest.mark.atomic_ids("IDX-IN-29")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_29_malformed_and_extreme_after_cursor_divergence(
@@ -1683,6 +1713,7 @@ def _verify_rich_indexer_extreme_cursors(
         )
 
 
+# TEST-MAP: IDX-IN-30
 @pytest.mark.atomic_ids("IDX-IN-30")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_30_cursor_reuse_across_order_and_search_key(
@@ -1769,6 +1800,7 @@ def test_idx_in_30_cursor_reuse_across_order_and_search_key(
     )
 
 
+# TEST-MAP: IDX-IN-31
 @pytest.mark.atomic_ids("IDX-IN-31")
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_idx_in_31_cross_method_and_cross_grouping_cursor_misuse(
@@ -1858,6 +1890,7 @@ def test_idx_in_31_cross_method_and_cross_grouping_cursor_misuse(
         _assert_search_ok_schema(r_grp_to_cells, "get_cells", backend)
 
 
+# TEST-MAP: IDX-IN-32
 @pytest.mark.atomic_ids("IDX-IN-32")
 def test_idx_in_32_full_stack_validation_precedence(
     indexer_golden_pair: IndexerGoldenPair,

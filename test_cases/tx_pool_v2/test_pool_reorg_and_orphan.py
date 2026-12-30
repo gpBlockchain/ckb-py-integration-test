@@ -1,10 +1,10 @@
 # pylint: disable=too-many-lines
 """Domain 2 (FG-POOL-03 / 2.B.3): Dual-node Reorg, Side-Chain Isolation & Orphan Pool.
 
-Covers all 17 FG-POOL-03 atomic test points on a single lightweight 15-block dev
-node pair (`pool_node_pair`) with zero bare `time.sleep` calls:
+Covers FG-POOL-03 and the duplicate relay branches of STX-OUT-08 on a lightweight
+pair plus a fresh relay observer for the duplicate case:
 - GT (8): GT-OUT-16, GT-OUT-22, GT-ST-03 .. GT-ST-08
-- STX (1): STX-ST-06
+- STX (2): STX-ST-06, STX-OUT-08
 - TPQ (4): TPQ-OUT-08, TPQ-OUT-14, TPQ-ST-02, TPQ-ST-03
 - TPO (4): TPO-OUT-18, TPO-OUT-21, TPO-ST-04, TPO-ST-05
 """
@@ -501,6 +501,7 @@ def _assert_no_preflight_side_effects(
         )
 
 
+# TEST-MAP: TPO-OUT-02
 @pytest.mark.atomic_ids("TPO-OUT-02")
 def test_preflight_accept_zero_peer_propagation(
     reorg_pair_ctx: PairSetupContext,
@@ -546,18 +547,125 @@ def test_preflight_accept_zero_peer_propagation(
     _assert_no_preflight_side_effects(client_b, info_b_before, raw_b_before, watched)
 
 
+def _wait_relayed(client: Any, tx_hash: str) -> None:
+    wait_until(
+        lambda: tx_hash in client.get_raw_tx_pool(False)["pending"],
+        timeout=15.0,
+        interval=0.05,
+        desc=f"peer received {tx_hash}",
+    )
+
+
+# TEST-MAP: STX-OUT-08
+@pytest.mark.atomic_ids("STX-OUT-08")
+def test_duplicate_relay_pending_vs_orphan(
+    reorg_pair_ctx: PairSetupContext, pool_node_factory
+) -> None:
+    """1. A 首发父子交易，B 移除父交易后只留孤儿，C 尚未接入。
+    2. C 与 A 联通，验证父交易重发虽报重复却仍传播。
+    3. C 只连 B，重发孤儿并发送对照交易；C 有父交易但只收到对照。
+    """
+    # 1. 无在线 peer 时首发通知会排队，必须用 B 确认首发已送达，再接入 C。
+    ctx = reorg_pair_ctx
+    node_a, node_b = ctx.node_a, ctx.node_b
+    client_a, client_b = node_a.getClient(), node_b.getClient()
+    observer = pool_node_factory(
+        name="relay_observer", premine_blocks=0, wait_indexer=False
+    )
+    client_c = observer.getClient()
+    parent = _make_tx(ctx.dev_ctx, ctx.utxos[14], _NORMAL_FEE)
+    child = _make_tx(
+        ctx.dev_ctx, make_output_cell_input(parent.tx_dict, 0), _NORMAL_FEE
+    )
+    control = _make_tx(ctx.dev_ctx, ctx.utxos[15], _NORMAL_FEE)
+    _clear_both_pools(client_a, client_b)
+    try:
+        assert client_a.send_transaction(parent.tx_dict) == parent.tx_hash
+        _wait_relayed(client_b, parent.tx_hash)
+        assert client_b.remove_transaction(parent.tx_hash) is True
+        assert client_a.send_transaction(child.tx_dict) == child.tx_hash
+        wait_until(
+            lambda: client_b.tx_pool_info()["orphan"] == "0x1",
+            timeout=15.0,
+            interval=0.05,
+            desc="orphan on B",
+        )
+        _disconnect_pair(node_a, node_b)
+
+        # 2. C 同步相同链尖且未见首发；A 重发后，C 收到父交易。
+        _reconnect_pair(observer, node_a)
+        _sync_node_to_tip(
+            client_c,
+            BlockRef(
+                block_hash=client_a.get_tip_header()["hash"],
+                block_num=client_a.get_tip_block_number(),
+            ),
+        )
+        assert (
+            client_c.get_transaction(parent.tx_hash)["tx_status"]["status"] == "unknown"
+        )
+        assert_jsonrpc_error(
+            client_a.call_full("send_transaction", [parent.tx_dict]), -1107
+        )
+        _wait_relayed(client_c, parent.tx_hash)
+        assert parent.tx_hash in client_a.get_raw_tx_pool(False)["pending"]
+        assert (
+            client_c.get_transaction(parent.tx_hash)["tx_status"]["status"] == "pending"
+        )
+        assert client_a.remove_transaction(parent.tx_hash) is True
+        assert (
+            client_a.get_transaction(parent.tx_hash)["tx_status"]["status"] == "unknown"
+        )
+        _disconnect_pair(node_a, observer)
+
+        # 3. B 的孤儿不传播；用后发的正常交易作传播屏障，排除网络不可达。
+        _reconnect_pair(observer, node_b)
+        assert client_b.tx_pool_info()["orphan"] == "0x1"
+        assert_jsonrpc_error(
+            client_b.call_full("send_transaction", [child.tx_dict]), -1107
+        )
+        assert client_b.send_transaction(control.tx_dict) == control.tx_hash
+        _wait_relayed(client_c, control.tx_hash)
+        assert parent.tx_hash in client_c.get_raw_tx_pool(False)["pending"]
+        assert (
+            client_c.get_transaction(child.tx_hash)["tx_status"]["status"] == "unknown"
+        )
+        assert client_c.tx_pool_info()["orphan"] == "0x0"
+        assert client_b.tx_pool_info()["orphan"] == "0x1"
+        _disconnect_pair(node_b, observer)
+    finally:
+        client_c.set_network_active(False)
+        _clear_both_pools(client_a, client_b, orphan_hashes=[child.tx_hash])
+        _reconnect_pair(node_a, node_b)
+
+
+# TEST-MAP: GT-OUT-16
+# TEST-MAP: STX-ST-06
+# TEST-MAP: TPQ-OUT-08
+# TEST-MAP: TPQ-OUT-14
+# TEST-MAP: TPO-OUT-18
+# TEST-MAP: TPO-OUT-21
+# TEST-MAP: STX-OUT-08
+# TEST-MAP: TPO-OUT-04
 @pytest.mark.atomic_ids(
+    "TPO-OUT-04",
     "GT-OUT-16",
     "STX-ST-06",
     "TPQ-OUT-08",
     "TPQ-OUT-14",
     "TPO-OUT-18",
     "TPO-OUT-21",
+    "STX-OUT-08",
 )
 def test_orphan_pool_isolation_clear_remove_and_wakeup(
     reorg_pair_ctx: PairSetupContext,
 ) -> None:
-    """Verify orphan isolation, PATH-04 clear_tx_pool, remove_transaction, and wakeup."""
+    """1. 在对端构造两个孤儿，核对预检与重复提交、各视图隔离和统计排除。
+    2. 清空交易池和验证队列，核对孤儿与拒绝记录保留。
+    3. 移除指定孤儿，核对数目减少和重复移除失败。
+    4. 补交另一笔父交易并对账孤儿晋升结果。
+    """
+    # 1. 在对端构造两个孤儿，核对预检与重复提交、各视图隔离和统计排除。
     client_a = reorg_pair_ctx.node_a.getClient()
     client_b = reorg_pair_ctx.node_b.getClient()
     tracked_orphans: list = []
@@ -565,8 +673,19 @@ def test_orphan_pool_isolation_clear_remove_and_wakeup(
     try:
         staged = _stage_orphans_and_reject_on_b(reorg_pair_ctx, tracked_orphans)
         orphan_hashes = (staged.orphan_wake.tx_hash, staged.orphan_remove.tx_hash)
+        # TPO-OUT-04：孤儿预检与实发均报重复，不应改变孤儿计数或写入拒绝库。
+        params = [staged.orphan_remove.tx_dict, "passthrough"]
+        assert_jsonrpc_error(client_b.call_full("test_tx_pool_accept", params), -1107)
+        assert (
+            client_b.get_transaction(staged.orphan_remove.tx_hash)["tx_status"][
+                "status"
+            ]
+            == "unknown"
+        )
+        duplicate = client_b.call_full("send_transaction", params)
+        assert_jsonrpc_error(duplicate, -1107, "already exists")
 
-        # 1. With 1 normal pending tx + 2 orphans: orphans are invisible & excluded from totals.
+        # 只有普通 pending 交易应计入池总量。
         _assert_orphan_invisibility_and_isolation(
             client_b, orphan_hashes, expected_orphan_count=2, expect_pool_empty=False
         )
@@ -586,7 +705,7 @@ def test_orphan_pool_isolation_clear_remove_and_wakeup(
             client_b, expected_empty=False, watch_hashes=[staged.normal_b.tx_hash]
         )
 
-        # 2. PATH-04 (TPO-OUT-21): clear_tx_pool clears pool_map & template, keeps reject & orphan.
+        # 2. 清空交易池和验证队列，核对孤儿与拒绝记录保留。
         clear_resp = client_b.call_full("clear_tx_pool", [])
         assert "result" in clear_resp and clear_resp["result"] is None
         wait_until(
@@ -609,12 +728,12 @@ def test_orphan_pool_isolation_clear_remove_and_wakeup(
         assert "result" in clear_vq_resp and clear_vq_resp["result"] is None
         assert client_b.tx_pool_info()["verify_queue_size"] == "0x0"
 
-        # 3. TPO-OUT-18: remove_transaction removes an orphan directly and decrements orphan count.
+        # 3. 移除指定孤儿，核对数目减少和重复移除失败。
         assert client_b.remove_transaction(staged.orphan_remove.tx_hash) is True
         assert int(client_b.tx_pool_info()["orphan"], 16) == 1
         assert client_b.remove_transaction(staged.orphan_remove.tx_hash) is False
 
-        # 4. STX-ST-06 & GT-OUT-16: local send_transaction(parent) wakes up remaining orphan.
+        # 4. 补交另一笔父交易并对账孤儿晋升结果。
         _assert_orphan_wakeup_and_reconcile(client_b, staged)
     finally:
         _clear_both_pools(client_a, client_b, orphan_hashes=tracked_orphans)
@@ -1032,6 +1151,17 @@ def _assert_reorg_fee_stats_and_snapshot_ops(
     assert_jsonrpc_error(acc_hdep_after, -301, "InvalidHeader")
 
 
+# TEST-MAP: GT-OUT-22
+# TEST-MAP: GT-ST-03
+# TEST-MAP: GT-ST-04
+# TEST-MAP: GT-ST-05
+# TEST-MAP: GT-ST-06
+# TEST-MAP: GT-ST-07
+# TEST-MAP: GT-ST-08
+# TEST-MAP: TPQ-ST-02
+# TEST-MAP: TPQ-ST-03
+# TEST-MAP: TPO-ST-04
+# TEST-MAP: TPO-ST-05
 @pytest.mark.atomic_ids(
     "GT-OUT-22",
     "GT-ST-03",

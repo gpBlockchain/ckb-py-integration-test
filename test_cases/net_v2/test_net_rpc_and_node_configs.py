@@ -580,6 +580,8 @@ def _verify_no_relay_disconnect(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: NET-IN-26
+# TEST-MAP: NET-CFG-01
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-IN-26", "NET-CFG-01")
 def test_net_disabled_module_priority_and_p2p_sync(
@@ -637,6 +639,8 @@ def test_net_disabled_module_priority_and_p2p_sync(
     assert disabled.client.get_tip_header()["hash"] == expected_tip_hash
 
 
+# TEST-MAP: NET-ST-13
+# TEST-MAP: NET-CFG-02
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-ST-13", "NET-CFG-02")
 def test_cross_transport_parity_and_rpc_batch_limit(
@@ -686,6 +690,7 @@ def _wait_pair_identified(node_a: ManagedNetNode, node_b: ManagedNetNode) -> Non
     )
 
 
+# TEST-MAP: NET-CFG-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-CFG-06")
 def test_listen_addresses_reuse_tcp_with_ws_and_port_conflict(
@@ -808,6 +813,7 @@ def test_listen_addresses_reuse_tcp_with_ws_and_port_conflict(
     _assert_listen_port_conflict_exits(net_custom_node_factory)
 
 
+# TEST-MAP: NET-CFG-11
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("NET-CFG-11")
 def test_support_protocols_mandatory_ping_alert_and_relay(
@@ -856,6 +862,7 @@ def test_support_protocols_mandatory_ping_alert_and_relay(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: NET-CFG-07
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-CFG-07")
 def test_public_addresses_filtering_and_foreign_peer_id_exit(
@@ -901,6 +908,7 @@ def test_public_addresses_filtering_and_foreign_peer_id_exit(
     assert "chain genesis hash" in log_tail
 
 
+# TEST-MAP: NET-CFG-13
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-CFG-13")
 def test_network_path_config_and_custom_storage_persistence(
@@ -959,6 +967,7 @@ def test_network_path_config_and_custom_storage_persistence(
     )
 
 
+# TEST-MAP: NET-CFG-14
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-CFG-14")
 def test_sync_header_map_limits_and_invalid_memory_limit(
@@ -998,6 +1007,7 @@ def test_sync_header_map_limits_and_invalid_memory_limit(
     assert "memory_limit" in log_tail
 
 
+# TEST-MAP: NET-CFG-15
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-CFG-15")
 def test_ops_tuning_and_deny_unknown_fields(
@@ -1040,6 +1050,7 @@ def test_ops_tuning_and_deny_unknown_fields(
     assert "unknown field `foo_bar`" in log_tail
 
 
+# TEST-MAP: NET-CFG-16
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("NET-CFG-16")
 def test_proxy_onion_and_trusted_proxies_fault_tolerance(

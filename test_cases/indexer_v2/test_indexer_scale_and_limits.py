@@ -676,6 +676,7 @@ def _assert_large_cell_queries(
     )
 
 
+# TEST-MAP: IDX-SC-01
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-SC-01")
 def test_idx_sc_01_large_outputs_data_pool_512kb_and_block_550kb(
@@ -837,6 +838,7 @@ def _assert_sc02_post_reorg_state(
     )
 
 
+# TEST-MAP: IDX-SC-02
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-SC-02")
 def test_idx_sc_02_thousand_outputs_full_block_cross_batch_and_reorg(
@@ -1002,6 +1004,7 @@ def _assert_sc03_post_reorg_state(
     )
 
 
+# TEST-MAP: IDX-SC-03
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-SC-03")
 def test_idx_sc_03_high_tx_index_full_block_intra_block_chain_spend_and_reorg(
@@ -1141,6 +1144,7 @@ def _assert_sc04_65536_rejection(env: ScaleDualEnv, type_code: str) -> None:
             assert rich_ok["objects"] == []
 
 
+# TEST-MAP: IDX-SC-04
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-SC-04")
 @pytest.mark.known_ckb_bug("FIND-IDX-08")
@@ -1309,6 +1313,7 @@ def _assert_sc05_backend_results(
     assert len(live_cells) == HUNDRED_NEXT_OUTPUT_COUNT
 
 
+# TEST-MAP: IDX-SC-05
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-SC-05")
 def test_idx_sc_05_single_tx_hundred_plus_cells_grouping_and_pagination(
@@ -1438,6 +1443,7 @@ def _assert_sc06_backend_io_limits(
     )
 
 
+# TEST-MAP: IDX-SC-06
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-SC-06")
 def test_idx_sc_06_large_http_response_over_10mib_and_2mib_request_limits(
@@ -1525,6 +1531,7 @@ def _build_sc10_mixed_batch(probe_key: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
 
 
+# TEST-MAP: IDX-SC-10
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("IDX-SC-10")
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -1667,6 +1674,7 @@ def _seed_sc07_early_txs(
     return seed_hash, spend_hash, make_output_cell_input(seed_tx, 2)
 
 
+# TEST-MAP: IDX-SC-07
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-SC-07")
 def test_idx_sc_07_rocksdb_prune_window_1000_blocks_vs_rich_indexer(
@@ -1801,6 +1809,7 @@ def _assert_sc08_clamped_ranges_empty(
             assert rich_tx["objects"] == []
 
 
+# TEST-MAP: IDX-SC-08
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-SC-08")
 def test_idx_sc_08_rich_indexer_i64_max_range_clamping_parity(
@@ -1961,6 +1970,7 @@ def _seed_sc09_split_tx(
     return split_hash, split_tx
 
 
+# TEST-MAP: IDX-SC-09
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("IDX-SC-09")
 def test_idx_sc_09_index_tx_pool_100_pending_txs_dead_cells_stress(

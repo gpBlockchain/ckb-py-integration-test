@@ -251,6 +251,7 @@ def fixture_seeded_source_chain() -> Iterator[SeededSourceChain]:
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: CFG-OUT-01
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-OUT-01", "INV-CFG-04")
@@ -268,6 +269,7 @@ def test_cfg_out_01_ckb_version_matches_rpc_local_node_info(
     assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-OUT-02
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-OUT-02", "INV-CFG-04")
@@ -279,6 +281,7 @@ def test_cfg_out_02_init_list_chains_exact_inventory() -> None:
     assert chains == ["mainnet", "testnet", "staging", "dev"]
 
 
+# TEST-MAP: CFG-OUT-03
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-OUT-03", "INV-CFG-04")
@@ -326,6 +329,7 @@ def test_cfg_out_03_init_chains_dev_testnet_mainnet_and_flags(tmp_path: Path) ->
             assert cfg["chain"]["spec"] == {"bundled": f"specs/{chain_name}.toml"}
 
 
+# TEST-MAP: CFG-OUT-04
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-OUT-04", "INV-CFG-04")
@@ -411,6 +415,7 @@ def _verify_import_spec_file(
     assert imported_node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-OUT-05
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-OUT-05", "INV-CFG-04")
@@ -484,6 +489,7 @@ def test_cfg_out_05_init_overwrite_protection_force_and_import_spec_file(
     )
 
 
+# TEST-MAP: CFG-IN-06
 @pytest.mark.domain_config
 @pytest.mark.l0_smoke
 @pytest.mark.atomic_ids("CFG-IN-06", "INV-CFG-04")
@@ -521,6 +527,7 @@ def test_cfg_in_06_init_invalid_chain_and_non_dev_genesis_message_fail_fast(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: CFG-IN-10
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-CFG-01")
@@ -550,6 +557,7 @@ def test_cfg_in_10_init_import_spec_stdin_base64_bug_sentinel(tmp_path: Path) ->
     assert written == base64.b64encode(b64_spec.encode("ascii")).decode("ascii")
 
 
+# TEST-MAP: CFG-OUT-06
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-OUT-06", "INV-CFG-05")
@@ -591,6 +599,7 @@ def test_cfg_out_06_export_full_and_range_jsonl_verification(
     )
 
 
+# TEST-MAP: CFG-ST-01
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-ST-01", "INV-CFG-05")
@@ -884,6 +893,7 @@ def _assert_import_hang_and_partial_commit_sentinels(
     )
 
 
+# TEST-MAP: CFG-IN-08
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-CFG-09")
@@ -936,6 +946,7 @@ def test_cfg_in_08_import_corrupted_truncated_wrong_spec_and_hang_sentinels(
     )
 
 
+# TEST-MAP: CFG-OUT-07
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-CFG-02")
@@ -969,6 +980,7 @@ def test_cfg_out_07_stats_output_and_miner_script_parity(
     assert parsed["uncle_count"] == 0
 
 
+# TEST-MAP: CFG-OUT-08
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-OUT-08", "INV-CFG-04")
@@ -1020,6 +1032,7 @@ def test_cfg_out_08_replay_profile_and_sanity_check(
     ), "replay --sanity-check left temp files behind"
 
 
+# TEST-MAP: CFG-IN-07
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-IN-07", "INV-CFG-04")
@@ -1059,6 +1072,7 @@ def test_cfg_in_07_stats_and_replay_invalid_range_and_args_fail_fast(
     assert res_no_tmp.returncode == EXIT_CLAP
 
 
+# TEST-MAP: CFG-OUT-09
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-OUT-09", "INV-CFG-04")
@@ -1100,6 +1114,7 @@ def test_cfg_out_09_migrate_check_and_force_on_initialized_db(
     assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-IN-09
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-IN-09", "INV-CFG-04")
@@ -1128,6 +1143,7 @@ def test_cfg_in_09_run_assume_valid_target_valid_and_invalid_cli(
     assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-ST-02
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-ST-02", "INV-CFG-06")
@@ -1183,6 +1199,7 @@ def test_cfg_st_02_graceful_sigterm_preserves_chain_and_pending_tx_pool(
     assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-ST-03
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-ST-03", "INV-CFG-06")
@@ -1261,6 +1278,7 @@ def _prepare_populated_reset_data_node(
     return node
 
 
+# TEST-MAP: CFG-ST-04
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.atomic_ids("CFG-ST-04", "INV-CFG-06")
@@ -1340,6 +1358,9 @@ def _assert_spec_mismatch_probe(
     ), f"Storage spec_hash {match.group(2)} != expected {expected_storage_hash}"
 
 
+# TEST-MAP: CFG-ST-05
+# TEST-MAP: CFG-ST-06
+# TEST-MAP: CFG-ST-07
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-CFG-06")
@@ -1390,6 +1411,7 @@ def test_cfg_st_05_06_07_non_genesis_spec_drift_gate_skip_and_overwrite(
     assert node.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-ST-08
 @pytest.mark.domain_config
 @pytest.mark.l1_core
 @pytest.mark.known_ckb_bug("FIND-CFG-06")
@@ -1444,6 +1466,7 @@ def test_cfg_st_08_genesis_mismatch_rejected_even_with_skip_or_overwrite(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: CFG-SC-03
 @pytest.mark.domain_config
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CFG-SC-03", "INV-CFG-05")
@@ -1481,6 +1504,7 @@ def test_cfg_sc_03_multithreaded_export_import_full_utxo_reconciliation(
     assert target.stop_graceful() == 0
 
 
+# TEST-MAP: CFG-SC-04
 @pytest.mark.domain_config
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CFG-SC-04", "INV-CFG-06")
@@ -1564,6 +1588,7 @@ def _assert_reverse_sync_v210_to_v200(
         assert h_v210 == h_v200 and h_v210 != old_hash
 
 
+# TEST-MAP: CFG-ST-09
 @pytest.mark.domain_config
 @pytest.mark.l2_full
 @pytest.mark.atomic_ids("CFG-ST-09", "INV-CFG-07")

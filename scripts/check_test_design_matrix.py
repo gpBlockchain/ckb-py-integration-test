@@ -920,7 +920,7 @@ def format_report(report: ValidationReport) -> str:
         f"design docs scanned   : {report.design_files_scanned}",
         f"test files scanned    : {report.test_files_scanned}",
         f"atomic IDs defined    : {total}",
-        f"atomic IDs covered    : {covered}/{total} ({pct:.1f}%)",
+        f"atomic IDs annotated  : {covered}/{total} ({pct:.1f}%)",
     ]
     if report.legacy_decoupled_files or report.legacy_handoff_refs:
         lines.append(

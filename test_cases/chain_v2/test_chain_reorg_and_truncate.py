@@ -874,6 +874,12 @@ def _submit_and_verify_side_chain_pair(
     return fork_hash, fork_v2, bad_dao_hash
 
 
+# TEST-MAP: CBH-OUT-14
+# TEST-MAP: CBH-OUT-15
+# TEST-MAP: CBH-OUT-16
+# TEST-MAP: CBH-ST-07
+# TEST-MAP: CES-OUT-17
+# TEST-MAP: CMM-OUT-08
 @pytest.mark.atomic_ids(
     "CBH-OUT-14",
     "CBH-OUT-15",
@@ -959,6 +965,7 @@ def test_side_chain_fork_isolation_median_and_p2p_locality(
 # ---------------------------------------------------------------------------
 
 
+# TEST-MAP: CPD-OUT-07
 @pytest.mark.atomic_ids("CPD-OUT-07")
 def test_orphan_pool_isolation_for_get_live_cell(
     chain_dual_nodes: Callable[..., Tuple[CkbNode, CkbNode]],
@@ -1062,6 +1069,8 @@ def _assert_deferred_invalid_dao_rejection(rpc_a: Any, anchor_hash: str) -> None
     assert rpc_a.get_tip_header()["hash"] == m2_hash
 
 
+# TEST-MAP: CMM-ST-01
+# TEST-MAP: CMM-ST-02
 @pytest.mark.atomic_ids("CMM-ST-01", "CMM-ST-02")
 def test_submit_block_reorg_and_deferred_invalid_dao_rejection(
     chain_dual_nodes: Callable[..., Tuple[CkbNode, CkbNode]],
@@ -1244,6 +1253,11 @@ def _assert_post_reorg_live_cells(rpc_a: Any, setup: _ReorgSwapSetup) -> None:
     assert c_alt1["status"] == "live" and c_alt1["block_hash"] == setup.b_hashes[0]
 
 
+# TEST-MAP: CBH-OUT-20
+# TEST-MAP: CBH-ST-01
+# TEST-MAP: CBH-ST-04
+# TEST-MAP: CPD-ST-01
+# TEST-MAP: CES-ST-03
 @pytest.mark.atomic_ids(
     "CBH-OUT-20",
     "CBH-ST-01",
@@ -1439,6 +1453,11 @@ def _mine_econ_dao_branches(
     return pre_snap, b_b3
 
 
+# TEST-MAP: CPD-OUT-15
+# TEST-MAP: CPD-OUT-26
+# TEST-MAP: CPD-ST-02
+# TEST-MAP: CPD-ST-03
+# TEST-MAP: CPD-ST-04
 @pytest.mark.known_ckb_bug("FIND-CH-11")
 @pytest.mark.atomic_ids(
     "CPD-OUT-15",
@@ -1583,6 +1602,7 @@ def _verify_daa_no_uncle_epochs(
     assert int(ep2["compact_target"], 16) == exp_ct2
 
 
+# TEST-MAP: CES-OUT-05
 @pytest.mark.atomic_ids("CES-OUT-05")
 def test_nc_max_daa_no_uncle_and_with_uncle_oracle(
     chain_custom_node_factory: Callable[..., CkbNode],
@@ -1716,6 +1736,8 @@ def _assert_short_high_diff_reorg_state(
     assert rpc_a.get_epoch_by_number("0x2") is None
 
 
+# TEST-MAP: CBH-ST-02
+# TEST-MAP: CES-ST-01
 @pytest.mark.atomic_ids("CBH-ST-02", "CES-ST-01")
 def test_shorter_higher_difficulty_and_cross_epoch_reorg_dirty_epoch_index(
     chain_dual_nodes: Callable[..., Tuple[CkbNode, CkbNode]],
@@ -2058,6 +2080,12 @@ def _assert_post_truncate_height9(rpc_b: Any, state: _TruncateRichState) -> None
     assert int(rpc_b.get_indexer_tip()["block_number"], 16) == 20
 
 
+# TEST-MAP: CBH-ST-03
+# TEST-MAP: CPD-ST-05
+# TEST-MAP: CES-ST-02
+# TEST-MAP: CMM-OUT-17
+# TEST-MAP: CMM-OUT-18
+# TEST-MAP: CMM-ST-03
 @pytest.mark.known_ckb_bug("FIND-CH-04")
 @pytest.mark.known_ckb_bug("FIND-CH-11")
 @pytest.mark.atomic_ids(
@@ -2325,6 +2353,9 @@ def _verify_post_truncate_restart(
     )
 
 
+# TEST-MAP: CBH-ST-05
+# TEST-MAP: CPD-ST-06
+# TEST-MAP: CMM-ST-05
 @pytest.mark.atomic_ids("CBH-ST-05", "CPD-ST-06", "CMM-ST-05")
 def test_graceful_restart_persistence_cbh_cpd_and_truncate() -> None:
     """Verify graceful SIGTERM restart persistence for 9 CBH, 7 CPD & post-truncate state."""
@@ -2406,6 +2437,7 @@ def _seed_indexer_truncate_cell_z(
     return hash_4, search_key, tx_z_hash, old_tip_num, old_tip_hash
 
 
+# TEST-MAP: CMM-ST-04
 @pytest.mark.known_ckb_bug("FIND-CH-04")
 @pytest.mark.atomic_ids("CMM-ST-04")
 @pytest.mark.parametrize("backend", ("indexer", "rich_indexer"))
@@ -2638,6 +2670,8 @@ def _run_full_domain_reconcile_lifecycle(
     ws_cli.unsubscribe(ws_sub_h)
 
 
+# TEST-MAP: CMM-ST-06
+# TEST-MAP: CMM-OUT-22
 @pytest.mark.atomic_ids("CMM-ST-06", "CMM-OUT-22")
 def test_write_ops_subscription_events_and_full_domain_reconcile() -> None:
     """Verify full-domain multi-view reconcile (`CMM-OUT-22`) & WS/TCP events (`CMM-ST-06`)."""

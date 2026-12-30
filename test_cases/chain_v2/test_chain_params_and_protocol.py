@@ -588,12 +588,14 @@ def _build_fresh_valid_block(
 # ===========================================================================
 
 
+# TEST-MAP: CBH-IN-01
 @pytest.mark.atomic_ids("CBH-IN-01")
 def test_cbh_in_01_protocol_framing_and_http_get(params_env: ChainParamsEnv) -> None:
     """CBH-IN-01: Malformed JSON/UTF-8 (-32700), scalar params (-32600), HTTP GET (405)."""
     _assert_protocol_framing(params_env.client, CBH_ALL_9_METHODS)
 
 
+# TEST-MAP: CBH-IN-02
 @pytest.mark.atomic_ids("CBH-IN-02")
 def test_cbh_in_02_path_a_missing_required_and_params_map(
     params_env: ChainParamsEnv,
@@ -630,6 +632,7 @@ def test_cbh_in_02_path_a_missing_required_and_params_map(
             )
 
 
+# TEST-MAP: CBH-IN-03
 @pytest.mark.atomic_ids("CBH-IN-03")
 @pytest.mark.known_ckb_bug("FIND-CH-15")
 def test_cbh_in_03_path_a_trailing_extra_positional_args_ignored(
@@ -657,6 +660,7 @@ def test_cbh_in_03_path_a_trailing_extra_positional_args_ignored(
         assert with_extra == baseline, f"{method} differed with extra arg {extra!r}"
 
 
+# TEST-MAP: CBH-IN-04
 @pytest.mark.atomic_ids("CBH-IN-04")
 def test_cbh_in_04_get_tip_block_number_zero_param_boundaries(
     params_env: ChainParamsEnv,
@@ -676,6 +680,7 @@ def test_cbh_in_04_get_tip_block_number_zero_param_boundaries(
         assert_jsonrpc_error(resp, -32602, "No parameters were expected")
 
 
+# TEST-MAP: CBH-IN-05
 @pytest.mark.atomic_ids("CBH-IN-05")
 def test_cbh_in_05_path_c_strict_single_param_boundaries(
     params_env: ChainParamsEnv,
@@ -687,6 +692,7 @@ def test_cbh_in_05_path_c_strict_single_param_boundaries(
     )
 
 
+# TEST-MAP: CBH-IN-06
 @pytest.mark.atomic_ids("CBH-IN-06")
 def test_cbh_in_06_get_tip_header_default_equivalences(
     params_env: ChainParamsEnv,
@@ -702,6 +708,7 @@ def test_cbh_in_06_get_tip_header_default_equivalences(
         assert item == variants[0]
 
 
+# TEST-MAP: CBH-IN-07
 @pytest.mark.atomic_ids("CBH-IN-07")
 def test_cbh_in_07_block_hash_case_insensitivity(params_env: ChainParamsEnv) -> None:
     """CBH-IN-07: `block_hash` accepts lower/UPPER/mixed hex across 4 hash methods."""
@@ -728,6 +735,7 @@ def test_cbh_in_07_block_hash_case_insensitivity(params_env: ChainParamsEnv) -> 
             assert_block_filter_schema(res_low)
 
 
+# TEST-MAP: CBH-IN-08
 @pytest.mark.atomic_ids("CBH-IN-08")
 def test_cbh_in_08_block_hash_extreme_zero_and_all_ff(
     params_env: ChainParamsEnv,
@@ -740,6 +748,7 @@ def test_cbh_in_08_block_hash_extreme_zero_and_all_ff(
             assert res is None, f"{method}({edge_h}) expected None, got {res!r}"
 
 
+# TEST-MAP: CBH-IN-09
 @pytest.mark.atomic_ids("CBH-IN-09")
 @pytest.mark.parametrize(
     "case_id,bad_hash,expected_msg",
@@ -768,6 +777,7 @@ def test_cbh_in_09_block_hash_prefix_and_length_boundaries(
         assert_jsonrpc_error(resp, -32602, expected_msg)
 
 
+# TEST-MAP: CBH-IN-10
 @pytest.mark.atomic_ids("CBH-IN-10")
 @pytest.mark.parametrize(
     "case_id,bad_hash,expected_msg",
@@ -796,6 +806,7 @@ def test_cbh_in_10_block_hash_chars_whitespace_and_oversized(
         assert_jsonrpc_error(resp, -32602, expected_msg)
 
 
+# TEST-MAP: CBH-IN-11
 @pytest.mark.atomic_ids("CBH-IN-11")
 @pytest.mark.parametrize(
     "case_id,bad_val",
@@ -811,6 +822,7 @@ def test_cbh_in_11_block_hash_wrong_json_types(
         assert_jsonrpc_error(resp, -32602, "invalid type")
 
 
+# TEST-MAP: CBH-IN-12
 @pytest.mark.atomic_ids("CBH-IN-12")
 def test_cbh_in_12_block_number_valid_boundaries_and_case(
     params_env: ChainParamsEnv,
@@ -833,6 +845,7 @@ def test_cbh_in_12_block_number_valid_boundaries_and_case(
         )
 
 
+# TEST-MAP: CBH-IN-13
 @pytest.mark.atomic_ids("CBH-IN-13")
 @pytest.mark.parametrize("overflow_hex", ["0x10000000000000000", "0xffffffffffffffff0"])
 def test_cbh_in_13_block_number_u64_overflow(
@@ -844,6 +857,7 @@ def test_cbh_in_13_block_number_u64_overflow(
         assert_jsonrpc_error(resp, -32602, "number too large to fit in target type")
 
 
+# TEST-MAP: CBH-IN-14
 @pytest.mark.atomic_ids("CBH-IN-14")
 def test_cbh_in_14_block_number_leading_zeros_and_prefix(
     params_env: ChainParamsEnv,
@@ -863,6 +877,7 @@ def test_cbh_in_14_block_number_leading_zeros_and_prefix(
             )
 
 
+# TEST-MAP: CBH-IN-15
 @pytest.mark.atomic_ids("CBH-IN-15")
 @pytest.mark.known_ckb_bug("FIND-CH-15")
 def test_cbh_in_15_block_number_invalid_digits_types_and_plus_sign(
@@ -891,6 +906,7 @@ def test_cbh_in_15_block_number_invalid_digits_types_and_plus_sign(
         assert plus_one == expected_one
 
 
+# TEST-MAP: CBH-IN-16
 @pytest.mark.atomic_ids("CBH-IN-16")
 def test_cbh_in_16_optional_param_default_equivalences(
     params_env: ChainParamsEnv,
@@ -922,6 +938,7 @@ def test_cbh_in_16_optional_param_default_equivalences(
         assert res_omit == res_null == res_def
 
 
+# TEST-MAP: CBH-IN-17
 @pytest.mark.atomic_ids("CBH-IN-17")
 def test_cbh_in_17_block_verbosity_valid_set(params_env: ChainParamsEnv) -> None:
     """CBH-IN-17: Block methods accept verbosity 0x0 (hex bytes) and 0x2 (BlockView)."""
@@ -938,6 +955,7 @@ def test_cbh_in_17_block_verbosity_valid_set(params_env: ChainParamsEnv) -> None
         assert_block_view_schema(verb_two)
 
 
+# TEST-MAP: CBH-IN-18
 @pytest.mark.atomic_ids("CBH-IN-18")
 @pytest.mark.parametrize("bad_v", ["0x1", "0x3", "0xa", "0xffffffff"])
 def test_cbh_in_18_block_verbosity_out_of_range(
@@ -955,6 +973,7 @@ def test_cbh_in_18_block_verbosity_out_of_range(
         assert_jsonrpc_error(resp, -32602, "invalid verbosity level")
 
 
+# TEST-MAP: CBH-IN-19
 @pytest.mark.atomic_ids("CBH-IN-19")
 def test_cbh_in_19_header_verbosity_valid_and_out_of_range(
     params_env: ChainParamsEnv,
@@ -980,6 +999,7 @@ def test_cbh_in_19_header_verbosity_valid_and_out_of_range(
             )
 
 
+# TEST-MAP: CBH-IN-20
 @pytest.mark.atomic_ids("CBH-IN-20")
 @pytest.mark.known_ckb_bug("FIND-CH-15")
 def test_cbh_in_20_verbosity_serde_invalid_and_plus_sign_trap(
@@ -1026,6 +1046,7 @@ def test_cbh_in_20_verbosity_serde_invalid_and_plus_sign_trap(
             )
 
 
+# TEST-MAP: CBH-IN-21
 @pytest.mark.atomic_ids("CBH-IN-21")
 def test_cbh_in_21_with_cycles_valid_and_invalid_bool_types(
     params_env: ChainParamsEnv,
@@ -1057,6 +1078,7 @@ def test_cbh_in_21_with_cycles_valid_and_invalid_bool_types(
             )
 
 
+# TEST-MAP: CBH-IN-22
 @pytest.mark.atomic_ids("CBH-IN-22")
 def test_cbh_in_22_multi_param_deserialization_priority(
     params_env: ChainParamsEnv,
@@ -1085,6 +1107,7 @@ def test_cbh_in_22_multi_param_deserialization_priority(
     )
 
 
+# TEST-MAP: CBH-IN-23
 @pytest.mark.atomic_ids("CBH-IN-23")
 @pytest.mark.known_ckb_bug("FIND-CH-13")
 def test_cbh_in_23_existence_short_circuit_before_verbosity(
@@ -1127,6 +1150,7 @@ def test_cbh_in_23_existence_short_circuit_before_verbosity(
         )
 
 
+# TEST-MAP: CBH-IN-24
 @pytest.mark.atomic_ids("CBH-IN-24")
 @pytest.mark.known_ckb_bug("FIND-CH-13")
 def test_cbh_in_24_get_fork_block_reverse_short_circuit(
@@ -1154,6 +1178,7 @@ def test_cbh_in_24_get_fork_block_reverse_short_circuit(
         )
 
 
+# TEST-MAP: CBH-ST-08
 @pytest.mark.atomic_ids("CBH-ST-08")
 def test_cbh_st_08_mixed_batch_all_9_methods(params_env: ChainParamsEnv) -> None:
     """CBH-ST-08: Mixed JSON-RPC Batch across all 9 CBH methods with valid/null/error items."""
@@ -1196,6 +1221,7 @@ def test_cbh_st_08_mixed_batch_all_9_methods(params_env: ChainParamsEnv) -> None
     assert_jsonrpc_error(by_id[12], -32602, "invalid type")
 
 
+# TEST-MAP: CBH-CFG-02
 @pytest.mark.atomic_ids("CBH-CFG-02")
 def test_cbh_cfg_02_non_deprecated_when_deprecated_disabled(
     params_env: ChainParamsEnv,
@@ -1225,6 +1251,7 @@ def test_cbh_cfg_02_non_deprecated_when_deprecated_disabled(
 # ===========================================================================
 
 
+# TEST-MAP: CPD-IN-01
 @pytest.mark.atomic_ids("CPD-IN-01")
 def test_cpd_in_01_malformed_json_and_utf8(params_env: ChainParamsEnv) -> None:
     """CPD-IN-01: Malformed JSON body and non-UTF-8 bytes return -32700 Parse error."""
@@ -1238,6 +1265,7 @@ def test_cpd_in_01_malformed_json_and_utf8(params_env: ChainParamsEnv) -> None:
         assert_jsonrpc_error(http_resp.json(), -32700, "Parse error")
 
 
+# TEST-MAP: CPD-IN-02
 @pytest.mark.atomic_ids("CPD-IN-02")
 def test_cpd_in_02_scalar_params_rejected(params_env: ChainParamsEnv) -> None:
     """CPD-IN-02: Scalar `params` (123/"abc"/True) rejected across all 7 CPD methods."""
@@ -1256,6 +1284,7 @@ def test_cpd_in_02_scalar_params_rejected(params_env: ChainParamsEnv) -> None:
             assert_jsonrpc_error(resp, -32600, "Invalid request")
 
 
+# TEST-MAP: CPD-IN-03
 @pytest.mark.atomic_ids("CPD-IN-03")
 def test_cpd_in_03_get_live_cell_valid_defaults_case_and_max_index(
     params_env: ChainParamsEnv,
@@ -1311,6 +1340,7 @@ def test_cpd_in_03_get_live_cell_valid_defaults_case_and_max_index(
     assert r_max == {"cell": None, "status": "unknown", "block_hash": None}
 
 
+# TEST-MAP: CPD-IN-04
 @pytest.mark.atomic_ids("CPD-IN-04")
 def test_cpd_in_04_get_live_cell_missing_required_params(
     params_env: ChainParamsEnv,
@@ -1328,6 +1358,7 @@ def test_cpd_in_04_get_live_cell_missing_required_params(
         )
 
 
+# TEST-MAP: CPD-IN-05
 @pytest.mark.atomic_ids("CPD-IN-05")
 def test_cpd_in_05_get_live_cell_out_point_struct_boundaries(
     params_env: ChainParamsEnv,
@@ -1348,6 +1379,7 @@ def test_cpd_in_05_get_live_cell_out_point_struct_boundaries(
     )
 
 
+# TEST-MAP: CPD-IN-06
 @pytest.mark.atomic_ids("CPD-IN-06")
 @pytest.mark.parametrize(
     "case_id,bad_hash",
@@ -1365,6 +1397,7 @@ def test_cpd_in_06_get_live_cell_out_point_tx_hash_invalid(
     assert_jsonrpc_error(resp, -32602, "out_point")
 
 
+# TEST-MAP: CPD-IN-07
 @pytest.mark.atomic_ids("CPD-IN-07")
 @pytest.mark.known_ckb_bug("FIND-CH-15")
 def test_cpd_in_07_get_live_cell_out_point_index_invalid_and_plus_sign(
@@ -1393,6 +1426,7 @@ def test_cpd_in_07_get_live_cell_out_point_index_invalid_and_plus_sign(
     )
 
 
+# TEST-MAP: CPD-IN-08
 @pytest.mark.atomic_ids("CPD-IN-08")
 @pytest.mark.parametrize("case_id,bad_bool", INVALID_BOOL_CASES)
 def test_cpd_in_08_get_live_cell_bool_type_boundaries(
@@ -1413,6 +1447,7 @@ def test_cpd_in_08_get_live_cell_bool_type_boundaries(
     )
 
 
+# TEST-MAP: CPD-IN-09
 @pytest.mark.atomic_ids("CPD-IN-09")
 @pytest.mark.known_ckb_bug("FIND-CH-15")
 def test_cpd_in_09_get_live_cell_params_map_vs_extra_trailing_args(
@@ -1445,6 +1480,7 @@ def test_cpd_in_09_get_live_cell_params_map_vs_extra_trailing_args(
     )
 
 
+# TEST-MAP: CPD-IN-10
 @pytest.mark.atomic_ids("CPD-IN-10")
 def test_cpd_in_10_get_proofs_block_hash_default_and_case_equivalence(
     params_env: ChainParamsEnv,
@@ -1467,6 +1503,7 @@ def test_cpd_in_10_get_proofs_block_hash_default_and_case_equivalence(
             assert_tx_and_witness_proof_schema(r_omit)
 
 
+# TEST-MAP: CPD-IN-11
 @pytest.mark.atomic_ids("CPD-IN-11")
 @pytest.mark.known_ckb_bug("FIND-CH-15")
 def test_cpd_in_11_get_proofs_missing_map_and_extra_trailing_arg(
@@ -1498,6 +1535,7 @@ def test_cpd_in_11_get_proofs_missing_map_and_extra_trailing_arg(
         )
 
 
+# TEST-MAP: CPD-IN-12
 @pytest.mark.atomic_ids("CPD-IN-12")
 def test_cpd_in_12_get_proofs_empty_tx_hashes_rejected(
     params_env: ChainParamsEnv,
@@ -1512,6 +1550,7 @@ def test_cpd_in_12_get_proofs_empty_tx_hashes_rejected(
             )
 
 
+# TEST-MAP: CPD-IN-13
 @pytest.mark.atomic_ids("CPD-IN-13")
 def test_cpd_in_13_get_proofs_duplicated_tx_hash_rejected(
     params_env: ChainParamsEnv,
@@ -1528,6 +1567,7 @@ def test_cpd_in_13_get_proofs_duplicated_tx_hash_rejected(
             )
 
 
+# TEST-MAP: CPD-IN-14
 @pytest.mark.atomic_ids("CPD-IN-14")
 def test_cpd_in_14_get_proofs_cross_block_and_uncommitted_rejected(
     params_env: ChainParamsEnv,
@@ -1561,6 +1601,7 @@ def test_cpd_in_14_get_proofs_cross_block_and_uncommitted_rejected(
         )
 
 
+# TEST-MAP: CPD-IN-15
 @pytest.mark.atomic_ids("CPD-IN-15")
 def test_cpd_in_15_get_proofs_block_hash_mismatch_and_priority(
     params_env: ChainParamsEnv,
@@ -1601,6 +1642,7 @@ def test_cpd_in_15_get_proofs_block_hash_mismatch_and_priority(
         )
 
 
+# TEST-MAP: CPD-IN-16
 @pytest.mark.atomic_ids("CPD-IN-16")
 def test_cpd_in_16_get_proofs_malformed_types_and_h256(
     params_env: ChainParamsEnv,
@@ -1623,6 +1665,7 @@ def test_cpd_in_16_get_proofs_malformed_types_and_h256(
                 )
 
 
+# TEST-MAP: CPD-IN-17
 @pytest.mark.atomic_ids("CPD-IN-17")
 def test_cpd_in_17_verify_proofs_strict_one_tuple(params_env: ChainParamsEnv) -> None:
     """CPD-IN-17: Both `verify_*_proof` enforce strict 1-tuple (reject missing/Map/2nd arg)."""
@@ -1640,6 +1683,7 @@ def test_cpd_in_17_verify_proofs_strict_one_tuple(params_env: ChainParamsEnv) ->
     )
 
 
+# TEST-MAP: CPD-IN-18
 @pytest.mark.atomic_ids("CPD-IN-18")
 def test_cpd_in_18_verify_proofs_missing_keys_vs_unknown_fields_allowed(
     params_env: ChainParamsEnv,
@@ -1690,6 +1734,7 @@ def test_cpd_in_18_verify_proofs_missing_keys_vs_unknown_fields_allowed(
     ) == [params_env.multi_tx_hashes[1]]
 
 
+# TEST-MAP: CPD-IN-19
 @pytest.mark.atomic_ids("CPD-IN-19")
 def test_cpd_in_19_verify_proofs_nested_malformed_and_case_insensitivity(
     params_env: ChainParamsEnv,
@@ -1747,6 +1792,7 @@ def test_cpd_in_19_verify_proofs_nested_malformed_and_case_insensitivity(
     assert_wire_h256(verified[0], "verified_tx_hash")
 
 
+# TEST-MAP: CPD-IN-20
 @pytest.mark.atomic_ids("CPD-IN-20")
 def test_cpd_in_20_verify_proofs_unknown_block_hash(params_env: ChainParamsEnv) -> None:
     """CPD-IN-20: Non-existent `block_hash` returns -32602 `Cannot find block`."""
@@ -1765,6 +1811,7 @@ def test_cpd_in_20_verify_proofs_unknown_block_hash(params_env: ChainParamsEnv) 
             )
 
 
+# TEST-MAP: CPD-IN-21
 @pytest.mark.atomic_ids("CPD-IN-21")
 def test_cpd_in_21_verify_proofs_invalid_indices_boundaries(
     params_env: ChainParamsEnv,
@@ -1810,6 +1857,7 @@ def test_cpd_in_21_verify_proofs_invalid_indices_boundaries(
         )
 
 
+# TEST-MAP: CPD-IN-22
 @pytest.mark.atomic_ids("CPD-IN-22")
 def test_cpd_in_22_verify_tx_and_witness_proof_indices_mismatch_and_order(
     params_env: ChainParamsEnv,
@@ -1870,6 +1918,7 @@ def _flip_first_bit_h256(hex_h256: str) -> str:
     return "0x" + raw.hex()
 
 
+# TEST-MAP: CPD-IN-23
 @pytest.mark.atomic_ids("CPD-IN-23")
 def test_cpd_in_23_verify_proofs_cryptographic_tampering(
     params_env: ChainParamsEnv,
@@ -1952,6 +2001,7 @@ def test_cpd_in_23_verify_proofs_cryptographic_tampering(
         assert_jsonrpc_error(client.call_full(method, [tampered]), -32602, expected_msg)
 
 
+# TEST-MAP: CPD-IN-24
 @pytest.mark.atomic_ids("CPD-IN-24")
 def test_cpd_in_24_get_block_economic_state_strict_one_tuple(
     params_env: ChainParamsEnv,
@@ -1965,6 +2015,7 @@ def test_cpd_in_24_get_block_economic_state_strict_one_tuple(
     )
 
 
+# TEST-MAP: CPD-IN-25
 @pytest.mark.atomic_ids("CPD-IN-25")
 def test_cpd_in_25_get_block_economic_state_h256_boundaries(
     params_env: ChainParamsEnv,
@@ -1999,6 +2050,7 @@ def test_cpd_in_25_get_block_economic_state_h256_boundaries(
         )
 
 
+# TEST-MAP: CPD-IN-26
 @pytest.mark.atomic_ids("CPD-IN-26")
 def test_cpd_in_26_calculate_dao_maximum_withdraw_strict_two_tuple(
     params_env: ChainParamsEnv,
@@ -2028,6 +2080,7 @@ def test_cpd_in_26_calculate_dao_maximum_withdraw_strict_two_tuple(
         )
 
 
+# TEST-MAP: CPD-IN-27
 @pytest.mark.atomic_ids("CPD-IN-27")
 def test_cpd_in_27_calculate_dao_maximum_withdraw_out_point_malformed(
     params_env: ChainParamsEnv,
@@ -2063,6 +2116,7 @@ def test_cpd_in_27_calculate_dao_maximum_withdraw_out_point_malformed(
         )
 
 
+# TEST-MAP: CPD-IN-28
 @pytest.mark.atomic_ids("CPD-IN-28")
 def test_cpd_in_28_calculate_dao_maximum_withdraw_kind_variants(
     params_env: ChainParamsEnv,
@@ -2126,6 +2180,7 @@ def test_cpd_in_28_calculate_dao_maximum_withdraw_kind_variants(
         )
 
 
+# TEST-MAP: CPD-IN-29
 @pytest.mark.atomic_ids("CPD-IN-29")
 @pytest.mark.known_ckb_bug("FIND-CH-11")
 def test_cpd_in_29_calculate_dao_out_point_resolution_and_index_asymmetry(
@@ -2190,6 +2245,7 @@ def test_cpd_in_29_calculate_dao_out_point_resolution_and_index_asymmetry(
         )
 
 
+# TEST-MAP: CPD-IN-30
 @pytest.mark.atomic_ids("CPD-IN-30")
 @pytest.mark.known_ckb_bug("FIND-CH-11")
 def test_cpd_in_30_calculate_dao_error_code_minus_5_mapping(
@@ -2232,6 +2288,7 @@ def test_cpd_in_30_calculate_dao_error_code_minus_5_mapping(
         assert err["code"] == -5 and err["code"] != -1
 
 
+# TEST-MAP: CPD-ST-07
 @pytest.mark.atomic_ids("CPD-ST-07")
 def test_cpd_st_07_mixed_batch_all_7_methods(params_env: ChainParamsEnv) -> None:
     """CPD-ST-07: Mixed 14-item Batch across all 7 CPD methods with valid, -32602, and -5."""
@@ -2332,6 +2389,7 @@ def test_cpd_st_07_mixed_batch_all_7_methods(params_env: ChainParamsEnv) -> None
     assert_jsonrpc_error(by_id[14], -5, "InvalidHeader")
 
 
+# TEST-MAP: CPD-CFG-03
 @pytest.mark.atomic_ids("CPD-CFG-03")
 def test_cpd_cfg_03_non_deprecated_when_deprecated_disabled(
     params_env: ChainParamsEnv,
@@ -2360,6 +2418,7 @@ def test_cpd_cfg_03_non_deprecated_when_deprecated_disabled(
 # ===========================================================================
 
 
+# TEST-MAP: CES-IN-01
 @pytest.mark.atomic_ids("CES-IN-01")
 def test_ces_in_01_malformed_json_and_utf8(params_env: ChainParamsEnv) -> None:
     """CES-IN-01: Malformed JSON body and invalid UTF-8 return -32700 Parse error."""
@@ -2373,6 +2432,7 @@ def test_ces_in_01_malformed_json_and_utf8(params_env: ChainParamsEnv) -> None:
         assert_jsonrpc_error(http_resp.json(), -32700, "Parse error")
 
 
+# TEST-MAP: CES-IN-02
 @pytest.mark.atomic_ids("CES-IN-02")
 def test_ces_in_02_scalar_params_and_http_get_405(params_env: ChainParamsEnv) -> None:
     """CES-IN-02: Scalar params rejected (-32600) across 6 CES methods; HTTP GET returns 405."""
@@ -2385,6 +2445,7 @@ def test_ces_in_02_scalar_params_and_http_get_405(params_env: ChainParamsEnv) ->
     assert params_env.client.call_raw(None, method="GET").status_code == 405
 
 
+# TEST-MAP: CES-IN-03
 @pytest.mark.atomic_ids("CES-IN-03")
 def test_ces_in_03_zero_param_methods_valid_equivalences(
     params_env: ChainParamsEnv,
@@ -2405,6 +2466,7 @@ def test_ces_in_03_zero_param_methods_valid_equivalences(
         assert r_unset == r_null == r_empty
 
 
+# TEST-MAP: CES-IN-04
 @pytest.mark.atomic_ids("CES-IN-04")
 def test_ces_in_04_zero_param_methods_reject_extra_array_items(
     params_env: ChainParamsEnv,
@@ -2422,6 +2484,7 @@ def test_ces_in_04_zero_param_methods_reject_extra_array_items(
             ), f"{method}({bad_arr!r}) expected non-empty error.data"
 
 
+# TEST-MAP: CES-IN-05
 @pytest.mark.atomic_ids("CES-IN-05")
 def test_ces_in_05_zero_param_methods_reject_params_map(
     params_env: ChainParamsEnv,
@@ -2436,6 +2499,7 @@ def test_ces_in_05_zero_param_methods_reject_params_map(
             )
 
 
+# TEST-MAP: CES-IN-06
 @pytest.mark.atomic_ids("CES-IN-06")
 def test_ces_in_06_get_epoch_by_number_strict_one_tuple(
     params_env: ChainParamsEnv,
@@ -2446,6 +2510,7 @@ def test_ces_in_06_get_epoch_by_number_strict_one_tuple(
     )
 
 
+# TEST-MAP: CES-IN-07
 @pytest.mark.atomic_ids("CES-IN-07")
 def test_ces_in_07_get_epoch_by_number_valid_lower_and_regular(
     params_env: ChainParamsEnv,
@@ -2465,6 +2530,7 @@ def test_ces_in_07_get_epoch_by_number_valid_lower_and_regular(
             assert res["number"] == probe
 
 
+# TEST-MAP: CES-IN-08
 @pytest.mark.atomic_ids("CES-IN-08")
 def test_ces_in_08_get_epoch_by_number_case_insensitivity(
     params_env: ChainParamsEnv,
@@ -2477,6 +2543,7 @@ def test_ces_in_08_get_epoch_by_number_case_insensitivity(
         ) == assert_jsonrpc_result(client.call_full("get_epoch_by_number", [lower_val]))
 
 
+# TEST-MAP: CES-IN-09
 @pytest.mark.atomic_ids("CES-IN-09")
 def test_ces_in_09_get_epoch_by_number_u64_max(params_env: ChainParamsEnv) -> None:
     """CES-IN-09: `get_epoch_by_number` u64::MAX (lower/upper) parses cleanly and returns null."""
@@ -2489,6 +2556,7 @@ def test_ces_in_09_get_epoch_by_number_u64_max(params_env: ChainParamsEnv) -> No
         )
 
 
+# TEST-MAP: CES-IN-10
 @pytest.mark.atomic_ids("CES-IN-10")
 @pytest.mark.parametrize("overflow_hex", ["0x10000000000000000", "0x" + "f" * 64])
 def test_ces_in_10_get_epoch_by_number_u64_overflow(
@@ -2502,6 +2570,7 @@ def test_ces_in_10_get_epoch_by_number_u64_overflow(
     )
 
 
+# TEST-MAP: CES-IN-11
 @pytest.mark.atomic_ids("CES-IN-11")
 @pytest.mark.parametrize("bad_lz", ["0x00", "0x01", "0x0000", "0x0a"])
 def test_ces_in_11_get_epoch_by_number_leading_zeros(
@@ -2515,6 +2584,7 @@ def test_ces_in_11_get_epoch_by_number_leading_zeros(
     )
 
 
+# TEST-MAP: CES-IN-12
 @pytest.mark.atomic_ids("CES-IN-12")
 def test_ces_in_12_get_epoch_by_number_prefix_and_whitespace(
     params_env: ChainParamsEnv,
@@ -2541,6 +2611,7 @@ def test_ces_in_12_get_epoch_by_number_prefix_and_whitespace(
         )
 
 
+# TEST-MAP: CES-IN-13
 @pytest.mark.atomic_ids("CES-IN-13")
 def test_ces_in_13_get_epoch_by_number_negative_non_hex_and_types(
     params_env: ChainParamsEnv,
@@ -2564,6 +2635,7 @@ def test_ces_in_13_get_epoch_by_number_negative_non_hex_and_types(
         )
 
 
+# TEST-MAP: CES-IN-14
 @pytest.mark.atomic_ids("CES-IN-14")
 @pytest.mark.known_ckb_bug("FIND-CH-15")
 def test_ces_in_14_get_epoch_by_number_plus_sign_trap(
@@ -2591,6 +2663,7 @@ def test_ces_in_14_get_epoch_by_number_plus_sign_trap(
     )
 
 
+# TEST-MAP: CES-IN-15
 @pytest.mark.atomic_ids("CES-IN-15")
 def test_ces_in_15_get_block_median_time_strict_one_tuple(
     params_env: ChainParamsEnv,
@@ -2604,6 +2677,7 @@ def test_ces_in_15_get_block_median_time_strict_one_tuple(
     )
 
 
+# TEST-MAP: CES-IN-16
 @pytest.mark.atomic_ids("CES-IN-16")
 def test_ces_in_16_get_block_median_time_canonical_lowercase(
     params_env: ChainParamsEnv,
@@ -2617,6 +2691,7 @@ def test_ces_in_16_get_block_median_time_canonical_lowercase(
     assert_wire_hex_uint(res, "median_time")
 
 
+# TEST-MAP: CES-IN-17
 @pytest.mark.atomic_ids("CES-IN-17")
 def test_ces_in_17_get_block_median_time_case_insensitivity(
     params_env: ChainParamsEnv,
@@ -2644,6 +2719,7 @@ def test_ces_in_17_get_block_median_time_case_insensitivity(
     )
 
 
+# TEST-MAP: CES-IN-18
 @pytest.mark.atomic_ids("CES-IN-18")
 def test_ces_in_18_get_block_median_time_zero_and_all_ff(
     params_env: ChainParamsEnv,
@@ -2658,6 +2734,7 @@ def test_ces_in_18_get_block_median_time_zero_and_all_ff(
         )
 
 
+# TEST-MAP: CES-IN-19
 @pytest.mark.atomic_ids("CES-IN-19")
 @pytest.mark.parametrize("bad_fmt", ["a" * 64, "0X" + "a" * 64, "0x", ""])
 def test_ces_in_19_get_block_median_time_invalid_format(
@@ -2671,6 +2748,7 @@ def test_ces_in_19_get_block_median_time_invalid_format(
     )
 
 
+# TEST-MAP: CES-IN-20
 @pytest.mark.atomic_ids("CES-IN-20")
 @pytest.mark.parametrize("length", [62, 63, 65, 66])
 def test_ces_in_20_get_block_median_time_invalid_length(
@@ -2684,6 +2762,7 @@ def test_ces_in_20_get_block_median_time_invalid_length(
     )
 
 
+# TEST-MAP: CES-IN-21
 @pytest.mark.atomic_ids("CES-IN-21")
 @pytest.mark.parametrize(
     "case_id,bad_h,expected_msg",
@@ -2707,6 +2786,7 @@ def test_ces_in_21_get_block_median_time_invalid_chars(
     )
 
 
+# TEST-MAP: CES-IN-22
 @pytest.mark.atomic_ids("CES-IN-22")
 @pytest.mark.parametrize("bad_val", [None, 0, True, {}, []])
 def test_ces_in_22_get_block_median_time_wrong_json_types(
@@ -2720,6 +2800,7 @@ def test_ces_in_22_get_block_median_time_wrong_json_types(
     )
 
 
+# TEST-MAP: CES-IN-23
 @pytest.mark.atomic_ids("CES-IN-23")
 @pytest.mark.parametrize(
     "case_id,bad_h,expected_msg",
@@ -2743,6 +2824,7 @@ def test_ces_in_23_get_block_median_time_whitespace_and_oversized(
     )
 
 
+# TEST-MAP: CES-ST-05
 @pytest.mark.atomic_ids("CES-ST-05")
 def test_ces_st_05_mixed_batch_all_6_methods(params_env: ChainParamsEnv) -> None:
     """CES-ST-05: Mixed 12-item Batch across all 6 CES methods (6 valid + 6 invalid)."""
@@ -2804,7 +2886,9 @@ def test_ces_st_05_mixed_batch_all_6_methods(params_env: ChainParamsEnv) -> None
         assert_jsonrpc_error(by_id[err_id], -32602)
 
 
-@pytest.mark.atomic_ids("CES-CFG-03")
+# TEST-MAP: CES-CFG-03
+# TEST-MAP: CES-OUT-22
+@pytest.mark.atomic_ids("CES-CFG-03", "CES-OUT-22")
 def test_ces_cfg_03_non_deprecated_and_empty_alerts(params_env: ChainParamsEnv) -> None:
     """CES-CFG-03: All 6 CES methods work under `enable_deprecated_rpc=false`; alerts == []."""
     toml_text = (Path(params_env.ckb_dir) / "ckb.toml").read_text(encoding="utf-8")
@@ -2829,6 +2913,7 @@ def test_ces_cfg_03_non_deprecated_and_empty_alerts(params_env: ChainParamsEnv) 
 # ===========================================================================
 
 
+# TEST-MAP: CMM-IN-01
 @pytest.mark.atomic_ids("CMM-IN-01")
 def test_cmm_in_01_protocol_framing_and_http_get(params_env: ChainParamsEnv) -> None:
     """CMM-IN-01: Malformed JSON/UTF-8 (-32700), scalar params (-32600), HTTP GET (405)."""
@@ -2836,6 +2921,7 @@ def test_cmm_in_01_protocol_framing_and_http_get(params_env: ChainParamsEnv) -> 
     _assert_protocol_framing(params_env.client, cmm_all_8)
 
 
+# TEST-MAP: CMM-IN-02
 @pytest.mark.atomic_ids("CMM-IN-02")
 def test_cmm_in_02_required_params_missing_and_params_map(
     params_env: ChainParamsEnv,
@@ -2866,6 +2952,7 @@ def test_cmm_in_02_required_params_missing_and_params_map(
         assert_jsonrpc_error(client.call_full(method, named_map), -32602)
 
 
+# TEST-MAP: CMM-IN-03
 @pytest.mark.atomic_ids("CMM-IN-03")
 @pytest.mark.known_ckb_bug("FIND-CH-15")
 def test_cmm_in_03_extra_positional_arg_asymmetry_all_8_methods(
@@ -2894,6 +2981,7 @@ def test_cmm_in_03_extra_positional_arg_asymmetry_all_8_methods(
         assert_jsonrpc_error(client.call_full(method, bad_params), -32602)
 
 
+# TEST-MAP: CMM-IN-05
 @pytest.mark.atomic_ids("CMM-IN-05")
 def test_cmm_in_05_get_block_template_default_equivalences(
     params_env: ChainParamsEnv,
@@ -2921,6 +3009,7 @@ def test_cmm_in_05_get_block_template_default_equivalences(
         assert item == base
 
 
+# TEST-MAP: CMM-IN-06
 @pytest.mark.atomic_ids("CMM-IN-06")
 @pytest.mark.known_ckb_bug("FIND-CH-05")
 @pytest.mark.known_ckb_bug("FIND-CH-15")
@@ -2953,6 +3042,7 @@ def test_cmm_in_06_get_block_template_bytes_limit_silently_dropped(
         assert tpl["transactions"] == base["transactions"]
 
 
+# TEST-MAP: CMM-IN-07
 @pytest.mark.atomic_ids("CMM-IN-07")
 @pytest.mark.known_ckb_bug("FIND-CH-05")
 def test_cmm_in_07_get_block_template_proposals_and_version_silently_dropped(
@@ -2982,6 +3072,7 @@ def test_cmm_in_07_get_block_template_proposals_and_version_silently_dropped(
         assert tpl["version"] == "0x0"
 
 
+# TEST-MAP: CMM-IN-08
 @pytest.mark.atomic_ids("CMM-IN-08")
 def test_cmm_in_08_get_block_template_invalid_uint_params(
     params_env: ChainParamsEnv,
@@ -2999,6 +3090,7 @@ def test_cmm_in_08_get_block_template_invalid_uint_params(
         )
 
 
+# TEST-MAP: CMM-IN-22
 @pytest.mark.atomic_ids("CMM-IN-22")
 def test_cmm_in_22_process_block_without_verify_types_and_doc_correction(
     params_env: ChainParamsEnv,
@@ -3033,6 +3125,7 @@ def test_cmm_in_22_process_block_without_verify_types_and_doc_correction(
         )
 
 
+# TEST-MAP: CMM-IN-23
 @pytest.mark.atomic_ids("CMM-IN-23")
 def test_cmm_in_23_validation_pipeline_priority_sentinels(
     params_env: ChainParamsEnv,
@@ -3077,6 +3170,7 @@ def test_cmm_in_23_validation_pipeline_priority_sentinels(
 # ===========================================================================
 
 
+# TEST-MAP: CMM-IN-20
 @pytest.mark.atomic_ids("CMM-IN-20")
 def test_cmm_in_20_block_template_serde_asymmetry_and_required_fields(
     params_env: ChainParamsEnv,
@@ -3137,6 +3231,7 @@ def test_cmm_in_20_block_template_serde_asymmetry_and_required_fields(
     wait_tx_pool_synced(client, timeout=10.0)
 
 
+# TEST-MAP: CMM-IN-04
 @pytest.mark.atomic_ids("CMM-IN-04")
 def test_cmm_in_04_generate_block_strict_zero_param(
     params_env: ChainParamsEnv,
@@ -3154,6 +3249,7 @@ def test_cmm_in_04_generate_block_strict_zero_param(
     wait_tx_pool_synced(client, timeout=10.0)
 
 
+# TEST-MAP: CMM-IN-09
 @pytest.mark.atomic_ids("CMM-IN-09")
 def test_cmm_in_09_submit_block_work_id_boundaries(params_env: ChainParamsEnv) -> None:
     """CMM-IN-09: `submit_block` accepts any string work_id (unchecked) and rejects non-strings."""
@@ -3202,6 +3298,7 @@ def _make_block_unknown_field_mutations(
     return [m_blk, m_hdr, m_unc, m_tx]
 
 
+# TEST-MAP: CMM-IN-10
 @pytest.mark.atomic_ids("CMM-IN-10")
 def test_cmm_in_10_block_deny_unknown_fields_and_extension(
     params_env: ChainParamsEnv,
@@ -3241,6 +3338,7 @@ def test_cmm_in_10_block_deny_unknown_fields_and_extension(
     wait_tx_pool_synced(client, timeout=10.0)
 
 
+# TEST-MAP: CMM-IN-11
 @pytest.mark.atomic_ids("CMM-IN-11")
 def test_cmm_in_11_block_missing_fields_and_nested_type_boundaries(
     params_env: ChainParamsEnv,
@@ -3290,6 +3388,7 @@ def test_cmm_in_11_block_missing_fields_and_nested_type_boundaries(
     wait_tx_pool_synced(client, timeout=10.0)
 
 
+# TEST-MAP: CMM-IN-18
 @pytest.mark.atomic_ids("CMM-IN-18")
 def test_cmm_in_18_generate_epochs_valid_equivalences_and_normalize(
     params_env: ChainParamsEnv,
@@ -3325,6 +3424,7 @@ def test_cmm_in_18_generate_epochs_valid_equivalences_and_normalize(
     wait_tx_pool_synced(client, timeout=10.0)
 
 
+# TEST-MAP: CMM-IN-19
 @pytest.mark.atomic_ids("CMM-IN-19")
 @pytest.mark.known_ckb_bug("FIND-CH-15")
 def test_cmm_in_19_generate_epochs_invalid_uint64_and_plus_sign(
@@ -3351,6 +3451,7 @@ def test_cmm_in_19_generate_epochs_invalid_uint64_and_plus_sign(
     wait_tx_pool_synced(client, timeout=10.0)
 
 
+# TEST-MAP: CMM-IN-21
 @pytest.mark.atomic_ids("CMM-IN-21")
 def test_cmm_in_21_truncate_h256_case_and_business_rejections(
     params_env: ChainParamsEnv,
@@ -3388,6 +3489,7 @@ def test_cmm_in_21_truncate_h256_case_and_business_rejections(
     wait_tx_pool_synced(client, timeout=10.0)
 
 
+# TEST-MAP: CMM-ST-11
 @pytest.mark.atomic_ids("CMM-ST-11")
 def test_cmm_st_11_mixed_batch_cmm_methods(params_env: ChainParamsEnv) -> None:
     """CMM-ST-11: Mixed 6-item Batch (template, dao, generate_block + 3 invalid -32602)."""
